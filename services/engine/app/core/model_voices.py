@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +247,69 @@ def _find_kokoro_voices(record: ModelRecord) -> list[dict[str, Any]]:
     return list(_KOKORO_FALLBACK_PRESETS)
 
 
+def _zerotts_user_voices_dir() -> Path:
+    override = os.environ.get("ZEROTTS_VOICES_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".zerotts" / "voices"
+
+
+def _zerotts_voice_entry(vid: str, meta_path: Path | None) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    if meta_path is not None and meta_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                meta = raw
+
+    name = str(meta.get("name") or vid).strip() or vid
+    language = str(meta.get("language") or "vi").strip() or "vi"
+    desc = str(meta.get("description") or meta.get("label") or "").strip()
+    if not desc:
+        parts = [
+            str(meta.get(key) or "").strip()
+            for key in ("gender", "accent", "style", "register")
+            if str(meta.get(key) or "").strip()
+        ]
+        desc = ", ".join(parts) if parts else f"ZeroTTS voice ({vid})"
+    return {
+        "id": vid,
+        "name": name,
+        "description": desc,
+        "language": language,
+        "is_default": False,
+    }
+
+
+def _find_zerotts_voices(record: ModelRecord, settings: Settings) -> list[dict[str, Any]]:
+    roots = [folder / "voices" for folder in _candidate_model_dirs(record, settings)]
+    roots.append(_zerotts_user_voices_dir())
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for item in sorted(root.iterdir()):
+            if item.is_dir():
+                has_pack = (
+                    (item / "voice.npz").is_file()
+                    or (item / "meta.json").is_file()
+                    or any(item.glob("*.npz"))
+                )
+                if has_pack:
+                    by_id[item.name] = _zerotts_voice_entry(item.name, item / "meta.json")
+            elif item.is_file() and item.suffix.lower() == ".npz":
+                by_id[item.stem] = _zerotts_voice_entry(item.stem, None)
+
+    voices = list(by_id.values())
+    if not voices:
+        return []
+    has_maichi = any(v["id"] == "maichi" for v in voices)
+    for idx, entry in enumerate(voices):
+        entry["is_default"] = (entry["id"] == "maichi") if has_maichi else (idx == 0)
+    return voices
+
+
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
@@ -265,6 +329,12 @@ async def discover_model_voices(
         vieneu_voices = _find_vieneu_voices(record, settings)
         if vieneu_voices:
             return "manifest", vieneu_voices
+
+    is_zerotts = "zerotts" in record.driver_id.lower() or "zerotts" in record.hf_repo_id.lower()
+    if is_zerotts:
+        zerotts_voices = _find_zerotts_voices(record, settings)
+        if zerotts_voices:
+            return "manifest", zerotts_voices
 
     manifest_voices = _find_manifest_voices(record, settings)
     if manifest_voices:

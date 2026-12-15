@@ -88,7 +88,7 @@ def detect_hardware() -> HardwareProfile:
     elif sys_name == "darwin" and machine in {"x86_64", "amd64"}:
         accelerators = ["cpu"]
         preferred_device = "cpu"
-        preferred_drivers = ["onnx-gguf", "faster-whisper", "vieneu-tts", "transformers"]
+        preferred_drivers = ["onnx-gguf", "faster-whisper", "vieneu-tts", "zerotts", "transformers"]
         effective_memory = vm.total
     else:
         vram_bytes = _detect_nvidia_vram_bytes()

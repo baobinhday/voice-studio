@@ -30,7 +30,7 @@ AUDIO_PIPELINE_TAGS = {
     "audio-to-audio",
 }
 CUDA_ONLY_KEYWORDS = ("tensorrt", "trt-llm", "exl2", "awq", "gptq", "vllm", "flash-attn", "cuda-only")
-CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro"}
+CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro", "zerotts"}
 GPU_ACCEL_DRIVERS = {
     "transformers",
     "faster-whisper",
@@ -122,6 +122,20 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(1.5 * GIB),
         estimated_ram_bytes=int(3.2 * GIB),
         tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="zeroweight-ai/ZeroTTS",
+        name="ZeroTTS (48kHz Fast CPU)",
+        task_type="tts",
+        recommended_driver="zerotts",
+        summary_vi="Tiếng Việt & tiếng Anh xen kẽ 48kHz tự nhiên, chạy thuần ONNX siêu nhanh trên CPU không cần GPU.",
+        summary_en="Fast 48kHz Vietnamese & code-switched English speech running pure ONNX on CPU with no GPU required.",
+        languages=["VI", "EN"],
+        capabilities=["preset_voices", "fast"],
+        estimated_disk_bytes=900 * MIB,
+        estimated_ram_bytes=int(1.6 * GIB),
+        featured=True,
+        tags=["text-to-speech", "onnx", "vietnamese"],
     ),
     CatalogModelEntry(
         repo_id="mlx-community/OmniVoice-8bit",
@@ -523,7 +537,7 @@ def evaluate_compatibility(
     elif (
         "gguf" in lowered_repo
         or "onnx" in lowered_repo
-        or driver in {"onnx-gguf", "vieneu-tts", "faster-whisper"}
+        or driver in {"onnx-gguf", "vieneu-tts", "faster-whisper", "zerotts"}
     ) and estimated_ram_bytes <= int(2.5 * GIB):
         tier = "optimal"
         reason = "gguf_fast_cpu"

@@ -23,6 +23,7 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "pnnbao-ump/vieneu-tts-v3-turbo": {"task": "tts", "driver": "vieneu-tts", "cloning": True},
     "pnnbao-ump/vieneu-tts-0.3b-q4-gguf": {"task": "tts", "driver": "vieneu-tts", "cloning": True},
     "pnnbao-ump/vieneu-tts-0.3b": {"task": "tts", "driver": "vieneu-tts", "cloning": True},
+    "zeroweight-ai/zerotts": {"task": "tts", "driver": "zerotts", "cloning": False},
     "hexgrad/kokoro-82m": {"task": "tts", "driver": "kokoro", "cloning": False},
     "resembleai/chatterbox": {"task": "tts", "driver": "chatterbox", "cloning": True},
     "qwen/qwen3-tts-12hz-1.7b-customvoice": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
@@ -191,6 +192,14 @@ def _select_driver(
             candidates.append(curated_driver)
     elif "vieneu-tts" in lowered_repo and not is_mlx and "vieneu-tts" not in candidates:
         candidates.insert(0, "vieneu-tts")
+    elif (
+        "zerotts" in lowered_repo
+        and not has_gguf
+        and "gguf" not in lowered_repo
+        and not is_mlx
+        and "zerotts" not in candidates
+    ):
+        candidates.insert(0, "zerotts")
     elif "faster-whisper" in lowered_repo and "faster-whisper" not in candidates:
         candidates.insert(0, "faster-whisper")
     elif (

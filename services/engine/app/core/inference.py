@@ -102,7 +102,7 @@ async def resolve_effective_driver(state: Any, record: ModelRecord) -> DriverSpe
     return driver
 
 
-_AUTO_ANCHOR_EXCLUDED_DRIVERS = {"vieneu-tts", "kokoro", "transformers", "onnx-gguf"}
+_AUTO_ANCHOR_EXCLUDED_DRIVERS = {"vieneu-tts", "kokoro", "transformers", "onnx-gguf", "zerotts"}
 _ANCHOR_MIN_STRONG_SEC = 2.5
 _ANCHOR_MAX_SEC = 12.0
 

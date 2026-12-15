@@ -1,0 +1,25 @@
+id: zerotts
+name: ZeroTTS (Vietnamese 48kHz Fast CPU ONNX)
+version: "1.0.1"
+task: tts
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: true
+  emotions: []
+hardware:
+  darwin_arm64: ["cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "zerotts"
+    - "soundfile"
+    - "numpy"
+    - "onnxruntime"
+  cuda:
+    - "onnxruntime-gpu"
+hf_match:
+  repo_patterns: ["zeroweight-ai/ZeroTTS", "*ZeroTTS*"]

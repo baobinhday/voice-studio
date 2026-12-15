@@ -130,6 +130,7 @@ Voice Studio Pro Max includes curated, hardware-aware presets alongside universa
 | **VoxCPM2 2B** *(MLX 4-bit / PyTorch)* | TTS | **48kHz studio audio**, 30 languages, cloning & Voice Design | `mlx-audio` / `voxcpm` | ~3.6–6.2 GB |
 | **Qwen3-TTS** *(CustomVoice / VoiceDesign)* | TTS | Multilingual cloning, persona prompt design, preset speakers | `qwen3-tts` / `mlx-audio` | ~6.5 GB |
 | **VieNeu-TTS** *(v3 Turbo / Studio / 0.3B Q4 GGUF)* | TTS | Flagship **Vietnamese 3-region** + English, 25+ presets, fast CPU GGUF | `vieneu-tts` / `onnx-gguf` | ~0.7–2.2 GB |
+| **ZeroTTS** *(48kHz Fast CPU ONNX)* | TTS | Ultra-fast **48kHz Vietnamese** & code-switched English, pure ONNX CPU (no PyTorch) | `zerotts` | ~1.6 GB |
 | **Kokoro 82M** *(MLX / PyTorch)* | TTS | Ultra-fast lightweight multilingual synthesis with rich presets | `mlx-audio` / `kokoro` | ~0.5–0.9 GB |
 | **ResembleAI Chatterbox** | TTS | Expressive English cloning with `[laugh]`, `[sigh]`, `[cough]` | `chatterbox` | ~3.2 GB |
 | **OpenAudio S1 Mini (Fish Speech)** | TTS | Expressive cloning with inline emotion cues | `fish-speech` | ~3.0 GB |

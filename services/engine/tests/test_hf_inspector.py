@@ -508,8 +508,8 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 13
-    for driver_id in ("f5-tts", "fish-speech", "cosyvoice", "mlx-audio", "vieneu-tts"):
+    assert len(registry) == 14
+    for driver_id in ("f5-tts", "fish-speech", "cosyvoice", "mlx-audio", "vieneu-tts", "zerotts"):
         assert driver_id in registry
 
     mlx_win_status = _evaluate_driver_host_status(registry["mlx-audio"].manifest, win_hw, cfg.envs_dir)
@@ -599,5 +599,56 @@ async def test_download_progress_tracker_emits_monotonic_bytes_and_speed() -> No
     assert float(last["speed_bytes_per_sec"]) > 0.0
     assert last["files_done"] == 2
     assert last["files_total"] == 2
+
+
+def test_zerotts_catalog_and_inspector_routing() -> None:
+    mac_hw = _mac_hardware()
+    win_hw = _windows_cuda_hardware()
+    cpu_hw = HardwareProfile(
+        os="windows",
+        arch="amd64",
+        accelerators=["cpu"],
+        preferred_device="cpu",
+        preferred_drivers=["onnx-gguf", "transformers"],
+        total_ram_bytes=16 * 1024**3,
+        available_ram_bytes=10 * 1024**3,
+        recommended_slot_mode="dual",
+    )
+
+    for hw in (mac_hw, win_hw, cpu_hw):
+        catalog = get_compatible_catalog(hw, task="tts")
+        entry = next((item for item in catalog if item["repo_id"] == "zeroweight-ai/ZeroTTS"), None)
+        assert entry is not None
+        assert entry["featured"] is True
+        assert entry["recommended_driver"] == "zerotts"
+        assert entry["capabilities"] == ["preset_voices", "fast"]
+        assert entry["compatibility"]["tier"] == "optimal"
+
+    zerotts_api = _FakeHfApi(
+        _FakeModelInfo(
+            id="zeroweight-ai/ZeroTTS",
+            sha="zt123",
+            pipeline_tag="text-to-speech",
+            tags=["onnx", "vietnamese", "text-to-speech"],
+            siblings=[
+                _FakeSibling("onnx/decoder.onnx", 860_000_000),
+                _FakeSibling("voices/maichi/voice.npz", 32_000),
+            ],
+        )
+    )
+    inspected = inspect_repo_sync("zeroweight-ai/ZeroTTS", cpu_hw, api=zerotts_api)  # type: ignore[arg-type]
+    assert inspected.task_type == "tts"
+    assert inspected.recommended_driver == "zerotts"
+    assert inspected.capabilities["voice_cloning"] is False
+    assert inspected.security.badge == "verified_safe"
+
+    gguf_drv, _ = _select_driver(
+        "zeroweight-ai/ZeroTTS-GGUF",
+        ["zerotts-q8.gguf", "config.json"],
+        ["gguf"],
+        {},
+        cpu_hw,
+    )
+    assert gguf_drv == "onnx-gguf"
 
 
