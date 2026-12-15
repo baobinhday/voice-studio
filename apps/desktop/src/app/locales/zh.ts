@@ -18,6 +18,8 @@ export const zhDict: LocaleDict = {
 
   statusOnline: "就绪",
   statusOffline: "正在启动...",
+  statusProvisioning: "正在配置引擎...",
+  statusError: "引擎异常",
   memoryLabel: "内存占用",
   activeTasksLabel: "运行中任务",
   unloadAll: "释放内存",

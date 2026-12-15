@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "node ../../scripts/optimize-target.mjs --mode=dev -- npx tauri dev",
-    "tauri:build": "tauri build && node ../../scripts/optimize-target.mjs --mode=release",
+    "tauri:build": "node ../../scripts/build-release.mjs",
     "optimize:target": "node ../../scripts/optimize-target.mjs --mode=dev"
   },
   "dependencies": {

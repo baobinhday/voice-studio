@@ -18,6 +18,8 @@ export const frDict: LocaleDict = {
 
   statusOnline: "Prêt",
   statusOffline: "Démarrage...",
+  statusProvisioning: "Installation du moteur...",
+  statusError: "Erreur du moteur",
   memoryLabel: "Mémoire utilisée",
   activeTasksLabel: "Tâches actives",
   unloadAll: "Libérer la mémoire",

@@ -18,6 +18,8 @@ export const koDict: LocaleDict = {
 
   statusOnline: "준비 완료",
   statusOffline: "시작 중...",
+  statusProvisioning: "엔진 설정 중...",
+  statusError: "엔진 오류",
   memoryLabel: "메모리 사용량",
   activeTasksLabel: "진행 중인 작업",
   unloadAll: "메모리 비우기",

@@ -25,8 +25,10 @@ import { LocaleFlag } from "./LocaleFlag";
 import {
   apiFetch,
   formatBytes,
+  getDesktopSidecarStatus,
   type InstalledModel,
   isTauriRuntime,
+  restartDesktopEngine,
   type SystemStatus,
   useDownloadStore,
 } from "../lib/api";
@@ -106,6 +108,25 @@ export function TopNavBar() {
     retry: 2,
   });
 
+  const sidecarQuery = useQuery({
+    queryKey: ["sidecar-status"],
+    queryFn: getDesktopSidecarStatus,
+    enabled: isTauriRuntime() && !statusQuery.isSuccess,
+    refetchInterval: 1500,
+    retry: false,
+  });
+
+  const restartMutation = useMutation({
+    mutationFn: restartDesktopEngine,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["sidecar-status"] });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
@@ -173,6 +194,13 @@ export function TopNavBar() {
   const ramPercent = Math.round(sys?.memory.percent ?? 0);
   const cpuPercent = Math.round(sys?.cpu?.percent ?? 0);
   const darkNow = isEffectiveDark(themeMode);
+  const sidecar = sidecarQuery.data;
+  const isSidecarError = !statusQuery.isSuccess && sidecar?.phase === "error";
+  const statusLabel = statusQuery.isSuccess
+    ? t("statusOnline")
+    : sidecar?.phase === "provisioning"
+      ? t("statusProvisioning")
+      : t("statusOffline");
 
   const handleModelClick = (model: InstalledModel) => {
     if (model.loaded) {
@@ -189,25 +217,56 @@ export function TopNavBar() {
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-separator bg-surface/90 px-4 backdrop-blur-sm">
       {/* Left Cluster: Engine Status + Active Model Switcher + Activity Pill */}
       <div className="flex min-w-0 items-center gap-2.5">
-        <div
-          className="hidden h-8 items-center gap-1.5 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs md:inline-flex"
-          title={statusQuery.isSuccess ? t("statusOnline") : t("statusOffline")}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              statusQuery.isSuccess ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
-            }`}
-          />
-          <span className="font-medium text-foreground">
-            {statusQuery.isSuccess ? t("statusOnline") : t("statusOffline")}
-          </span>
-          {sys && (
-            <>
-              <span className="text-muted">·</span>
-              <span className="text-muted">{accelBadgeLabel(sys.hardware.accelerators)}</span>
-            </>
-          )}
-        </div>
+        {isSidecarError ? (
+          <Popover>
+            <Popover.Trigger
+              aria-label={t("statusError")}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
+            >
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              <span className="font-medium text-foreground">{t("statusError")}</span>
+            </Popover.Trigger>
+            <Popover.Content placement="bottom start" offset={8} className="w-80">
+              <Popover.Dialog className="space-y-3 p-3.5">
+                <Popover.Heading className="text-sm font-semibold text-rose-500">
+                  {t("statusError")}
+                </Popover.Heading>
+                {sidecar?.last_error && (
+                  <pre className="max-h-36 overflow-auto rounded-lg border border-separator bg-surface-secondary p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground">
+                    {sidecar.last_error}
+                  </pre>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  fullWidth
+                  isPending={restartMutation.isPending}
+                  onPress={() => restartMutation.mutate()}
+                >
+                  {t("restartEngine")}
+                </Button>
+              </Popover.Dialog>
+            </Popover.Content>
+          </Popover>
+        ) : (
+          <div
+            className="hidden h-8 items-center gap-1.5 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs md:inline-flex"
+            title={statusLabel}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                statusQuery.isSuccess ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
+              }`}
+            />
+            <span className="font-medium text-foreground">{statusLabel}</span>
+            {sys && (
+              <>
+                <span className="text-muted">·</span>
+                <span className="text-muted">{accelBadgeLabel(sys.hardware.accelerators)}</span>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Clickable Active Model Switcher */}
         <Popover isOpen={modelMenuOpen} onOpenChange={setModelMenuOpen}>

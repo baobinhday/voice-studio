@@ -18,6 +18,8 @@ export const esDict: LocaleDict = {
 
   statusOnline: "Listo",
   statusOffline: "Iniciando...",
+  statusProvisioning: "Configurando motor...",
+  statusError: "Error del motor",
   memoryLabel: "Uso de memoria",
   activeTasksLabel: "Tareas activas",
   unloadAll: "Liberar memoria",

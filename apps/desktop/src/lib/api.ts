@@ -532,6 +532,24 @@ export async function getEngineBaseUrl(): Promise<string> {
   return refreshEngineBaseUrl();
 }
 
+export interface SidecarStatus {
+  url: string;
+  running: boolean;
+  healthy: boolean;
+  phase: string;
+  last_error: string | null;
+}
+
+export async function getDesktopSidecarStatus(): Promise<SidecarStatus | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<SidecarStatus>("get_sidecar_status");
+  } catch {
+    return null;
+  }
+}
+
 export async function restartDesktopEngine(): Promise<string> {
   if (!isTauriRuntime()) return useEngineUrlStore.getState().baseUrl;
   const status = await tauriInvoke<{ url: string }>("restart_backend");

@@ -16,6 +16,8 @@ export const enDict = {
 
   statusOnline: "Ready",
   statusOffline: "Starting up...",
+  statusProvisioning: "Setting up engine...",
+  statusError: "Engine Error",
   memoryLabel: "Memory usage",
   activeTasksLabel: "Active tasks",
   unloadAll: "Free Memory",

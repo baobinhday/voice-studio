@@ -28,6 +28,8 @@ pub enum SidecarError {
     SpawnFailed(#[from] std::io::Error),
     #[error("failed to provision bundled Python engine environment: {0}")]
     ProvisionFailed(String),
+    #[error("backend process exited before becoming healthy: {0}")]
+    ProcessExited(String),
     #[error("backend health check timed out")]
     HealthTimeout,
 }
@@ -72,6 +74,37 @@ fn exe_filename(base: &str) -> String {
     {
         base.to_string()
     }
+}
+
+/// Open and truncate `engine.log` inside `data_dir`, returning cloned stdout/stderr handles.
+fn open_engine_log(data_dir: Option<&Path>) -> Option<(PathBuf, std::fs::File, std::fs::File)> {
+    let dir = data_dir?;
+    std::fs::create_dir_all(dir).ok()?;
+    let log_path = dir.join("engine.log");
+    let stdout_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .ok()?;
+    let stderr_file = stdout_file.try_clone().ok()?;
+    Some((log_path, stdout_file, stderr_file))
+}
+
+/// Read up to the last `max_chars` characters of a log file safely on UTF-8 boundaries.
+fn read_log_tail(log_path: &Path, max_chars: usize) -> String {
+    let Ok(raw) = std::fs::read_to_string(log_path) else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    let total_chars = trimmed.chars().count();
+    if total_chars <= max_chars {
+        return trimmed.to_string();
+    }
+    trimmed
+        .chars()
+        .skip(total_chars.saturating_sub(max_chars))
+        .collect()
 }
 
 /// Resolve the current user's home directory across macOS, Linux, and Windows.
@@ -213,6 +246,14 @@ impl BackendState {
         #[cfg(target_os = "windows")]
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             let candidate = PathBuf::from(local_app_data).join("uv").join(&uv_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let candidate = Path::new(dir).join(&uv_name);
             if candidate.is_file() {
                 return candidate;
             }
@@ -524,10 +565,19 @@ impl BackendState {
             .env("VOICE_STUDIO_PORT", &port_str)
             .env("VOICE_STUDIO_PARENT_PID", &parent_pid)
             .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
             .kill_on_drop(true);
         hide_window(&mut cmd);
+
+        let log_path = if let Some((path, stdout_file, stderr_file)) =
+            open_engine_log(data_dir.as_deref())
+        {
+            cmd.stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file));
+            Some(path)
+        } else {
+            cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            None
+        };
 
         if let Some(bundled_uv) = self.resolve_bundled_bin("voice-studio-uv") {
             cmd.env("VOICE_STUDIO_UV_BIN", bundled_uv);
@@ -556,6 +606,28 @@ impl BackendState {
         for _ in 0..120 {
             if self.check_health().await {
                 return Ok(());
+            }
+            let exited = {
+                let mut guard = self.inner.lock().await;
+                match guard.as_mut() {
+                    Some(child) => match child.try_wait() {
+                        Ok(Some(status)) => Some(status.to_string()),
+                        _ => None,
+                    },
+                    None => None,
+                }
+            };
+            if let Some(status_str) = exited {
+                let tail = log_path
+                    .as_deref()
+                    .map(|p| read_log_tail(p, 600))
+                    .unwrap_or_default();
+                let detail = if tail.is_empty() {
+                    status_str
+                } else {
+                    format!("{status_str}\n{tail}")
+                };
+                return Err(SidecarError::ProcessExited(detail));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -641,7 +713,7 @@ impl BackendState {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendState, DEFAULT_ENGINE_PORT, studio_data_dir, user_home_dir};
+    use super::{BackendState, DEFAULT_ENGINE_PORT, read_log_tail, studio_data_dir, user_home_dir};
     use std::path::Path;
 
     #[test]
@@ -704,6 +776,18 @@ mod tests {
             BackendState::parse_network_config("invalid json"),
             (false, 6868)
         );
+    }
+
+    #[test]
+    fn read_log_tail_handles_utf8_and_truncation() {
+        let log_path = std::env::temp_dir().join(format!(
+            "voice_studio_log_tail_{}.log",
+            std::process::id()
+        ));
+        std::fs::write(&log_path, "  dòng 1\ndòng 2\nTiếng Việt ok  \n").unwrap();
+        assert_eq!(read_log_tail(&log_path, 100), "dòng 1\ndòng 2\nTiếng Việt ok");
+        assert_eq!(read_log_tail(&log_path, 13), "Tiếng Việt ok");
+        let _ = std::fs::remove_file(&log_path);
     }
 }
 

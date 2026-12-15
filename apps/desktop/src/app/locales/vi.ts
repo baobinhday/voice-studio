@@ -20,6 +20,8 @@ export const viDict: LocaleDict = {
   // System & theme popover
   statusOnline: "Sẵn sàng",
   statusOffline: "Đang khởi động...",
+  statusProvisioning: "Đang cài đặt engine...",
+  statusError: "Lỗi Engine",
   memoryLabel: "Bộ nhớ đang dùng",
   activeTasksLabel: "Đang xử lý",
   unloadAll: "Giải phóng bộ nhớ",

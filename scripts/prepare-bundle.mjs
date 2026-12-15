@@ -106,20 +106,66 @@ function copyFilteredDir(srcDir, dstDir, excludedNames) {
   }
 }
 
-function extractEngineDependencies(pyprojectPath) {
-  const text = fs.readFileSync(pyprojectPath, "utf-8");
-  const match = text.match(/dependencies\s*=\s*\[([\s\S]*?)\]/);
-  if (!match) {
-    throw new Error(`Failed to parse [project].dependencies in ${pyprojectPath}`);
+/** Extract the `[project].dependencies` TOML array slice using quote/comment-aware bracket depth. */
+function sliceDependenciesArray(text, pyprojectPath) {
+  const startMatch = text.match(/^dependencies\s*=\s*\[/m);
+  if (!startMatch || startMatch.index === undefined) {
+    throw new Error(`Failed to locate [project].dependencies array in ${pyprojectPath}`);
   }
+  const arrayStart = startMatch.index + startMatch[0].length;
+  let quote = null;
+  let escaped = false;
+
+  for (let i = arrayStart; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "#") {
+      const nl = text.indexOf("\n", i);
+      if (nl === -1) break;
+      i = nl;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "]") {
+      return text.slice(arrayStart, i);
+    }
+  }
+  throw new Error(`Unterminated [project].dependencies array in ${pyprojectPath}`);
+}
+
+/** Extract runtime pip requirements from `services/engine/pyproject.toml`, excluding local SDK. */
+export function extractEngineDependencies(pyprojectPath) {
+  const text = fs.readFileSync(pyprojectPath, "utf-8");
+  const rawSlice = sliceDependenciesArray(text, pyprojectPath);
   const deps = [];
-  for (const itemMatch of match[1].matchAll(/"([^"]+)"|'([^']+)'/g)) {
+  for (const itemMatch of rawSlice.matchAll(/"([^"]+)"|'([^']+)'/g)) {
     const dep = (itemMatch[1] ?? itemMatch[2] ?? "").trim();
     if (!dep || dep.toLowerCase().startsWith("voice-studio-sdk")) continue;
     deps.push(dep);
   }
   if (deps.length === 0) {
     throw new Error("No engine dependencies extracted from pyproject.toml");
+  }
+
+  const pkgNames = new Set(
+    deps.map((dep) => dep.split(/[[\]<>=~!;\s]/, 1)[0].toLowerCase()),
+  );
+  for (const required of ["fastapi", "uvicorn", "sqlalchemy"]) {
+    if (!pkgNames.has(required)) {
+      throw new Error(
+        `Missing critical engine dependency '${required}' in extracted requirements from ${pyprojectPath}`,
+      );
+    }
   }
   return `${deps.join("\n")}\n`;
 }
@@ -360,7 +406,9 @@ async function main() {
   verifyStagedOutputs(opts.target);
 }
 
-main().catch((err) => {
-  console.error(`[prepare-bundle] ERROR: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(`[prepare-bundle] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}

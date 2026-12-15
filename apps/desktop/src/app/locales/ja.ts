@@ -18,6 +18,8 @@ export const jaDict: LocaleDict = {
 
   statusOnline: "準備完了",
   statusOffline: "起動中...",
+  statusProvisioning: "エンジン準備中...",
+  statusError: "エンジンエラー",
   memoryLabel: "メモリ使用量",
   activeTasksLabel: "実行中のタスク",
   unloadAll: "メモリ解放",
