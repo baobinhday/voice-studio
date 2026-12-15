@@ -207,26 +207,38 @@ async function downloadFile(url, dstPath) {
   fs.renameSync(tmpPath, dstPath);
 }
 
-function extractArchive(archivePath, extractDir) {
+/** Extract a `.zip`, `.tar.gz`, or `.tar.xz` archive into a clean directory. */
+export function extractArchive(archivePath, extractDir) {
   fs.rmSync(extractDir, { recursive: true, force: true });
   fs.mkdirSync(extractDir, { recursive: true });
 
   if (archivePath.endsWith(".zip")) {
     if (process.platform === "win32") {
+      // Prefer Windows' built-in BSD tar.exe; fallback to .NET's 2-arg ZipFile to avoid PowerShell 5.1/7 Expand-Archive overload clashes.
+      const tarRes = spawnSync("tar", ["-xf", archivePath, "-C", extractDir], {
+        stdio: "inherit",
+      });
+      if (!tarRes.error && tarRes.status === 0) {
+        return;
+      }
+      fs.rmSync(extractDir, { recursive: true, force: true });
+      fs.mkdirSync(extractDir, { recursive: true });
       const escapedArchive = archivePath.replace(/'/g, "''");
       const escapedDest = extractDir.replace(/'/g, "''");
       runOrThrow("powershell", [
         "-NoProfile",
+        "-NonInteractive",
         "-Command",
-        `Expand-Archive -LiteralPath '${escapedArchive}' -DestinationPath '${escapedDest}' -Force`,
+        `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedArchive}', '${escapedDest}')`,
       ]);
+      return;
+    }
+
+    const unzipCheck = spawnSync("unzip", ["-v"], { stdio: "ignore" });
+    if (unzipCheck.status === 0) {
+      runOrThrow("unzip", ["-q", "-o", archivePath, "-d", extractDir]);
     } else {
-      const unzipCheck = spawnSync("unzip", ["-v"], { stdio: "ignore" });
-      if (unzipCheck.status === 0) {
-        runOrThrow("unzip", ["-q", "-o", archivePath, "-d", extractDir]);
-      } else {
-        runOrThrow("tar", ["-xf", archivePath, "-C", extractDir]);
-      }
+      runOrThrow("tar", ["-xf", archivePath, "-C", extractDir]);
     }
     return;
   }
@@ -269,7 +281,15 @@ async function ensureCachedExtract(cacheDir, url, archiveName) {
     await downloadFile(url, archivePath);
   }
   if (!fs.existsSync(extractDir)) {
-    extractArchive(archivePath, extractDir);
+    const tmpDir = `${extractDir}.tmp`;
+    try {
+      extractArchive(archivePath, tmpDir);
+      fs.rmSync(extractDir, { recursive: true, force: true });
+      fs.renameSync(tmpDir, extractDir);
+    } catch (err) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      throw err;
+    }
   }
   return extractDir;
 }
