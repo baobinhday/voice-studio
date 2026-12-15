@@ -1,0 +1,69 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Voice Studio Pro Max
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      description: Version shown in the About dialog or latest commit hash.
+      placeholder: "v1.0.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - macOS (Apple Silicon M1–M4)
+        - macOS (Intel x64)
+        - Windows (x64)
+        - Linux (x64)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware (RAM / GPU / VRAM)
+      placeholder: "e.g., M3 Pro 36GB / RTX 4070 12GB"
+    validations:
+      required: false
+  - type: input
+    id: model_id
+    attributes:
+      label: Hugging Face Model ID (if applicable)
+      placeholder: "e.g., hexgrad/Kokoro-82M or mlx-community/whisper-large-v3-turbo"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear steps to reproduce the issue.
+      placeholder: |
+        1. Open Voice Studio Pro Max
+        2. Go to '...'
+        3. Click '...'
+        4. See error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Error Output
+      description: Copy any error toast message, worker RPC traceback, or terminal log.
+      render: shell
+    validations:
+      required: false

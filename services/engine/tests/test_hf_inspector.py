@@ -1,0 +1,603 @@
+"""Tests for HF Inspector repo normalization, routing, and security gates."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.routes_adapters import _evaluate_driver_host_status
+from app.config import Settings
+from app.core.events import EventBus
+from app.core.hardware import HardwareProfile
+from app.core.queue import PriorityJobQueue
+from app.db.database import Database
+from app.db.models import ModelRecord
+from app.hf.catalog import get_compatible_catalog
+from app.hf.downloader import (
+    SecurityApprovalRequiredError,
+    _DownloadProgressTracker,
+    _make_progress_tqdm_class,
+    install_hf_model_job,
+)
+from app.hf.inspector import (
+    _select_driver,
+    inspect_repo_sync,
+    normalize_repo_id,
+    resolve_preferred_driver_for_local_model,
+    search_hf_models_sync,
+)
+from app.main import create_app
+from app.workers.manager import load_driver_registry
+
+
+@dataclass
+class _FakeSibling:
+    rfilename: str
+    size: int
+
+
+@dataclass
+class _FakeModelInfo:
+    id: str
+    sha: str
+    pipeline_tag: str | None
+    tags: list[str]
+    siblings: list[_FakeSibling] = field(default_factory=list)
+    downloads: int = 0
+    likes: int = 0
+
+
+class _FakeHfApi:
+    def __init__(self, info: _FakeModelInfo, search_models: list[_FakeModelInfo] | None = None) -> None:
+        self._info = info
+        self._search_models = search_models or []
+
+    def model_info(self, repo_id: str, files_metadata: bool = True, token=None) -> _FakeModelInfo:  # type: ignore[no-untyped-def]
+        return self._info
+
+    def list_models(
+        self,
+        *,
+        filter: str | None = None,
+        search: str | None = None,
+        pipeline_tag: str | None = None,
+        sort: str | None = None,
+        limit: int | None = None,
+    ) -> list[_FakeModelInfo]:
+        items = list(self._search_models)
+        tag_filter = pipeline_tag or filter
+        if tag_filter:
+            items = [m for m in items if m.pipeline_tag == tag_filter]
+        if search:
+            q = search.lower()
+            items = [m for m in items if q in m.id.lower() or any(q in t.lower() for t in m.tags)]
+        if sort == "downloads":
+            items.sort(key=lambda m: m.downloads, reverse=True)
+        return items[:limit] if limit is not None else items
+
+    def hf_hub_download(self, repo_id: str, filename: str, token=None) -> str:  # type: ignore[no-untyped-def]
+        raise FileNotFoundError(filename)
+
+
+def _mac_hardware() -> HardwareProfile:
+    return HardwareProfile(
+        os="darwin",
+        arch="arm64",
+        accelerators=["mlx", "mps", "cpu"],
+        preferred_device="mps",
+        preferred_drivers=["mlx-audio", "transformers", "onnx-gguf"],
+        total_ram_bytes=32 * 1024**3,
+        available_ram_bytes=16 * 1024**3,
+        recommended_slot_mode="dual",
+    )
+
+
+def test_normalize_repo_id() -> None:
+    assert normalize_repo_id("openai/whisper-large-v3-turbo") == "openai/whisper-large-v3-turbo"
+    assert (
+        normalize_repo_id("https://huggingface.co/mlx-community/Kokoro-82M-bf16/tree/main")
+        == "mlx-community/Kokoro-82M-bf16"
+    )
+    with pytest.raises(ValueError):
+        normalize_repo_id("https://example.com/foo/bar")
+    with pytest.raises(ValueError):
+        normalize_repo_id("invalid-repo")
+
+
+def test_inspect_repo_mlx_and_trust_remote_code() -> None:
+    hw = _mac_hardware()
+    mlx_api = _FakeHfApi(
+        _FakeModelInfo(
+            id="mlx-community/Kokoro-82M-bf16",
+            sha="abc123",
+            pipeline_tag="text-to-speech",
+            tags=["mlx", "text-to-speech"],
+            siblings=[_FakeSibling("model.safetensors", 300_000_000)],
+        )
+    )
+    res = inspect_repo_sync("mlx-community/Kokoro-82M-bf16", hw, api=mlx_api)  # type: ignore[arg-type]
+    assert res.task_type == "tts"
+    assert res.recommended_driver == "mlx-audio"
+    assert res.security.badge == "verified_safe"
+    assert not res.security.requires_trust_remote_code
+
+    remote_api = _FakeHfApi(
+        _FakeModelInfo(
+            id="custom-org/custom-tts",
+            sha="def456",
+            pipeline_tag="text-to-speech",
+            tags=["transformers"],
+            siblings=[
+                _FakeSibling("model.safetensors", 100_000),
+                _FakeSibling("modeling_custom.py", 5_000),
+            ],
+        )
+    )
+    remote_res = inspect_repo_sync("custom-org/custom-tts", hw, api=remote_api)  # type: ignore[arg-type]
+    assert remote_res.security.requires_trust_remote_code
+    assert remote_res.security.badge == "requires_remote_code"
+    assert remote_res.security.python_files == ["modeling_custom.py"]
+
+
+@pytest.mark.asyncio
+async def test_install_rejects_unapproved_remote_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hw = _mac_hardware()
+    remote_res = inspect_repo_sync(
+        "custom-org/custom-tts",
+        hw,
+        api=_FakeHfApi(  # type: ignore[arg-type]
+            _FakeModelInfo(
+                id="custom-org/custom-tts",
+                sha="def456",
+                pipeline_tag="text-to-speech",
+                tags=["transformers"],
+                siblings=[_FakeSibling("modeling_custom.py", 1200)],
+            )
+        ),
+    )
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", lambda *args, **kwargs: remote_res)
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    bus = EventBus()
+    queue = PriorityJobQueue(bus)
+
+    with pytest.raises(SecurityApprovalRequiredError):
+        await install_hf_model_job(
+            repo_id="custom-org/custom-tts",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+        )
+    await db.close()
+
+
+def test_inspect_vieneu_tts_variants_route_to_vieneu_driver() -> None:
+    hw = _mac_hardware()
+    for repo in ("pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf", "pnnbao-ump/VieNeu-TTS"):
+        api = _FakeHfApi(
+            _FakeModelInfo(
+                id=repo,
+                sha="abc999",
+                pipeline_tag="text-to-speech",
+                tags=["text-to-speech"],
+                siblings=[_FakeSibling("model.gguf", 250_000_000)],
+            )
+        )
+        res = inspect_repo_sync(repo, hw, api=api)  # type: ignore[arg-type]
+        assert res.task_type == "tts"
+        assert res.recommended_driver == "vieneu-tts"
+
+
+def _windows_cuda_hardware(vram_gb: int = 8) -> HardwareProfile:
+    return HardwareProfile(
+        os="windows",
+        arch="amd64",
+        accelerators=["cuda", "cpu"],
+        preferred_device="cuda",
+        preferred_drivers=["transformers", "onnx-gguf"],
+        total_ram_bytes=32 * 1024**3,
+        available_ram_bytes=20 * 1024**3,
+        vram_bytes=vram_gb * 1024**3,
+        recommended_slot_mode="dual",
+    )
+
+
+def _low_ram_cpu_hardware() -> HardwareProfile:
+    return HardwareProfile(
+        os="linux",
+        arch="x86_64",
+        accelerators=["cpu"],
+        preferred_device="cpu",
+        preferred_drivers=["onnx-gguf", "transformers"],
+        total_ram_bytes=8 * 1024**3,
+        available_ram_bytes=4 * 1024**3,
+        vram_bytes=None,
+        recommended_slot_mode="single",
+    )
+
+
+def test_catalog_filters_by_os_gpu_and_memory() -> None:
+    mac_items = get_compatible_catalog(_mac_hardware())
+    mac_repos = {item["repo_id"] for item in mac_items}
+    assert "mlx-community/Kokoro-82M-bf16" in mac_repos
+    assert "mlx-community/whisper-large-v3-turbo" in mac_repos
+    assert "mlx-community/OmniVoice-8bit" in mac_repos
+    assert "mlx-community/VoxCPM2-4bit" in mac_repos
+    assert "k2-fsa/OmniVoice" not in mac_repos
+    assert "openbmb/VoxCPM2" not in mac_repos
+    assert "hexgrad/Kokoro-82M" not in mac_repos
+    assert "pnnbao-ump/VieNeu-TTS-v3-Turbo" in mac_repos
+
+    win_items = get_compatible_catalog(_windows_cuda_hardware())
+    win_repos = {item["repo_id"] for item in win_items}
+    assert "mlx-community/Kokoro-82M-bf16" not in win_repos
+    assert "mlx-community/whisper-large-v3-turbo" not in win_repos
+    assert "mlx-community/OmniVoice-8bit" not in win_repos
+    assert "mlx-community/VoxCPM2-4bit" not in win_repos
+    assert "k2-fsa/OmniVoice" in win_repos
+    assert "openbmb/VoxCPM2" in win_repos
+    assert "hexgrad/Kokoro-82M" in win_repos
+    assert "Systran/faster-whisper-large-v3" in win_repos
+
+    cpu_all = get_compatible_catalog(_low_ram_cpu_hardware(), smooth_only=False)
+    by_repo = {item["repo_id"]: item for item in cpu_all}
+    assert by_repo["pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf"]["compatibility"]["smooth"] is True
+    assert by_repo["Systran/faster-whisper-small"]["compatibility"]["smooth"] is True
+    assert by_repo["Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"]["compatibility"]["tier"] == "heavy"
+
+    cpu_smooth = get_compatible_catalog(_low_ram_cpu_hardware(), smooth_only=True)
+    assert all(item["compatibility"]["smooth"] for item in cpu_smooth)
+    assert "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" not in {item["repo_id"] for item in cpu_smooth}
+
+
+def test_search_hf_models_filters_incompatible_and_heavy() -> None:
+    dummy = _FakeModelInfo(id="x/y", sha="1", pipeline_tag="text-to-speech", tags=[])
+    fake_api = _FakeHfApi(
+        dummy,
+        search_models=[
+            _FakeModelInfo(
+                id="mlx-community/Kokoro-82M-bf16",
+                sha="1",
+                pipeline_tag="text-to-speech",
+                tags=["mlx", "tts", "text-to-speech"],
+                downloads=50000,
+            ),
+            _FakeModelInfo(
+                id="org/custom-tensorrt-tts",
+                sha="2",
+                pipeline_tag="text-to-speech",
+                tags=["tensorrt", "text-to-speech"],
+                downloads=40000,
+            ),
+            _FakeModelInfo(
+                id="org/huge-10b-tts",
+                sha="3",
+                pipeline_tag="text-to-speech",
+                tags=["transformers", "text-to-speech"],
+                downloads=30000,
+            ),
+            _FakeModelInfo(
+                id="pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+                sha="4",
+                pipeline_tag="text-to-speech",
+                tags=["gguf", "text-to-speech"],
+                downloads=20000,
+            ),
+            _FakeModelInfo(
+                id="meta-llama/Llama-3-8B",
+                sha="5",
+                pipeline_tag="text-generation",
+                tags=["text-generation"],
+                downloads=90000,
+            ),
+        ],
+    )
+
+    win_res = search_hf_models_sync(
+        query="tts",
+        task=None,
+        limit=10,
+        api=fake_api,  # type: ignore[arg-type]
+        hardware=_windows_cuda_hardware(),
+        compatible_only=True,
+        smooth_only=True,
+    )
+    win_repos = [item["repo_id"] for item in win_res["items"]]
+    assert "mlx-community/Kokoro-82M-bf16" not in win_repos
+    assert "meta-llama/Llama-3-8B" not in win_repos
+    assert "org/huge-10b-tts" not in win_repos
+    assert "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf" in win_repos
+    assert win_res["filtered_out_count"] >= 2
+
+    mac_res = search_hf_models_sync(
+        query="tts",
+        task="tts",
+        limit=10,
+        api=fake_api,  # type: ignore[arg-type]
+        hardware=_mac_hardware(),
+        compatible_only=True,
+        smooth_only=False,
+    )
+    mac_repos = [item["repo_id"] for item in mac_res["items"]]
+    assert "mlx-community/Kokoro-82M-bf16" in mac_repos
+    assert "org/custom-tensorrt-tts" not in mac_repos
+
+
+def test_search_omnivoice_and_voxcpm2_without_pipeline_tag() -> None:
+    dummy = _FakeModelInfo(id="x/y", sha="1", pipeline_tag="text-to-speech", tags=[])
+    fake_api = _FakeHfApi(
+        dummy,
+        search_models=[
+            _FakeModelInfo(
+                id="k2-fsa/OmniVoice",
+                sha="1",
+                pipeline_tag=None,
+                tags=["tts"],
+                downloads=15000,
+            ),
+            _FakeModelInfo(
+                id="mlx-community/OmniVoice-8bit",
+                sha="2",
+                pipeline_tag=None,
+                tags=["mlx"],
+                downloads=8000,
+            ),
+            _FakeModelInfo(
+                id="mlx-community/VoxCPM2-4bit",
+                sha="3",
+                pipeline_tag=None,
+                tags=["mlx"],
+                downloads=6000,
+            ),
+            _FakeModelInfo(
+                id="openbmb/VoxCPM2",
+                sha="4",
+                pipeline_tag=None,
+                tags=["voxcpm"],
+                downloads=25000,
+            ),
+            _FakeModelInfo(
+                id="meta-llama/Llama-3-8B",
+                sha="5",
+                pipeline_tag="text-generation",
+                tags=["omnivoice-finetune"],
+                downloads=90000,
+            ),
+        ],
+    )
+
+    mac_omni = search_hf_models_sync(
+        query="OmniVoice",
+        task=None,
+        limit=10,
+        api=fake_api,  # type: ignore[arg-type]
+        hardware=_mac_hardware(),
+        compatible_only=True,
+        smooth_only=True,
+    )
+    mac_omni_repos = [item["repo_id"] for item in mac_omni["items"]]
+    assert "mlx-community/OmniVoice-8bit" in mac_omni_repos
+    assert "k2-fsa/OmniVoice" in mac_omni_repos
+    assert "meta-llama/Llama-3-8B" not in mac_omni_repos
+
+    win_vox = search_hf_models_sync(
+        query="VoxCPM2",
+        task="tts",
+        limit=10,
+        api=fake_api,  # type: ignore[arg-type]
+        hardware=_windows_cuda_hardware(),
+        compatible_only=True,
+        smooth_only=True,
+    )
+    win_vox_repos = [item["repo_id"] for item in win_vox["items"]]
+    assert "openbmb/VoxCPM2" in win_vox_repos
+    assert "mlx-community/VoxCPM2-4bit" not in win_vox_repos
+
+
+@pytest.mark.asyncio
+async def test_hf_catalog_route_marks_installed_models(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    hf_repo_id="pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="vieneu-tts",
+                    local_path=str(tmp_path / "hf" / "vieneu"),
+                    size_bytes=350_000_000,
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        res = await client.get("/api/v1/hf/catalog?task=tts&smooth_only=true")
+        assert res.status_code == 200
+        body = res.json()
+        assert "hardware" in body
+        assert body["hardware"]["device_label"]
+        by_repo = {item["repo_id"]: item for item in body["items"]}
+        assert by_repo["pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf"]["installed"] is True
+        assert by_repo["pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf"]["installed_model_id"] is not None
+
+
+def test_select_and_heal_omnivoice_driver(tmp_path: Path) -> None:
+    mac_hw = _mac_hardware()
+    win_hw = _windows_cuda_hardware()
+
+    # model_type='omnivoice' in config.json routes to dedicated driver (non-MLX) or mlx-audio (MLX)
+    drv_win, _ = _select_driver(
+        "custom-org/voice-mirror",
+        ["config.json", "model.safetensors"],
+        [],
+        {"model_type": "omnivoice"},
+        win_hw,
+    )
+    assert drv_win == "omnivoice"
+
+    drv_mlx, _ = _select_driver(
+        "mlx-community/OmniVoice-8bit",
+        ["config.json", "model.safetensors"],
+        ["mlx"],
+        {"model_type": "omnivoice"},
+        mac_hw,
+    )
+    assert drv_mlx == "mlx-audio"
+
+    # Auto-heal previously installed record that had stale driver_id="transformers"
+    local_dir = tmp_path / "omnivoice_local"
+    local_dir.mkdir(parents=True)
+    (local_dir / "config.json").write_text('{"model_type": "omnivoice"}', encoding="utf-8")
+
+    available = {"transformers", "mlx-audio", "omnivoice", "voxcpm"}
+    assert (
+        resolve_preferred_driver_for_local_model(
+            hf_repo_id="k2-fsa/OmniVoice",
+            local_path=str(local_dir),
+            current_driver_id="transformers",
+            hardware=win_hw,
+            available_drivers=available,
+        )
+        == "omnivoice"
+    )
+    assert (
+        resolve_preferred_driver_for_local_model(
+            hf_repo_id="mlx-community/OmniVoice-8bit",
+            local_path=str(local_dir),
+            current_driver_id="transformers",
+            hardware=mac_hw,
+            available_drivers=available,
+        )
+        == "mlx-audio"
+    )
+
+
+def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
+    mac_hw = _mac_hardware()
+    win_hw = _windows_cuda_hardware()
+
+    for repo_id, expected in (
+        ("SWivid/F5-TTS", "f5-tts"),
+        ("fishaudio/openaudio-s1-mini", "fish-speech"),
+        ("FunAudioLLM/CosyVoice2-0.5B", "cosyvoice"),
+    ):
+        drv, _ = _select_driver(repo_id, ["config.json"], [], {}, win_hw)
+        assert drv == expected
+
+    mlx_f5, _ = _select_driver("mlx-community/F5-TTS-MLX", ["config.json"], ["mlx"], {}, mac_hw)
+    assert mlx_f5 == "mlx-audio"
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    registry = load_driver_registry(cfg)
+    assert len(registry) == 13
+    for driver_id in ("f5-tts", "fish-speech", "cosyvoice", "mlx-audio", "vieneu-tts"):
+        assert driver_id in registry
+
+    mlx_win_status = _evaluate_driver_host_status(registry["mlx-audio"].manifest, win_hw, cfg.envs_dir)
+    assert mlx_win_status["compatible"] is False
+    assert mlx_win_status["supported_accelerators"] == []
+    assert mlx_win_status["env_ready"] is False
+
+    f5_mac_status = _evaluate_driver_host_status(registry["f5-tts"].manifest, mac_hw, cfg.envs_dir)
+    assert f5_mac_status["compatible"] is True
+    assert f5_mac_status["supported_accelerators"] == ["mps", "cpu"]
+    assert f5_mac_status["env_ready"] is False
+
+    marker_dir = cfg.envs_dir / "f5-tts"
+    marker_dir.mkdir(parents=True)
+    (marker_dir / ".installed-version").write_text(
+        registry["f5-tts"].manifest.version, encoding="utf-8"
+    )
+    f5_mac_ready = _evaluate_driver_host_status(registry["f5-tts"].manifest, mac_hw, cfg.envs_dir)
+    assert f5_mac_ready["env_ready"] is True
+
+
+@pytest.mark.asyncio
+async def test_download_progress_tracker_emits_monotonic_bytes_and_speed() -> None:
+    import asyncio
+    import json
+
+    bus = EventBus()
+    received: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for raw in bus.subscribe():
+            if raw.startswith("event: download.progress"):
+                data_line = next(
+                    (ln for ln in raw.splitlines() if ln.startswith("data: ")),
+                    "",
+                )
+                payload = json.loads(data_line[6:])["data"]
+                received.append(payload)
+                if payload.get("downloaded_bytes", 0) >= 1000:
+                    break
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0.02)
+
+    loop = asyncio.get_running_loop()
+    tracker = _DownloadProgressTracker(
+        repo_id="mock/progress-tts",
+        revision_sha="main",
+        estimated_total_bytes=800,
+        event_bus=bus,
+        loop=loop,
+    )
+    tracker.emit_initial()
+    tqdm_cls = _make_progress_tqdm_class(tracker)
+
+    def _simulate_snapshot() -> None:
+        import time
+
+        transfer = tqdm_cls(desc="Downloading bytes", total=0, unit="B")
+        reconstruct = tqdm_cls(desc="Reconstructing", total=0, unit="B")
+        files = tqdm_cls(desc="Fetching 2 files", total=2, unit="it")
+
+        reconstruct.total = 1000
+        reconstruct.refresh()
+        transfer.total = 1000
+
+        transfer.update(300)
+        reconstruct.update(300)
+        files.update(1)
+        time.sleep(0.55)
+        files.update(1)
+        transfer.update(700)
+        reconstruct.update(700)
+
+    await asyncio.to_thread(_simulate_snapshot)
+    await asyncio.wait_for(collector, timeout=3.0)
+
+    assert len(received) >= 3
+    progress_values = [float(ev["progress"]) for ev in received]
+    assert progress_values == sorted(progress_values)
+    assert progress_values[0] == 0.0
+    assert 0.0 < progress_values[-1] <= 0.99
+
+    last = received[-1]
+    assert last["downloaded_bytes"] == 1000
+    assert last["total_bytes"] == 1000
+    assert float(last["speed_bytes_per_sec"]) > 0.0
+    assert last["files_done"] == 2
+    assert last["files_total"] == 2
+
+

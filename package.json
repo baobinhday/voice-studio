@@ -1,0 +1,21 @@
+{
+  "name": "voice-studio-monorepo",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev:engine": "uv run --directory services/engine uvicorn app.main:app --host 127.0.0.1 --port 6868 --reload",
+    "dev:desktop": "npm --prefix apps/desktop run tauri:dev",
+    "build:desktop": "npm --prefix apps/desktop run build",
+    "prepare:bundle": "node scripts/prepare-bundle.mjs",
+    "build:release": "node scripts/build-release.mjs",
+    "build:release:macos-arm64": "node scripts/build-release.mjs --target aarch64-apple-darwin",
+    "build:release:macos-x64": "node scripts/build-release.mjs --target x86_64-apple-darwin",
+    "build:mcp": "cargo build --release --manifest-path packages/mcp-bridge/Cargo.toml && node scripts/optimize-target.mjs --mode=release",
+    "test:engine": "uv run --directory services/engine pytest -v",
+    "lint:engine": "uv run --directory services/engine ruff check .",
+    "check:rust": "cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml && node scripts/optimize-target.mjs --mode=dev",
+    "check:mcp-bridge": "cargo test --manifest-path packages/mcp-bridge/Cargo.toml && node scripts/optimize-target.mjs --mode=dev",
+    "optimize:target": "node scripts/optimize-target.mjs --mode=dev",
+    "clean:target": "node scripts/optimize-target.mjs --mode=full"
+  }
+}

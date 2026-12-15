@@ -1,0 +1,160 @@
+"""Isolated JSON-RPC 2.0 subprocess runner for Voice Studio adapters.
+
+All diagnostic output and third-party print() calls are redirected to stderr so
+stdout remains a clean newline-delimited JSON-RPC channel.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import gc
+import importlib.util
+import json
+import sys
+import traceback
+from pathlib import Path
+from typing import Any
+
+from .schemas import SynthesisRequest, TranscriptionRequest
+
+
+def _load_adapter_instance(adapter_path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location("voice_studio_user_adapter", adapter_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load adapter module from {adapter_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    adapter_cls = getattr(module, "Adapter", None)
+    if adapter_cls is None:
+        raise RuntimeError(f"Adapter class 'Adapter' not found in {adapter_path}")
+    return adapter_cls()
+
+
+def _write_response(
+    req_id: Any,
+    result: Any = None,
+    error: dict[str, Any] | None = None,
+) -> None:
+    payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
+    if error is not None:
+        payload["error"] = error
+    else:
+        payload["result"] = result
+    sys.__stdout__.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.__stdout__.flush()
+
+
+def _release_accelerator_memory() -> None:
+    """Reclaim Python and MLX/PyTorch GPU allocator caches between inference calls."""
+    gc.collect()
+
+    mlx_core = sys.modules.get("mlx.core")
+    if mlx_core is not None:
+        with contextlib.suppress(Exception):
+            clear_fn = getattr(mlx_core, "clear_cache", None)
+            if callable(clear_fn):
+                clear_fn()
+            else:
+                metal_mod = getattr(mlx_core, "metal", None)
+                if metal_mod is not None and callable(getattr(metal_mod, "clear_cache", None)):
+                    metal_mod.clear_cache()
+
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is not None:
+        with contextlib.suppress(Exception):
+            if hasattr(torch_mod, "cuda") and torch_mod.cuda.is_available():
+                torch_mod.cuda.empty_cache()
+            elif hasattr(torch_mod, "mps") and torch_mod.backends.mps.is_available():
+                torch_mod.mps.empty_cache()
+
+
+def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, bool]:
+    if method == "ping":
+        return {"status": "ok"}, False
+
+    if method == "load":
+        adapter.load(
+            model_dir=params["model_dir"],
+            device=params.get("device", "cpu"),
+            config=params.get("config", {}),
+        )
+        return {"loaded": True}, False
+
+    if method == "synthesize":
+        req = SynthesisRequest.model_validate(params)
+        try:
+            res = adapter.synthesize(req)
+            return res.model_dump(), False
+        finally:
+            _release_accelerator_memory()
+
+    if method == "transcribe":
+        req = TranscriptionRequest.model_validate(params)
+        try:
+            res = adapter.transcribe(req)
+            return res.model_dump(), False
+        finally:
+            _release_accelerator_memory()
+
+    if method == "unload":
+        try:
+            adapter.unload()
+        finally:
+            _release_accelerator_memory()
+        return {"unloaded": True}, False
+
+    if method == "list_voices":
+        voices = adapter.list_voices() if hasattr(adapter, "list_voices") else []
+        return {"voices": voices}, False
+
+    if method == "shutdown":
+        with contextlib.suppress(Exception):
+            adapter.unload()
+        return {"shutdown": True}, True
+
+    raise ValueError(f"Unknown RPC method: {method}")
+
+
+def run_worker_loop(adapter_path: Path) -> int:
+    """Run the blocking stdin/stdout JSON-RPC 2.0 worker loop."""
+    with contextlib.redirect_stdout(sys.stderr):
+        adapter = _load_adapter_instance(adapter_path)
+
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        req_id: Any = None
+        try:
+            msg = json.loads(line)
+            req_id = msg.get("id")
+            method = msg.get("method", "")
+            params = msg.get("params") or {}
+            with contextlib.redirect_stdout(sys.stderr):
+                result, should_exit = _dispatch(adapter, method, params)
+            _write_response(req_id, result=result)
+            if should_exit:
+                return 0
+        except Exception as exc:
+            _write_response(
+                req_id,
+                error={
+                    "code": -32000,
+                    "message": str(exc),
+                    "traceback": traceback.format_exc(),
+                },
+            )
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Voice Studio JSON-RPC Worker Runner")
+    parser.add_argument("--adapter", required=True, help="Path to adapter.py")
+    args = parser.parse_args()
+    raise SystemExit(run_worker_loop(Path(args.adapter)))
+
+
+if __name__ == "__main__":
+    main()

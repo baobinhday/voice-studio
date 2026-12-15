@@ -1,0 +1,1375 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Chip,
+  Disclosure,
+  Input,
+  Label,
+  ListBox,
+  Modal,
+  ProgressBar,
+  Select,
+  Spinner,
+  Switch,
+  Tabs,
+  Tooltip,
+  toast,
+} from "@heroui/react";
+import {
+  ArrowLeft,
+  AudioLines,
+  CheckCircle2,
+  ChevronDown,
+  Cpu,
+  Download,
+  HardDrive,
+  Mic,
+  Play,
+  Plug,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
+
+import { type Locale, useT } from "../../app/i18n";
+import {
+  apiFetch,
+  formatBytes,
+  type AdapterInfo,
+  type CatalogModelItem,
+  type CompatibilityReasonCode,
+  type CompatibilityTier,
+  type DownloadProgressItem,
+  type HardwareSummary,
+  type HFInspectResult,
+  type HFSearchItem,
+  type InstalledModel,
+  useDownloadStore,
+} from "../../lib/api";
+
+interface CatalogResponse {
+  hardware: HardwareSummary;
+  items: CatalogModelItem[];
+}
+
+interface SearchResponse {
+  items: HFSearchItem[];
+  filtered_out_count: number;
+  hardware?: HardwareSummary;
+}
+
+interface ModalTarget {
+  repoId: string;
+  displayName?: string;
+  description?: string;
+}
+
+const DIRECT_REPO_REGEX =
+  /^(?:https?:\/\/huggingface\.co\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/.*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/i;
+
+function shortRepoName(repoId: string): string {
+  const parts = repoId.split("/");
+  return parts[parts.length - 1] || repoId;
+}
+
+function formatDownloadMetrics(dl: DownloadProgressItem): string {
+  const parts: string[] = [];
+  const done = dl.downloaded_bytes ?? 0;
+  const total = dl.total_bytes ?? 0;
+  if (total > 0) {
+    parts.push(`${formatBytes(done)} / ${formatBytes(total)}`);
+  } else if (done > 0) {
+    parts.push(formatBytes(done));
+  }
+  const speed = dl.speed_bytes_per_sec ?? 0;
+  if (speed > 0) {
+    parts.push(`${formatBytes(speed)}/s`);
+  }
+  return parts.join(" · ");
+}
+
+function repoOwner(repoId: string): string {
+  const parts = repoId.split("/");
+  return parts.length > 1 ? parts[0] : repoId;
+}
+
+function formatCompactCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
+  return String(count);
+}
+
+function compatChipColor(tier: CompatibilityTier): "success" | "warning" | "danger" | "default" {
+  if (tier === "optimal" || tier === "compatible") return "success";
+  if (tier === "heavy") return "warning";
+  return "danger";
+}
+
+function compatLabelKey(tier: CompatibilityTier) {
+  switch (tier) {
+    case "optimal":
+      return "compatOptimal" as const;
+    case "compatible":
+      return "compatCompatible" as const;
+    case "heavy":
+      return "compatHeavy" as const;
+    default:
+      return "compatIncompatible" as const;
+  }
+}
+
+function compatReasonKey(code: CompatibilityReasonCode) {
+  switch (code) {
+    case "mlx_apple_silicon":
+      return "compatReasonMlx" as const;
+    case "gpu_accelerated":
+      return "compatReasonGpu" as const;
+    case "gguf_fast_cpu":
+      return "compatReasonCpuFast" as const;
+    case "heavy_ram":
+      return "compatReasonHeavyRam" as const;
+    case "requires_apple_silicon":
+      return "compatReasonRequiresMac" as const;
+    case "requires_cuda_gpu":
+      return "compatReasonRequiresCuda" as const;
+    case "unsupported_os":
+      return "compatReasonUnsupportedOs" as const;
+    case "non_audio_task":
+      return "compatReasonNonAudio" as const;
+    default:
+      return null;
+  }
+}
+
+function capLabelKey(cap: string) {
+  switch (cap) {
+    case "voice_cloning":
+      return "capCloning" as const;
+    case "preset_voices":
+      return "capPresetVoices" as const;
+    case "voice_design":
+      return "capVoiceDesign" as const;
+    case "fast":
+      return "capFast" as const;
+    default:
+      return null;
+  }
+}
+
+function formatCatalogLang(tag: string, locale: Locale): string {
+  if (locale !== "vi") return tag;
+  if (tag === "Multilingual") return "Đa ngôn ngữ";
+  if (tag === "VI (Community)") return "VI (Cộng đồng)";
+  if (tag.endsWith(" languages")) {
+    return `${tag.slice(0, -" languages".length)} ngôn ngữ`;
+  }
+  return tag;
+}
+
+export function ModelHubPage() {
+  const { locale, t } = useT();
+  const queryClient = useQueryClient();
+  const activeDownloads = useDownloadStore((s) => s.active);
+
+  const [activeTab, setActiveTab] = useState<"discover" | "installed" | "runtime">("discover");
+  const [taskFilter, setTaskFilter] = useState<"all" | "tts" | "stt">("all");
+  const [smoothOnly, setSmoothOnly] = useState(true);
+  const [searchInput, setSearchInput] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState<string | null>(null);
+
+  const [modalTarget, setModalTarget] = useState<ModalTarget | null>(null);
+  const [inspected, setInspected] = useState<HFInspectResult | null>(null);
+  const [driverChoice, setDriverChoice] = useState("");
+  const [remoteApproved, setRemoteApproved] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [adapterSourceDir, setAdapterSourceDir] = useState("");
+  const [adapterApproved, setAdapterApproved] = useState(false);
+
+  const modelsQuery = useQuery({
+    queryKey: ["models"],
+    queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+  });
+
+  const catalogQuery = useQuery({
+    queryKey: ["hf-catalog", taskFilter, smoothOnly],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (taskFilter !== "all") params.set("task", taskFilter);
+      params.set("smooth_only", String(smoothOnly));
+      return apiFetch<CatalogResponse>(`/api/v1/hf/catalog?${params.toString()}`);
+    },
+  });
+
+  const searchQuery = useQuery({
+    queryKey: ["hf-search", submittedSearch, taskFilter, smoothOnly],
+    enabled: submittedSearch !== null,
+    queryFn: () => {
+      const params = new URLSearchParams({
+        q: submittedSearch ?? "",
+        limit: "15",
+        compatible_only: "true",
+        smooth_only: String(smoothOnly),
+      });
+      if (taskFilter !== "all") params.set("task", taskFilter);
+      return apiFetch<SearchResponse>(`/api/v1/hf/search?${params.toString()}`);
+    },
+  });
+
+  useEffect(() => {
+    if (searchQuery.isError && searchQuery.error) {
+      toast.danger(t("toastSearchFailed"), {
+        description: (searchQuery.error as Error)?.message || "Search failed",
+        timeout: 6000,
+      });
+    }
+  }, [searchQuery.error, searchQuery.isError, t]);
+
+  const adaptersQuery = useQuery({
+    queryKey: ["adapters"],
+    queryFn: () => apiFetch<{ adapters: AdapterInfo[] }>("/api/v1/adapters"),
+  });
+
+  const inspectMutation = useMutation({
+    mutationFn: (repoId: string) =>
+      apiFetch<HFInspectResult>("/api/v1/hf/inspect", {
+        method: "POST",
+        body: JSON.stringify({ repo_id: repoId }),
+      }),
+    onSuccess: (res) => {
+      setInspected(res);
+      setDriverChoice(res.recommended_driver);
+      setRemoteApproved(false);
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+      closeInstallModal();
+    },
+  });
+
+  const installMutation = useMutation({
+    mutationFn: () => {
+      if (!inspected) throw new Error("No model selected");
+      return apiFetch<{ job_id: string }>("/api/v1/hf/install", {
+        method: "POST",
+        body: JSON.stringify({
+          repo_id: inspected.repo_id,
+          driver_override: driverChoice || null,
+          trust_remote_code_approved: remoteApproved,
+        }),
+      });
+    },
+    onSuccess: () => {
+      const startedRepo = inspected?.repo_id;
+      if (startedRepo) {
+        useDownloadStore.getState().setProgress(startedRepo, "queued", 0, {
+          downloaded_bytes: 0,
+          total_bytes: inspected?.estimated_disk_bytes ?? 0,
+          speed_bytes_per_sec: 0,
+        });
+      }
+      closeInstallModal();
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      toast.success(t("toastInstallStarted"), {
+        description: startedRepo ? shortRepoName(startedRepo) : undefined,
+      });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const loadModel = useMutation({
+    mutationFn: (id: string) => {
+      setActivatingId(id);
+      return apiFetch(`/api/v1/models/${id}/load`, { method: "POST" });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      toast.success(t("toastModelLoaded"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+    onSettled: () => setActivatingId(null),
+  });
+
+  const unloadModel = useMutation({
+    mutationFn: (id: string) => {
+      setActivatingId(id);
+      return apiFetch(`/api/v1/models/${id}/unload`, { method: "POST" });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      toast.success(t("toastModelUnloaded"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+    onSettled: () => setActivatingId(null),
+  });
+
+  const deleteModel = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/models/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-search"] });
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      toast.success(t("toastModelDeleted"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const importAdapterMutation = useMutation({
+    mutationFn: () =>
+      apiFetch("/api/v1/adapters/import", {
+        method: "POST",
+        body: JSON.stringify({
+          source_dir: adapterSourceDir.trim(),
+          approved: adapterApproved,
+        }),
+      }),
+    onSuccess: () => {
+      setAdapterSourceDir("");
+      setAdapterApproved(false);
+      queryClient.invalidateQueries({ queryKey: ["adapters"] });
+      toast.success(t("toastAdapterImported"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const deleteAdapterMutation = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/adapters/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["adapters"] });
+      toast.success(t("toastAdapterDeleted"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  function openInstallModal(target: ModalTarget) {
+    setModalTarget(target);
+    setInspected(null);
+    setDriverChoice("");
+    setRemoteApproved(false);
+    setAdvancedOpen(false);
+    inspectMutation.mutate(target.repoId);
+  }
+
+  function closeInstallModal() {
+    setModalTarget(null);
+    setInspected(null);
+    setRemoteApproved(false);
+    setAdvancedOpen(false);
+  }
+
+  const trimmedInput = searchInput.trim();
+  const isDirectRepo = DIRECT_REPO_REGEX.test(trimmedInput);
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!trimmedInput) {
+      setSubmittedSearch(null);
+      return;
+    }
+    if (isDirectRepo) {
+      openInstallModal({ repoId: trimmedInput });
+      return;
+    }
+    setActiveTab("discover");
+    setSubmittedSearch(trimmedInput);
+  }
+
+  const installedModels = modelsQuery.data?.models ?? [];
+  const adaptersList = adaptersQuery.data?.adapters ?? [];
+  const activeCount = installedModels.filter((m) => m.loaded).length;
+  const downloads = Object.values(activeDownloads);
+  const hardware = catalogQuery.data?.hardware ?? searchQuery.data?.hardware;
+  const catalogItems = catalogQuery.data?.items ?? [];
+  const searchItems = searchQuery.data?.items ?? [];
+
+  const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
+
+  const installBlockedBySecurity =
+    Boolean(inspected?.security.requires_trust_remote_code) && !remoteApproved;
+  const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5 pb-6">
+      {/* Page Header & Installed Counters */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">{t("modelsTitle")}</h1>
+          <p className="mt-1 text-sm text-muted">{t("modelsSubtitle")}</p>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-muted">
+          <Chip size="sm" variant="soft" color="default">
+            {installedModels.length} {t("modelsInstalledCount")}
+          </Chip>
+          {activeCount > 0 && (
+            <Chip size="sm" variant="soft" color="success">
+              {activeCount} {t("modelsActiveCount")}
+            </Chip>
+          )}
+        </div>
+      </div>
+
+      {/* Hardware Profile Strip */}
+      {hardware && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-separator bg-surface px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-sm">
+            <span className="inline-flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent-soft-foreground">
+              <Cpu className="h-4 w-4" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                <span>
+                  {hardware.device_label} ({hardware.os_label})
+                </span>
+                <span className="text-muted">·</span>
+                <span>{formatBytes(hardware.total_ram_bytes)} RAM</span>
+                {hardware.vram_bytes ? (
+                  <>
+                    <span className="text-muted">·</span>
+                    <span>{formatBytes(hardware.vram_bytes)} VRAM</span>
+                  </>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted">{t("modelsHwCompatibleHint")}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hardware.recommended_backends.map((backend) => (
+              <Chip key={backend} size="sm" variant="soft" color="accent">
+                {backend}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Unified Search & Direct HF Repo Bar */}
+      <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-64 flex-1">
+          <Input
+            aria-label={t("modelsSearchOrPastePlaceholder")}
+            variant="secondary"
+            value={searchInput}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSearchInput(val);
+              if (!val.trim() && submittedSearch !== null) {
+                setSubmittedSearch(null);
+              }
+            }}
+            placeholder={t("modelsSearchOrPastePlaceholder")}
+            className="w-full pr-9"
+          />
+          {searchInput && (
+            <button
+              type="button"
+              aria-label={t("clearText")}
+              onClick={() => {
+                setSearchInput("");
+                setSubmittedSearch(null);
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <Button
+          type="submit"
+          variant="primary"
+          isDisabled={!trimmedInput}
+          isPending={searchQuery.isFetching || (isDirectRepo && inspectMutation.isPending)}
+        >
+          {isDirectRepo ? (
+            <>
+              <Download className="h-4 w-4" />
+              {t("modelsCheckAndInstallBtn")}
+            </>
+          ) : (
+            <>
+              <Search className="h-4 w-4" />
+              {t("modelsSearchBtn")}
+            </>
+          )}
+        </Button>
+      </form>
+
+      {/* Main 3-Tab Navigation: Discover, Installed & Runtime */}
+      <Tabs
+        selectedKey={activeTab}
+        onSelectionChange={(k) => setActiveTab(String(k) as "discover" | "installed" | "runtime")}
+      >
+        <Tabs.ListContainer>
+          <Tabs.List aria-label={t("modelsTitle")}>
+            <Tabs.Tab id="discover">
+              {t("modelsTabDiscover")}
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="installed">
+              {t("modelsTabInstalled")} ({installedModels.length})
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="runtime">
+              {t("modelsTabRuntime")} ({adaptersList.length})
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
+
+        {/* Discover Tab */}
+        <Tabs.Panel id="discover" className="pt-4 space-y-4">
+          {/* Task Filters + Smooth Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["all", "tts", "stt"] as const).map((key) => {
+                const label =
+                  key === "all"
+                    ? t("allTasks")
+                    : key === "tts"
+                      ? t("modelsTaskTts")
+                      : t("modelsTaskStt");
+                return (
+                  <Button
+                    key={key}
+                    size="sm"
+                    variant={taskFilter === key ? "primary" : "secondary"}
+                    onPress={() => setTaskFilter(key)}
+                  >
+                    {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
+                    {key === "stt" && <Mic className="h-3.5 w-3.5" />}
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+
+            <Tooltip delay={150}>
+              <Switch
+                aria-label={t("modelsSmoothOnlyToggle")}
+                isSelected={smoothOnly}
+                onChange={setSmoothOnly}
+              >
+                <Switch.Content className="gap-1.5">
+                  <Zap
+                    className={`h-3.5 w-3.5 transition-colors ${
+                      smoothOnly ? "text-accent" : "text-muted"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch.Content>
+              </Switch>
+              <Tooltip.Content placement="top">
+                <p>{t("modelsSmoothOnlyToggle")}</p>
+              </Tooltip.Content>
+            </Tooltip>
+          </div>
+
+          {submittedSearch !== null ? (
+            /* HF Search Results Section */
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-secondary/60 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-muted">
+                  <span className="font-medium text-foreground">
+                    {t("modelsSearchResultsFor")} &ldquo;{submittedSearch}&rdquo;
+                  </span>
+                  {searchQuery.data && searchQuery.data.filtered_out_count > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        {t("modelsHiddenIncompatibleCount").replace(
+                          "{count}",
+                          String(searchQuery.data.filtered_out_count),
+                        )}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => {
+                    setSubmittedSearch(null);
+                    setSearchInput("");
+                  }}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  {t("modelsBackToPopular")}
+                </Button>
+              </div>
+
+              {searchQuery.isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Spinner />
+                </div>
+              ) : searchQuery.isError ? (
+                <Card>
+                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
+                    <Search className="h-6 w-6 text-danger" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("toastSearchFailed")}
+                      </p>
+                      <p className="text-xs text-muted">
+                        {(searchQuery.error as Error)?.message || "Search failed"}
+                      </p>
+                    </div>
+                    <Button size="sm" variant="secondary" onPress={() => searchQuery.refetch()}>
+                      {t("toastRetryBtn")}
+                    </Button>
+                  </Card.Content>
+                </Card>
+              ) : searchItems.length === 0 ? (
+                <Card>
+                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
+                    <Search className="h-6 w-6 text-muted" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("modelsEmptySearchTitle")}
+                      </p>
+                      <p className="text-xs text-muted">{t("modelsEmptySearchHint")}</p>
+                    </div>
+                    {smoothOnly && (
+                      <Button size="sm" variant="secondary" onPress={() => setSmoothOnly(false)}>
+                        {t("modelsShowHeavyBtn")}
+                      </Button>
+                    )}
+                  </Card.Content>
+                </Card>
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {searchItems.map((item) => {
+                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
+                    const dl = activeDownloads[item.repo_id];
+                    const compat = item.compatibility ?? undefined;
+                    const taskBadge =
+                      item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts");
+                    return (
+                      <Card
+                        key={item.repo_id}
+                        className="flex flex-col justify-between transition-colors hover:border-accent/40"
+                      >
+                        <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h3 className="truncate text-sm font-semibold text-foreground">
+                                  {shortRepoName(item.repo_id)}
+                                </h3>
+                                <p className="truncate text-[11px] text-muted">
+                                  {repoOwner(item.repo_id)}
+                                </p>
+                              </div>
+                              {compat && (
+                                <Chip
+                                  size="sm"
+                                  variant="soft"
+                                  color={compatChipColor(compat.tier)}
+                                  className="shrink-0"
+                                >
+                                  {t(compatLabelKey(compat.tier))}
+                                </Chip>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <Chip size="sm" variant="soft" color="default">
+                                {taskBadge}
+                              </Chip>
+                              {item.estimated_ram_bytes ? (
+                                <Chip size="sm" variant="soft" color="default">
+                                  RAM ~{formatBytes(item.estimated_ram_bytes)}
+                                </Chip>
+                              ) : null}
+                              <span className="ml-auto inline-flex items-center gap-1 text-muted">
+                                <Download className="h-3 w-3" />
+                                {formatCompactCount(item.downloads)}
+                              </span>
+                            </div>
+
+                            {compat && compatReasonKey(compat.reason_code) && (
+                              <p className="text-xs text-muted">
+                                {t(compatReasonKey(compat.reason_code)!)}
+                              </p>
+                            )}
+                          </div>
+
+                          <ModelCardFooter
+                            installedRecord={installedMatch}
+                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                            downloadState={dl}
+                            activating={activatingId === installedMatch?.id}
+                            onInstall={() => openInstallModal({ repoId: item.repo_id })}
+                            onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                            onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                          />
+                        </Card.Content>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Curated Popular Catalog Grid */
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-foreground">
+                  {t("modelsPopularSectionTitle")}
+                </h2>
+                <span className="text-xs text-muted">{catalogItems.length}</span>
+              </div>
+
+              {catalogQuery.isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Spinner />
+                </div>
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {catalogItems.map((item) => {
+                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
+                    const dl = activeDownloads[item.repo_id];
+                    const description = locale === "vi" ? item.summary_vi : item.summary_en;
+                    return (
+                      <Card
+                        key={item.repo_id}
+                        className="flex flex-col justify-between transition-colors hover:border-accent/40"
+                      >
+                        <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <h3 className="truncate text-sm font-semibold text-foreground">
+                                    {item.name}
+                                  </h3>
+                                  {item.featured && (
+                                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                                  )}
+                                </div>
+                                <p className="truncate text-[11px] text-muted">{item.repo_id}</p>
+                              </div>
+                              <Chip
+                                size="sm"
+                                variant="soft"
+                                color={compatChipColor(item.compatibility.tier)}
+                                className="shrink-0"
+                              >
+                                {t(compatLabelKey(item.compatibility.tier))}
+                              </Chip>
+                            </div>
+
+                            <p className="line-clamp-2 text-xs leading-relaxed text-muted">
+                              {description}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Chip size="sm" variant="soft" color="default">
+                                {item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                              </Chip>
+                              <Chip size="sm" variant="soft" color="default">
+                                {item.languages
+                                  .slice(0, 3)
+                                  .map((lang) => formatCatalogLang(lang, locale))
+                                  .join(" · ")}
+                              </Chip>
+                              {item.capabilities.map((cap) => {
+                                const key = capLabelKey(cap);
+                                return key ? (
+                                  <Chip key={cap} size="sm" variant="soft" color="accent">
+                                    {t(key)}
+                                  </Chip>
+                                ) : null;
+                              })}
+                            </div>
+
+                            <div className="flex items-center gap-3 text-[11px] text-muted">
+                              <span className="inline-flex items-center gap-1">
+                                <HardDrive className="h-3 w-3" />~
+                                {formatBytes(item.estimated_disk_bytes)}
+                              </span>
+                              <span>·</span>
+                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                            </div>
+                          </div>
+
+                          <ModelCardFooter
+                            installedRecord={installedMatch}
+                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                            downloadState={dl}
+                            activating={activatingId === installedMatch?.id}
+                            onInstall={() =>
+                              openInstallModal({
+                                repoId: item.repo_id,
+                                displayName: item.name,
+                                description,
+                              })
+                            }
+                            onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                            onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                          />
+                        </Card.Content>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </Tabs.Panel>
+
+        {/* Installed Tab */}
+        <Tabs.Panel id="installed" className="pt-4 space-y-5">
+          {downloads.length > 0 && (
+            <Card>
+              <Card.Header>
+                <Card.Title className="text-sm">{t("modelsDownloading")}</Card.Title>
+              </Card.Header>
+              <Card.Content className="space-y-3">
+                {downloads.map((dl) => {
+                  const pct = Math.round(dl.progress * 100);
+                  const metrics = formatDownloadMetrics(dl);
+                  return (
+                    <ProgressBar
+                      key={dl.repo_id}
+                      aria-label={dl.repo_id}
+                      value={pct}
+                      color="accent"
+                      size="sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <Label>{shortRepoName(dl.repo_id)}</Label>
+                        <span className="font-mono tabular-nums text-muted">
+                          {pct}%{metrics ? ` · ${metrics}` : ""}
+                        </span>
+                      </div>
+                      <ProgressBar.Track>
+                        <ProgressBar.Fill />
+                      </ProgressBar.Track>
+                    </ProgressBar>
+                  );
+                })}
+              </Card.Content>
+            </Card>
+          )}
+
+          <Card>
+            <Card.Header>
+              <Card.Title>{t("installedModels")}</Card.Title>
+            </Card.Header>
+            <Card.Content>
+              {installedModels.length > 0 ? (
+                <div className="divide-y divide-separator">
+                  {installedModels.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-foreground">
+                            {shortRepoName(m.hf_repo_id)}
+                          </span>
+                          <Chip size="sm" variant="soft" color="default" className="uppercase">
+                            {m.task_type}
+                          </Chip>
+                          {m.loaded && (
+                            <Chip size="sm" variant="soft" color="success">
+                              {t("loaded")}
+                            </Chip>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          {m.hf_repo_id} · {formatBytes(m.size_bytes)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {m.loaded ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            isPending={activatingId === m.id}
+                            onPress={() => unloadModel.mutate(m.id)}
+                          >
+                            <Square className="h-3.5 w-3.5" />
+                            {t("unloadModel")}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isPending={activatingId === m.id}
+                            onPress={() => loadModel.mutate(m.id)}
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            {t("loadModel")}
+                          </Button>
+                        )}
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t("deleteBtn")}
+                          onPress={() => deleteModel.mutate(m.id)}
+                          className="text-danger"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="py-4 text-sm text-muted">{t("noModels")}</p>
+              )}
+            </Card.Content>
+          </Card>
+        </Tabs.Panel>
+
+        {/* Runtime Engines Tab */}
+        <Tabs.Panel id="runtime" className="pt-4">
+          <Card>
+            <Card.Header className="flex-row items-start gap-2.5">
+              <Plug className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
+              <div>
+                <Card.Title>{t("adaptersTitle")}</Card.Title>
+                <Card.Description>{t("adaptersSubtitle")}</Card.Description>
+              </div>
+            </Card.Header>
+            <Card.Content className="space-y-4">
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {adaptersList.map((ad) => {
+                  const isCompatible = ad.compatible ?? true;
+                  const statusColor = !isCompatible
+                    ? "warning"
+                    : ad.env_ready
+                      ? "success"
+                      : "default";
+                  const statusLabel = !isCompatible
+                    ? t("adapterStatusOtherOs")
+                    : ad.env_ready
+                      ? t("adapterStatusReady")
+                      : t("adapterStatusAuto");
+                  const taskLabel = ad.task === "both" ? "TTS · STT" : ad.task.toUpperCase();
+                  const accels = ad.supported_accelerators ?? [];
+
+                  return (
+                    <div
+                      key={ad.id}
+                      className={`flex items-start justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/60 px-3 py-2.5 text-xs ${
+                        !isCompatible ? "opacity-60" : ""
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="truncate font-medium text-foreground">{ad.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                          <span>{taskLabel}</span>
+                          <span>·</span>
+                          <span>
+                            {ad.is_builtin ? t("adapterBuiltinBadge") : t("adapterCustomBadge")}
+                          </span>
+                          {isCompatible && accels.length > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono uppercase text-foreground/80">
+                                {accels.join("/")}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Chip size="sm" variant="soft" color={statusColor}>
+                          {statusLabel}
+                        </Chip>
+                        {!ad.is_builtin && (
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="ghost"
+                            aria-label={t("deleteBtn")}
+                            onPress={() => deleteAdapterMutation.mutate(ad.id)}
+                            className="text-danger"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-3 border-t border-separator pt-4">
+                <p className="text-xs font-medium text-muted">
+                  {t("adapterCustomSectionTitle")}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    fullWidth
+                    variant="secondary"
+                    aria-label={t("adapterPathPlaceholder")}
+                    value={adapterSourceDir}
+                    onChange={(e) => setAdapterSourceDir(e.target.value)}
+                    placeholder={t("adapterPathPlaceholder")}
+                    className="min-w-56 flex-1"
+                  />
+                  <Button
+                    variant="primary"
+                    isDisabled={!adapterSourceDir.trim() || !adapterApproved}
+                    isPending={importAdapterMutation.isPending}
+                    onPress={() => importAdapterMutation.mutate()}
+                  >
+                    {t("adapterImportBtn")}
+                  </Button>
+                </div>
+                <Checkbox isSelected={adapterApproved} onChange={setAdapterApproved}>
+                  <Checkbox.Content>
+                    <Checkbox.Control>
+                      <Checkbox.Indicator />
+                    </Checkbox.Control>
+                    {t("adapterApprove")}
+                  </Checkbox.Content>
+                </Checkbox>
+              </div>
+            </Card.Content>
+          </Card>
+        </Tabs.Panel>
+      </Tabs>
+
+      {/* Click-to-Confirm Install Modal */}
+      <Modal.Backdrop
+        variant="blur"
+        isOpen={modalTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) closeInstallModal();
+        }}
+      >
+        <Modal.Container placement="center" size="md">
+          <Modal.Dialog className="sm:max-w-lg">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Icon className="bg-accent-soft text-accent-soft-foreground">
+                <Download className="size-5" />
+              </Modal.Icon>
+              <Modal.Heading>{t("installModalTitle")}</Modal.Heading>
+              {modalTarget && (
+                <p className="mt-0.5 truncate text-xs text-muted">{modalTarget.repoId}</p>
+              )}
+            </Modal.Header>
+
+            <Modal.Body className="space-y-4">
+              {inspectMutation.isPending && (
+                <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
+                  <Spinner />
+                  <p className="text-xs text-muted">{t("installModalChecking")}</p>
+                </div>
+              )}
+
+              {inspected && !inspectMutation.isPending && (
+                <>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
+                        {modalTarget?.displayName || shortRepoName(inspected.repo_id)}
+                      </span>
+                      <Chip size="sm" variant="soft" color="default">
+                        {inspected.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                      </Chip>
+                    </div>
+                    {modalTarget?.description && (
+                      <p className="text-xs text-muted">{modalTarget.description}</p>
+                    )}
+                  </div>
+
+                  {/* Size, RAM & Compatibility Summary Grid */}
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="rounded-xl border border-separator bg-surface-secondary/50 p-3">
+                      <div className="text-[11px] text-muted">{t("installModalDiskLabel")}</div>
+                      <div className="mt-1 text-sm font-semibold text-foreground">
+                        {formatBytes(inspected.estimated_disk_bytes)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-separator bg-surface-secondary/50 p-3">
+                      <div className="text-[11px] text-muted">{t("installModalRamLabel")}</div>
+                      <div className="mt-1 text-sm font-semibold text-foreground">
+                        ~{formatBytes(inspected.estimated_ram_bytes)}
+                      </div>
+                      {hardware && (
+                        <div className="mt-0.5 text-[10px] text-muted">
+                          {t("installModalHostRam")}: {formatBytes(hardware.total_ram_bytes)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-xl border border-separator bg-surface-secondary/50 p-3">
+                      <div className="text-[11px] text-muted">{t("installModalFitLabel")}</div>
+                      <div className="mt-1">
+                        {inspected.compatibility ? (
+                          <Chip
+                            size="sm"
+                            variant="soft"
+                            color={compatChipColor(inspected.compatibility.tier)}
+                          >
+                            {t(compatLabelKey(inspected.compatibility.tier))}
+                          </Chip>
+                        ) : (
+                          <span className="text-xs font-medium text-foreground">—</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {inspected.compatibility?.tier === "heavy" && (
+                    <Alert status="warning">
+                      <Alert.Indicator />
+                      <Alert.Content>
+                        <Alert.Description>{t("installModalHeavyWarning")}</Alert.Description>
+                      </Alert.Content>
+                    </Alert>
+                  )}
+
+                  {inspected.compatibility?.tier === "incompatible" && (
+                    <Alert status="danger">
+                      <Alert.Indicator />
+                      <Alert.Content>
+                        <Alert.Description>
+                          {compatReasonKey(inspected.compatibility.reason_code)
+                            ? t(compatReasonKey(inspected.compatibility.reason_code)!)
+                            : t("compatIncompatible")}
+                        </Alert.Description>
+                      </Alert.Content>
+                    </Alert>
+                  )}
+
+                  {/* Security Assessment */}
+                  {inspected.security.requires_trust_remote_code ? (
+                    <Alert status="danger">
+                      <Alert.Indicator />
+                      <Alert.Content className="space-y-2">
+                        <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                          <ShieldAlert className="h-4 w-4" />
+                          {t("hfRemoteCodeBadge")}
+                        </Alert.Title>
+                        <Alert.Description className="text-xs">
+                          {t("hfRemoteCodeWarning")}
+                          {inspected.security.python_files.length > 0 && (
+                            <span className="mt-1 block font-mono text-[11px] opacity-80">
+                              {inspected.security.python_files.slice(0, 4).join(", ")}
+                            </span>
+                          )}
+                        </Alert.Description>
+                        <Checkbox isSelected={remoteApproved} onChange={setRemoteApproved}>
+                          <Checkbox.Content>
+                            <Checkbox.Control>
+                              <Checkbox.Indicator />
+                            </Checkbox.Control>
+                            {t("hfApproveRemoteCode")}
+                          </Checkbox.Content>
+                        </Checkbox>
+                      </Alert.Content>
+                    </Alert>
+                  ) : inspected.security.badge === "pickle_warning" ? (
+                    <Alert status="warning">
+                      <Alert.Indicator />
+                      <Alert.Content>
+                        <Alert.Title className="text-xs font-semibold">
+                          {t("hfPickleBadge")}
+                        </Alert.Title>
+                        <Alert.Description className="text-xs">
+                          {t("installModalPickleDesc")}
+                        </Alert.Description>
+                      </Alert.Content>
+                    </Alert>
+                  ) : (
+                    <div className="flex items-center gap-2.5 rounded-xl border border-separator bg-surface-secondary/40 px-3.5 py-2.5 text-xs">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
+                      <div>
+                        <span className="font-medium text-foreground">{t("hfSafeBadge")}</span>
+                        <span className="mx-1.5 text-muted">·</span>
+                        <span className="text-muted">{t("installModalSafeDesc")}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Collapsible Advanced Engine Driver Selector */}
+                  <Disclosure isExpanded={advancedOpen} onExpandedChange={setAdvancedOpen}>
+                    <Disclosure.Heading>
+                      <Button
+                        slot="trigger"
+                        variant="ghost"
+                        size="sm"
+                        className="px-0 text-xs text-muted"
+                      >
+                        <span>{t("advancedOptions")}</span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
+                        />
+                      </Button>
+                    </Disclosure.Heading>
+                    <Disclosure.Content>
+                      <Disclosure.Body className="pt-2">
+                        <div className="flex flex-col gap-2">
+                          <Label>{t("installModalDriverLabel")}</Label>
+                          <Select
+                            fullWidth
+                            variant="secondary"
+                            aria-label={t("installModalDriverLabel")}
+                            value={driverChoice || null}
+                            onChange={(val) => setDriverChoice(val ? String(val) : "")}
+                          >
+                            <Select.Trigger>
+                              <Select.Value />
+                              <Select.Indicator />
+                            </Select.Trigger>
+                            <Select.Popover>
+                              <ListBox>
+                                {inspected.supported_drivers.map((drv) => (
+                                  <ListBox.Item key={drv} id={drv} textValue={drv}>
+                                    {drv}
+                                    <ListBox.ItemIndicator />
+                                  </ListBox.Item>
+                                ))}
+                              </ListBox>
+                            </Select.Popover>
+                          </Select>
+                        </div>
+                      </Disclosure.Body>
+                    </Disclosure.Content>
+                  </Disclosure>
+                </>
+              )}
+            </Modal.Body>
+
+            <Modal.Footer>
+              <Button slot="close" variant="secondary">
+                {t("installModalCancelBtn")}
+              </Button>
+              <Button
+                variant="primary"
+                isDisabled={
+                  !inspected ||
+                  inspectMutation.isPending ||
+                  installBlockedBySecurity ||
+                  installBlockedByCompat
+                }
+                isPending={installMutation.isPending}
+                onPress={() => installMutation.mutate()}
+              >
+                <Download className="h-4 w-4" />
+                {t("installModalConfirmBtn")}
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    </div>
+  );
+}
+
+function ModelCardFooter({
+  installedRecord,
+  isLoaded,
+  downloadState,
+  activating,
+  onInstall,
+  onLoad,
+  onUnload,
+}: {
+  installedRecord?: InstalledModel;
+  isLoaded: boolean;
+  downloadState?: DownloadProgressItem;
+  activating: boolean;
+  onInstall: () => void;
+  onLoad: () => void;
+  onUnload: () => void;
+}) {
+  const { t } = useT();
+
+  if (downloadState) {
+    const pct = Math.round(downloadState.progress * 100);
+    const metrics = formatDownloadMetrics(downloadState);
+    return (
+      <div className="space-y-1">
+        <ProgressBar
+          aria-label={downloadState.repo_id}
+          value={pct}
+          color="accent"
+          size="sm"
+        >
+          <div className="flex items-center justify-between text-[11px]">
+            <Label className="text-xs">{t("modelsDownloading")}</Label>
+            <span className="font-mono font-medium tabular-nums text-foreground">{pct}%</span>
+          </div>
+          <ProgressBar.Track>
+            <ProgressBar.Fill />
+          </ProgressBar.Track>
+        </ProgressBar>
+        {metrics && (
+          <p className="text-right font-mono text-[11px] tabular-nums text-muted">{metrics}</p>
+        )}
+      </div>
+    );
+  }
+
+  if (installedRecord) {
+    return (
+      <div className="flex items-center justify-between gap-2 border-t border-separator/60 pt-2.5">
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {t("modelsInstalledBadge")}
+        </span>
+        {isLoaded ? (
+          <Button size="sm" variant="secondary" isPending={activating} onPress={onUnload}>
+            <Square className="h-3 w-3" />
+            {t("unloadModel")}
+          </Button>
+        ) : (
+          <Button size="sm" variant="secondary" isPending={activating} onPress={onLoad}>
+            <Play className="h-3 w-3" />
+            {t("loadModel")}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center justify-end border-t border-separator/60 pt-2.5">
+      <Button size="sm" variant="primary" onPress={onInstall}>
+        <Download className="h-3.5 w-3.5" />
+        {t("modelsInstallBtn")}
+      </Button>
+    </div>
+  );
+}

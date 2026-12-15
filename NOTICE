@@ -1,0 +1,23 @@
+Voice Studio Pro Max
+Copyright 2026 NASA NGUYEN (https://github.com/nasa8x/voice-studio)
+
+This product includes software developed by NASA NGUYEN for Voice Studio Pro Max.
+
+------------------------------------------------------------------------
+Trademark Notice (Apache License 2.0, Section 6)
+------------------------------------------------------------------------
+The Apache License 2.0 does not grant permission to use the trade names,
+trademarks, service marks, product names ("Voice Studio Pro Max"), or
+brand logos/icons of NASA NGUYEN, except as required for reasonable and
+customary use in describing the origin of the Work and reproducing the
+content of this NOTICE file. Forks and modified distributions must use
+distinct product branding and icons.
+
+------------------------------------------------------------------------
+Third-Party AI Models & External Dependencies
+------------------------------------------------------------------------
+Voice Studio Pro Max is a local execution workstation and does not
+bundle third-party model weights. AI models downloaded by users from
+Hugging Face or other external sources remain governed by their
+respective upstream licenses, and users are responsible for reviewing
+and complying with those terms.

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Voice Studio needs Microphone access to record voice cloning samples and run Global Dictation.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Voice Studio uses Screen &amp; System Audio Recording to capture clean loopback audio samples from your computer.</string>
+</dict>
+</plist>

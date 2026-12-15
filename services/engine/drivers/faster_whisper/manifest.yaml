@@ -1,0 +1,20 @@
+id: faster-whisper
+name: Faster-Whisper (CTranslate2 STT)
+version: "1.0.1"
+task: stt
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "faster-whisper"
+hf_match:
+  repo_patterns: ["Systran/faster-whisper*", "*faster-whisper*"]

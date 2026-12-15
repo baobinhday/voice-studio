@@ -1,0 +1,22 @@
+id: kokoro
+name: Kokoro-82M Multilingual TTS
+version: "1.0.1"
+task: tts
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: true
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "kokoro"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["hexgrad/Kokoro-82M*", "*kokoro*"]

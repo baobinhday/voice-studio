@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- 5-bar liquid-connected waveform cutout (shared silhouette with app-icon.svg) -->
+    <g id="trayWave">
+      <rect x="200" y="399" width="67" height="196" rx="33.5" />
+      <rect x="339" y="297" width="67" height="402" rx="33.5" />
+      <rect x="478" y="218" width="68" height="584" rx="34" />
+      <rect x="617" y="294" width="67" height="436" rx="33.5" />
+      <rect x="756" y="399" width="67" height="196" rx="33.5" />
+      <!-- Concave-filleted liquid bridges (2-3, 3-4, 4-5) -->
+      <path d="M402,400 L406,400 A36,26 0 0 0 478,400 L482,400 L482,500 L478,500 A36,26 0 0 0 406,500 L402,500 Z" />
+      <path d="M542,514 L546,514 A35.5,26 0 0 0 617,514 L621,514 L621,614 L617,614 A35.5,26 0 0 0 546,614 L542,614 Z" />
+      <path d="M680,447 L684,447 A36,26 0 0 0 756,447 L760,447 L760,547 L756,547 A36,26 0 0 0 684,547 L680,547 Z" />
+    </g>
+
+    <mask id="trayHexMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path
+        d="M444.5,92.9 Q512,54 579.5,92.9 L838.5,242.1 Q906,281 906,359 L906,665 Q906,743 838.5,781.9 L579.5,931.1 Q512,970 444.5,931.1 L185.5,781.9 Q118,743 118,665 L118,359 Q118,281 185.5,242.1 Z"
+        fill="#FFFFFF"
+      />
+      <use href="#trayWave" fill="#000000" />
+    </mask>
+  </defs>
+
+  <rect x="0" y="0" width="1024" height="1024" fill="#000000" mask="url(#trayHexMask)" />
+</svg>

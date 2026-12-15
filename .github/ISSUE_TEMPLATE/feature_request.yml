@@ -1,0 +1,38 @@
+name: Feature or Model Request
+description: Suggest a new feature, UI improvement, or Hugging Face model adapter
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Request Category
+      options:
+        - New Feature / Workflow
+        - New Hugging Face Model / Adapter Support
+        - UI / UX Improvement
+        - API / MCP Integration
+        - Performance / Cross-Platform
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working.
+    validations:
+      required: true
+  - type: input
+    id: hf_repo
+    attributes:
+      label: Hugging Face Repo URL (if requesting model support)
+      placeholder: "https://huggingface.co/..."
+    validations:
+      required: false

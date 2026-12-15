@@ -1,0 +1,659 @@
+//! Tauri v2 desktop application setup and IPC commands for Voice Studio.
+
+pub mod audio;
+pub mod dictation;
+pub mod sidecar;
+pub mod tray;
+
+use audio::{AudioCaptureState, AudioDeviceInfo, CaptureMode, CaptureResult};
+use dictation::{DictationConfig, DictationSnapshot, DictationState};
+use sidecar::{BackendState, SidecarStatus};
+use tauri::{Emitter, Manager};
+
+#[tauri::command]
+fn get_backend_url(state: tauri::State<'_, BackendState>) -> String {
+    state.base_url().to_string()
+}
+
+#[tauri::command]
+async fn get_sidecar_status(state: tauri::State<'_, BackendState>) -> Result<SidecarStatus, String> {
+    Ok(state.status().await)
+}
+
+#[tauri::command]
+async fn restart_backend(state: tauri::State<'_, BackendState>) -> Result<SidecarStatus, String> {
+    state.shutdown().await;
+    state
+        .ensure_started()
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(state.status().await)
+}
+
+#[tauri::command]
+fn list_audio_devices() -> Result<Vec<AudioDeviceInfo>, String> {
+    audio::list_audio_devices()
+}
+
+#[tauri::command]
+fn start_audio_capture(
+    mode: CaptureMode,
+    state: tauri::State<'_, AudioCaptureState>,
+) -> Result<(), String> {
+    state.start(mode)
+}
+
+#[tauri::command]
+fn stop_audio_capture(state: tauri::State<'_, AudioCaptureState>) -> Result<CaptureResult, String> {
+    state.stop()
+}
+
+#[tauri::command]
+fn open_permission_settings(kind: String) -> Result<(), String> {
+    audio::open_permission_settings(&kind)
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(path.trim());
+    if !target.is_dir() {
+        return Err("Folder does not exist".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&target);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&target);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&target);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to open folder: {err}"))
+}
+
+#[derive(Debug, serde::Serialize)]
+struct SaveFileResult {
+    saved: bool,
+    path: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct PickedMediaFile {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| !c.is_control() && c != '/' && c != '\\')
+        .collect();
+    let cleaned = cleaned.trim_matches('.').trim();
+    if cleaned.is_empty() {
+        "voice-studio-audio.wav".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+}
+
+fn is_safe_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.len() <= 8 || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !is_safe_external_url(trimmed) {
+        return Err("Only valid http(s) URLs can be opened".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(trimmed);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", trimmed]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(trimmed);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to open url: {err}"))
+}
+
+fn pick_save_destination(default_name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "set targetFile to choose file name default name (item 1 of argv)",
+                "-e",
+                "return POSIX path of targetFile",
+                "-e",
+                "end run",
+                "--",
+                default_name,
+            ])
+            .output()
+            .map_err(|err| format!("failed to open save dialog: {err}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("cancel") {
+                return Ok(None);
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+$dlg.FileName = $env:VOICE_STUDIO_SAVE_NAME
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dlg.FileName
+}
+"#;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .env("VOICE_STUDIO_SAVE_NAME", default_name)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|err| format!("failed to open save dialog: {err}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                &format!("--filename={default_name}"),
+            ])
+            .output()
+            .map_err(|err| format!("failed to open save dialog: {err}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::path::PathBuf::from(chosen)))
+    }
+}
+
+#[tauri::command]
+async fn save_file_from_url(
+    url: String,
+    filename: Option<String>,
+) -> Result<SaveFileResult, String> {
+    if !is_loopback_http_url(&url) {
+        return Err("Only local Voice Studio engine downloads are permitted".to_string());
+    }
+    let safe_name = match filename {
+        Some(ref name) if !name.trim().is_empty() => sanitize_download_filename(name),
+        _ => url
+            .split('?')
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .map(sanitize_download_filename)
+            .unwrap_or_else(|| "voice-studio-audio.wav".to_string()),
+    };
+
+    let dialog_name = safe_name.clone();
+    let dest_opt = tokio::task::spawn_blocking(move || pick_save_destination(&dialog_name))
+        .await
+        .map_err(|err| err.to_string())??;
+
+    let Some(dest) = dest_opt else {
+        return Ok(SaveFileResult {
+            saved: false,
+            path: None,
+        });
+    };
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|err| format!("download failed: {err}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download failed: HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|err| format!("failed to read download body: {err}"))?;
+
+    let dest_str = dest.to_string_lossy().to_string();
+    tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| format!("failed to write file: {err}"))?;
+
+    Ok(SaveFileResult {
+        saved: true,
+        path: Some(dest_str),
+    })
+}
+
+fn pick_media_source(video_only: bool) -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = if video_only {
+            r#"set chosenFile to choose file of type {"public.movie"}"#
+        } else {
+            r#"set chosenFile to choose file of type {"public.audio", "public.movie"}"#
+        };
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                script,
+                "-e",
+                "return POSIX path of chosenFile",
+            ])
+            .output()
+            .map_err(|err| format!("failed to open file picker: {err}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("cancel") {
+                return Ok(None);
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let filter = if video_only {
+            "Video|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.ts|All Files|*.*"
+        } else {
+            "Audio/Video|*.wav;*.mp3;*.m4a;*.flac;*.ogg;*.opus;*.aac;*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.ts|All Files|*.*"
+        };
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Filter = $env:VOICE_STUDIO_MEDIA_FILTER
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dlg.FileName
+}
+"#;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .env("VOICE_STUDIO_MEDIA_FILTER", filter)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|err| format!("failed to open file picker: {err}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let filter_arg = if video_only {
+            "--file-filter=Video | *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.ts"
+        } else {
+            "--file-filter=Audio & Video | *.wav *.mp3 *.m4a *.flac *.ogg *.opus *.aac *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.ts"
+        };
+        let out = std::process::Command::new("zenity")
+            .args(["--file-selection", filter_arg])
+            .output()
+            .map_err(|err| format!("failed to open file picker: {err}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::path::PathBuf::from(chosen)))
+    }
+}
+
+#[tauri::command]
+async fn pick_media_file(media_kind: Option<String>) -> Result<Option<PickedMediaFile>, String> {
+    let video_only = matches!(media_kind.as_deref(), Some("video"));
+    let chosen_opt = tokio::task::spawn_blocking(move || pick_media_source(video_only))
+        .await
+        .map_err(|err| err.to_string())??;
+
+    let Some(chosen) = chosen_opt else {
+        return Ok(None);
+    };
+
+    let meta = tokio::task::spawn_blocking({
+        let p = chosen.clone();
+        move || std::fs::metadata(&p)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| format!("failed to read file metadata: {err}"))?;
+
+    let name = chosen
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("media")
+        .to_string();
+    Ok(Some(PickedMediaFile {
+        path: chosen.to_string_lossy().to_string(),
+        name,
+        size: meta.len(),
+    }))
+}
+
+#[tauri::command]
+async fn save_text_file(content: String, filename: String) -> Result<SaveFileResult, String> {
+    let safe_name = sanitize_download_filename(&filename);
+    let dialog_name = safe_name.clone();
+    let dest_opt = tokio::task::spawn_blocking(move || pick_save_destination(&dialog_name))
+        .await
+        .map_err(|err| err.to_string())??;
+
+    let Some(dest) = dest_opt else {
+        return Ok(SaveFileResult {
+            saved: false,
+            path: None,
+        });
+    };
+
+    let dest_str = dest.to_string_lossy().to_string();
+    tokio::task::spawn_blocking(move || std::fs::write(&dest, content.as_bytes()))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| format!("failed to write file: {err}"))?;
+
+    Ok(SaveFileResult {
+        saved: true,
+        path: Some(dest_str),
+    })
+}
+
+#[tauri::command]
+async fn get_dictation_state(
+    state: tauri::State<'_, DictationState>,
+) -> Result<DictationSnapshot, String> {
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+async fn update_dictation_config(
+    app: tauri::AppHandle,
+    hotkey: String,
+    auto_paste: bool,
+    language: String,
+    stt_model_id: Option<String>,
+    dictation_state: tauri::State<'_, DictationState>,
+    audio_state: tauri::State<'_, AudioCaptureState>,
+    backend_state: tauri::State<'_, BackendState>,
+) -> Result<DictationSnapshot, String> {
+    let cfg = DictationConfig {
+        hotkey: hotkey.clone(),
+        auto_paste,
+        language,
+        stt_model_id,
+    };
+    dictation_state.update_config(cfg).await;
+    dictation::register_hotkey(
+        &app,
+        &hotkey,
+        dictation_state.inner().clone(),
+        audio_state.inner().clone(),
+        backend_state.inner().clone(),
+    )?;
+    Ok(dictation_state.snapshot().await)
+}
+
+#[tauri::command]
+async fn toggle_dictation_cmd(
+    app: tauri::AppHandle,
+    dictation_state: tauri::State<'_, DictationState>,
+    audio_state: tauri::State<'_, AudioCaptureState>,
+    backend_state: tauri::State<'_, BackendState>,
+) -> Result<DictationSnapshot, String> {
+    dictation::toggle_dictation(
+        &app,
+        dictation_state.inner(),
+        audio_state.inner(),
+        backend_state.inner(),
+    )
+    .await
+}
+
+pub(crate) fn show_main_and_open_about(app_handle: &tauri::AppHandle) {
+    if let Some(win) = app_handle.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app_handle.emit("open-about", ());
+}
+
+#[cfg(target_os = "macos")]
+fn setup_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let about_item = MenuItem::with_id(
+        app,
+        "menu-about",
+        "About Voice Studio Pro Max",
+        true,
+        None::<&str>,
+    )?;
+    let app_submenu = Submenu::with_items(
+        app,
+        "Voice Studio Pro Max",
+        true,
+        &[
+            &about_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+
+    let edit_submenu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
+    let window_submenu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+/// Build and run the Tauri desktop application.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let backend_state = BackendState::new();
+    let audio_state = AudioCaptureState::default();
+    let dictation_state = DictationState::new();
+
+    let startup_backend = backend_state.clone();
+    let setup_backend = backend_state.clone();
+    let setup_audio = audio_state.clone();
+    let setup_dictation = dictation_state.clone();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(backend_state)
+        .manage(audio_state)
+        .manage(dictation_state)
+        .setup(move |app| {
+            if let Ok(res_dir) = app.path().resource_dir() {
+                setup_backend.set_resource_dir(res_dir);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = setup_macos_app_menu(app);
+            }
+            let _ = tray::setup_system_tray(app);
+            let default_cfg = DictationConfig::default();
+            let _ = dictation::register_hotkey(
+                app.handle(),
+                &default_cfg.hotkey,
+                setup_dictation,
+                setup_audio,
+                setup_backend,
+            );
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = startup_backend.ensure_started().await {
+                    eprintln!("[voice-studio] failed to start local engine: {err}");
+                }
+            });
+            Ok(())
+        })
+        .on_menu_event(|app_handle, event| {
+            if event.id().as_ref() == "menu-about" {
+                show_main_and_open_about(app_handle);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_backend_url,
+            get_sidecar_status,
+            restart_backend,
+            list_audio_devices,
+            start_audio_capture,
+            stop_audio_capture,
+            open_permission_settings,
+            open_folder,
+            open_external_url,
+            pick_media_file,
+            save_file_from_url,
+            save_text_file,
+            get_dictation_state,
+            update_dictation_config,
+            toggle_dictation_cmd
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Voice Studio Tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            let state = app_handle.state::<BackendState>().inner().clone();
+            tauri::async_runtime::block_on(async move {
+                state.shutdown().await;
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_loopback_http_url, is_safe_external_url, sanitize_download_filename};
+
+    #[test]
+    fn validates_loopback_download_urls() {
+        assert!(is_loopback_http_url("http://127.0.0.1:6868/api/v1/outputs/a.wav"));
+        assert!(is_loopback_http_url("http://localhost:6868/api/v1/outputs/a.wav"));
+        assert!(!is_loopback_http_url("https://evil.example/a.wav"));
+        assert!(!is_loopback_http_url("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn validates_safe_external_urls() {
+        assert!(is_safe_external_url("https://github.com/nasa8x/voice-studio"));
+        assert!(!is_safe_external_url("file:///etc/passwd"));
+        assert!(!is_safe_external_url("javascript:alert(1)"));
+        assert!(!is_safe_external_url("https://github.com/nasa8x/voice studio"));
+    }
+
+    #[test]
+    fn sanitizes_download_filenames() {
+        assert_eq!(sanitize_download_filename("../../etc/clip.wav"), "clip.wav");
+        assert_eq!(sanitize_download_filename("   "), "voice-studio-audio.wav");
+        assert_eq!(sanitize_download_filename("my-voice.mp3"), "my-voice.mp3");
+    }
+}

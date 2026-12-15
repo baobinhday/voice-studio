@@ -1,0 +1,1290 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  Card,
+  Checkbox,
+  Chip,
+  Input,
+  Label,
+  ListBox,
+  Select,
+  Spinner,
+  Switch,
+  Tabs,
+  TextArea,
+  toast,
+} from "@heroui/react";
+import {
+  ArrowRight,
+  Check,
+  Mic,
+  Plus,
+  Radio,
+  Save,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+  X,
+} from "lucide-react";
+
+import { useT } from "../../app/i18n";
+import { useNavStore } from "../../app/nav";
+import { AudioPlayerBar } from "../../components/AudioPlayerBar";
+import { AudioWaveformTrimmer } from "../../components/AudioWaveformTrimmer";
+import { LanguagePicker } from "../../components/LanguagePicker";
+import {
+  apiFetch,
+  deleteVoiceSample,
+  type DriverSummary,
+  type InstalledModel,
+  isTauriRuntime,
+  previewVoiceClone,
+  tauriInvoke,
+  updateVoiceSampleTranscript,
+  uploadVoiceSample,
+  useEngineUrlStore,
+  type VoiceProfile,
+  type VoiceSample,
+} from "../../lib/api";
+import {
+  AGE_OPTIONS,
+  type AgeAttr,
+  buildVoiceAttributeTags,
+  GENDER_OPTIONS,
+  type GenderAttr,
+  parseVoiceAttributeTags,
+  STYLE_OPTIONS,
+  type StyleAttr,
+  TIMBRE_OPTIONS,
+  type TimbreAttr,
+} from "./voiceAttributes";
+import { VoiceDesignPanel } from "./VoiceDesignPanel";
+
+interface StagedClip {
+  blob: Blob;
+  filename: string;
+  objectUrl: string;
+  durationSec: number;
+}
+
+function formatTimer(sec: number): string {
+  const mins = Math.floor(sec / 60);
+  const rem = Math.floor(sec % 60);
+  return `${mins}:${rem.toString().padStart(2, "0")}`;
+}
+
+function probeMediaDuration(url: string): Promise<number> {
+  return new Promise((resolve) => {
+    const media = document.createElement("video");
+    media.preload = "metadata";
+    media.src = url;
+    media.onloadedmetadata = () => {
+      const dur = Number.isFinite(media.duration) ? media.duration : 0;
+      resolve(dur > 0 ? Number(dur.toFixed(1)) : 0);
+    };
+    media.onerror = () => resolve(0);
+  });
+}
+
+function SampleRow({
+  voiceId,
+  sample,
+  baseUrl,
+  onChanged,
+  onError,
+}: {
+  voiceId: string;
+  sample: VoiceSample;
+  baseUrl: string;
+  onChanged: () => void;
+  onError: (msg: string) => void;
+}) {
+  const { t } = useT();
+  const [draftTranscript, setDraftTranscript] = useState(sample.transcript);
+  const [savedFlash, setSavedFlash] = useState(false);
+
+  useEffect(() => {
+    setDraftTranscript(sample.transcript);
+  }, [sample.transcript]);
+
+  const saveTranscriptMut = useMutation({
+    mutationFn: () => updateVoiceSampleTranscript(voiceId, sample.id, draftTranscript),
+    onSuccess: () => {
+      setSavedFlash(true);
+      setTimeout(() => setSavedFlash(false), 1500);
+      onChanged();
+    },
+    onError: (err: Error) => onError(err.message),
+  });
+
+  const transcribeMut = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/v1/voices/${voiceId}/auto-transcribe`, {
+        method: "POST",
+        body: JSON.stringify({ sample_id: sample.id }),
+      }),
+    onSuccess: onChanged,
+    onError: (err: Error) => onError(err.message),
+  });
+
+  const deleteSampleMut = useMutation({
+    mutationFn: () => deleteVoiceSample(voiceId, sample.id),
+    onSuccess: onChanged,
+    onError: (err: Error) => onError(err.message),
+  });
+
+  const isDirty = draftTranscript.trim() !== sample.transcript.trim();
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-separator bg-surface-secondary/60 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium text-foreground">{sample.filename}</span>
+          <Chip size="sm" variant="soft" color="default">
+            {sample.duration_sec.toFixed(1)}s
+          </Chip>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="tertiary"
+            isPending={transcribeMut.isPending}
+            onPress={() => transcribeMut.mutate()}
+          >
+            <Sparkles className="h-3 w-3" />
+            {t("autoTranscribeBtn")}
+          </Button>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("deleteBtn")}
+            isPending={deleteSampleMut.isPending}
+            onPress={() => deleteSampleMut.mutate()}
+            className="h-7 w-7 text-danger"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      <AudioPlayerBar
+        variant="compact"
+        src={`${baseUrl}${sample.audio_url}`}
+        downloadName={sample.filename}
+      />
+
+      <div className="flex items-center gap-2">
+        <Input
+          aria-label={t("cloneTranscriptLabel")}
+          variant="primary"
+          value={draftTranscript}
+          onChange={(e) => setDraftTranscript(e.target.value)}
+          placeholder={t("transcriptPlaceholderInline")}
+          className="flex-1 text-xs"
+        />
+        {(isDirty || savedFlash) && (
+          <Button
+            size="sm"
+            variant={savedFlash ? "secondary" : "primary"}
+            isPending={saveTranscriptMut.isPending}
+            onPress={() => saveTranscriptMut.mutate()}
+          >
+            {savedFlash ? <Check className="h-3.5 w-3.5 text-success" /> : <Save className="h-3.5 w-3.5" />}
+            {savedFlash ? t("saved") : t("saveTranscriptBtn")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function VoicesPage() {
+  const { locale, t } = useT();
+  const queryClient = useQueryClient();
+  const useVoiceInStudio = useNavStore((s) => s.useVoiceInStudio);
+  const pendingOpenCloneCreator = useNavStore((s) => s.pendingOpenCloneCreator);
+  const consumeOpenCloneCreator = useNavStore((s) => s.consumeOpenCloneCreator);
+
+  const baseUrl = useEngineUrlStore((s) => s.baseUrl);
+  const [voicesTab, setVoicesTab] = useState<"library" | "design">("library");
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [sourceTab, setSourceTab] = useState<"file" | "mic" | "system">("file");
+
+  // 1-step Clone Creator state
+  const [name, setName] = useState("");
+  const [language, setLanguage] = useState<string>(() => locale);
+  const [description, setDescription] = useState("");
+  const [cloneGender, setCloneGender] = useState<GenderAttr | "">("");
+  const [cloneAge, setCloneAge] = useState<AgeAttr | "">("");
+  const [cloneTimbre, setCloneTimbre] = useState<TimbreAttr | "">("");
+  const [cloneStyle, setCloneStyle] = useState<StyleAttr | "">("");
+  const [stagedClip, setStagedClip] = useState<StagedClip | null>(null);
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
+  const [cleanAudio, setCleanAudio] = useState(true);
+  const [transcript, setTranscript] = useState("");
+  const [autoTranscribe, setAutoTranscribe] = useState(true);
+  const [cloneConsent, setCloneConsent] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Mic & loopback recording meters (used both in creator and quick card capture)
+  const [micTargetVoiceId, setMicTargetVoiceId] = useState<string | null>(null); // "__creator__" or voiceId
+  const [loopbackTargetVoiceId, setLoopbackTargetVoiceId] = useState<string | null>(null);
+  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+
+  // Inline Clone Test Preview per voice card
+  const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState("");
+  const [previewModelId, setPreviewModelId] = useState("");
+  const [previewResult, setPreviewResult] = useState<{
+    voiceId: string;
+    src: string;
+    filename: string;
+    durationSec: number;
+  } | null>(null);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      audioCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingOpenCloneCreator && consumeOpenCloneCreator()) {
+      setVoicesTab("library");
+      setCreatorOpen(true);
+    }
+  }, [pendingOpenCloneCreator, consumeOpenCloneCreator]);
+
+  useEffect(() => {
+    return () => {
+      if (stagedClip?.objectUrl) URL.revokeObjectURL(stagedClip.objectUrl);
+    };
+  }, [stagedClip?.objectUrl]);
+
+  const voicesQuery = useQuery({
+    queryKey: ["voices"],
+    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices"),
+  });
+
+  const modelsQuery = useQuery({
+    queryKey: ["models"],
+    queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+  });
+
+  const driversQuery = useQuery({
+    queryKey: ["drivers"],
+    queryFn: () => apiFetch<{ drivers: DriverSummary[] }>("/api/v1/drivers"),
+    staleTime: 60_000,
+  });
+
+  const voices = voicesQuery.data?.voices ?? [];
+  const ttsModels = (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "tts");
+  const drivers = driversQuery.data?.drivers ?? [];
+  const activePreviewModelId = previewModelId || ttsModels[0]?.id || "";
+
+  // Auto-open Clone Creator on first visit when no voices exist yet
+  useEffect(() => {
+    if (voicesQuery.isSuccess && voices.length === 0) {
+      setCreatorOpen(true);
+    }
+  }, [voicesQuery.isSuccess, voices.length]);
+
+  const stageClipFromBlob = async (blob: Blob, filename: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const dur = await probeMediaDuration(objectUrl);
+    setStagedClip({ blob, filename, objectUrl, durationSec: dur });
+    setTrimStart(0);
+    setTrimEnd(dur > 15 ? 10 : dur);
+  };
+
+  const stopMicMeter = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    setMicLevel(0);
+    setRecordElapsedSec(0);
+  };
+
+  const createCloneMut = useMutation({
+    mutationFn: async () => {
+      const created = await apiFetch<VoiceProfile>("/api/v1/voices", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim(),
+          language,
+          description: description.trim(),
+          tags: buildVoiceAttributeTags({
+            gender: cloneGender || undefined,
+            age: cloneAge || undefined,
+            timbre: cloneTimbre || undefined,
+            style: cloneStyle || undefined,
+          }),
+        }),
+      });
+      if (stagedClip) {
+        const safeEnd = Math.min(trimEnd, trimStart + 15);
+        const hasValidTrim =
+          Number.isFinite(trimStart) &&
+          Number.isFinite(safeEnd) &&
+          safeEnd > trimStart &&
+          (trimStart > 0.05 || safeEnd < stagedClip.durationSec - 0.15);
+        await uploadVoiceSample(
+          created.id,
+          stagedClip.blob,
+          stagedClip.filename,
+          transcript,
+          autoTranscribe && !transcript.trim(),
+          {
+            trimStartSec: hasValidTrim ? trimStart : undefined,
+            trimEndSec: hasValidTrim ? safeEnd : undefined,
+            cleanAudio,
+          },
+        );
+      }
+      return created;
+    },
+    onSuccess: (created) => {
+      setName("");
+      setDescription("");
+      setCloneGender("");
+      setCloneAge("");
+      setCloneTimbre("");
+      setCloneStyle("");
+      setStagedClip(null);
+      setTranscript("");
+      setCloneConsent(false);
+      setCreatorOpen(false);
+      setPreviewVoiceId(created.id);
+      if (!previewText.trim()) setPreviewText(t("clonePreviewPlaceholder"));
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      toast.success(t("toastVoiceCreated"), { description: created.name });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/voices/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      toast.success(t("toastVoiceDeleted"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const previewMut = useMutation({
+    mutationFn: async (voiceId: string) => {
+      const textToSpeak = previewText.trim() || t("clonePreviewPlaceholder");
+      const res = await previewVoiceClone(voiceId, {
+        text: textToSpeak,
+        model_id: activePreviewModelId || null,
+      });
+      return { voiceId, ...res };
+    },
+    onSuccess: (res) => {
+      setPreviewResult({
+        voiceId: res.voiceId,
+        src: `${baseUrl}${res.audio_url}`,
+        filename: res.filename,
+        durationSec: res.duration_sec,
+      });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const toggleMicRecording = async (target: string) => {
+    if (micTargetVoiceId === target && recorderRef.current) {
+      recorderRef.current.stop();
+      setMicTargetVoiceId(null);
+      stopMicMeter();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        stopMicMeter();
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        if (target === "__creator__") {
+          await stageClipFromBlob(blob, "mic_clone_sample.webm");
+        } else {
+          try {
+            await uploadVoiceSample(target, blob, "mic_sample.webm", "", false);
+            queryClient.invalidateQueries({ queryKey: ["voices"] });
+            toast.success(t("toastSampleAdded"));
+          } catch (err) {
+            toast.danger(t("toastErrorTitle"), {
+              description: err instanceof Error ? err.message : "Mic upload failed",
+              timeout: 6000,
+            });
+          }
+        }
+      };
+
+      // Live volume meter via Web Audio AnalyserNode
+      try {
+        const audioCtx = new AudioContext();
+        audioCtxRef.current = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const buf = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          analyser.getByteTimeDomainData(buf);
+          let peak = 0;
+          for (let i = 0; i < buf.length; i += 1) {
+            peak = Math.max(peak, Math.abs((buf[i] - 128) / 128));
+          }
+          setMicLevel(Math.min(100, Math.round(peak * 180)));
+          rafRef.current = requestAnimationFrame(tick);
+        };
+        rafRef.current = requestAnimationFrame(tick);
+      } catch {
+        // Ignore visualizer failure if Web Audio restricted
+      }
+
+      const startTime = Date.now();
+      setRecordElapsedSec(0);
+      timerRef.current = window.setInterval(() => {
+        setRecordElapsedSec((Date.now() - startTime) / 1000);
+      }, 250);
+
+      recorderRef.current = recorder;
+      recorder.start();
+      setMicTargetVoiceId(target);
+    } catch (err) {
+      stopMicMeter();
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : "Microphone access denied",
+        timeout: 6000,
+      });
+    }
+  };
+
+  const toggleLoopbackRecording = async (target: string) => {
+    if (!isTauriRuntime()) {
+      toast.warning(t("toastErrorTitle"), {
+        description: "System audio capture requires the desktop app.",
+        timeout: 5000,
+      });
+      return;
+    }
+    try {
+      if (loopbackTargetVoiceId === target) {
+        const captured = await tauriInvoke<{ wav_bytes: number[] }>("stop_audio_capture");
+        setLoopbackTargetVoiceId(null);
+        stopMicMeter();
+        const blob = new Blob([new Uint8Array(captured.wav_bytes)], { type: "audio/wav" });
+        if (target === "__creator__") {
+          await stageClipFromBlob(blob, "system_loopback.wav");
+        } else {
+          await uploadVoiceSample(target, blob, "system_loopback.wav", "", false);
+          queryClient.invalidateQueries({ queryKey: ["voices"] });
+          toast.success(t("toastSampleAdded"));
+        }
+      } else {
+        await tauriInvoke("start_audio_capture", { mode: "system_loopback" });
+        const startTime = Date.now();
+        setRecordElapsedSec(0);
+        timerRef.current = window.setInterval(() => {
+          setRecordElapsedSec((Date.now() - startTime) / 1000);
+        }, 250);
+        setLoopbackTargetVoiceId(target);
+      }
+    } catch (err) {
+      setLoopbackTargetVoiceId(null);
+      stopMicMeter();
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : "System audio capture failed",
+        timeout: 6000,
+      });
+    }
+  };
+
+  const handleCardFileUpload = async (voiceId: string, file: File | undefined) => {
+    if (!file) return;
+    try {
+      await uploadVoiceSample(voiceId, file, file.name, "", false, { cleanAudio: true });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      toast.success(t("toastSampleAdded"));
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : "Upload failed",
+        timeout: 6000,
+      });
+    }
+  };
+
+  const renderQualityChip = (dur: number) => {
+    if (dur <= 0) return null;
+    if (dur < 3) {
+      return (
+        <Chip size="sm" variant="soft" color="warning">
+          {t("cloneQualityTooShort")}
+        </Chip>
+      );
+    }
+    if (dur <= 15) {
+      return (
+        <Chip size="sm" variant="soft" color="success">
+          {t("cloneQualityOptimal")}
+        </Chip>
+      );
+    }
+    return (
+      <Chip size="sm" variant="soft" color="default">
+        {t("cloneQualityLong")}
+      </Chip>
+    );
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">{t("voicesTitle")}</h1>
+          <p className="mt-1 text-sm text-muted">{t("voicesSubtitle")}</p>
+        </div>
+
+        {voicesTab === "library" && (
+          <Button
+            variant={creatorOpen ? "secondary" : "primary"}
+            onPress={() => setCreatorOpen((prev) => !prev)}
+          >
+            <Plus className="h-4 w-4" />
+            {t("addVoiceBtn")}
+          </Button>
+        )}
+      </div>
+
+      <Tabs
+        selectedKey={voicesTab}
+        onSelectionChange={(k) => setVoicesTab(String(k) as "library" | "design")}
+      >
+        <Tabs.ListContainer>
+          <Tabs.List aria-label={t("voicesTitle")}>
+            <Tabs.Tab id="library">
+              <span className="inline-flex items-center gap-1.5">
+                <Mic className="h-4 w-4" />
+                {t("voicesTabLibrary")} ({voices.length})
+              </span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="design">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4" />
+                {t("voicesTabDesign")}
+              </span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
+
+        <Tabs.Panel id="library" className="space-y-6 pt-5">
+      {/* 1-Step Voice Clone Creator */}
+      {creatorOpen && (
+        <Card>
+          <Card.Header className="flex-row items-center justify-between gap-3">
+            <Card.Title>{t("addVoiceBtn")}</Card.Title>
+            {voices.length > 0 && (
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                aria-label={t("close")}
+                onPress={() => setCreatorOpen(false)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            )}
+          </Card.Header>
+
+          <Card.Content>
+            <form
+              className="space-y-5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (name.trim() && cloneConsent) createCloneMut.mutate();
+              }}
+            >
+              {/* 3-Source Audio Staging Tabs */}
+              <Tabs
+                selectedKey={sourceTab}
+                onSelectionChange={(k) => setSourceTab(String(k) as "file" | "mic" | "system")}
+              >
+                <Tabs.ListContainer>
+                  <Tabs.List aria-label={t("addVoiceBtn")}>
+                    <Tabs.Tab id="file">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Upload className="h-3.5 w-3.5" />
+                        {t("cloneSourceFile")}
+                      </span>
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                    <Tabs.Tab id="mic">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Mic className="h-3.5 w-3.5" />
+                        {t("cloneSourceMic")}
+                      </span>
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                    <Tabs.Tab id="system">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Radio className="h-3.5 w-3.5" />
+                        {t("cloneSourceSystem")}
+                      </span>
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                  </Tabs.List>
+                </Tabs.ListContainer>
+
+                {/* Tab 1: Drag-and-Drop Audio/Video */}
+                <Tabs.Panel id="file" className="pt-3">
+                  <label
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={async (e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) await stageClipFromBlob(file, file.name);
+                    }}
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-7 text-center transition-colors ${
+                      isDragging
+                        ? "border-accent bg-accent/10"
+                        : "border-separator bg-surface-secondary/50 hover:border-accent/50"
+                    }`}
+                  >
+                    <Upload className="h-6 w-6 text-accent" />
+                    <span className="mt-2 text-sm font-medium text-foreground">
+                      {t("cloneDropTitle")}
+                    </span>
+                    <span className="mt-1 text-xs text-muted">{t("cloneDropHint")}</span>
+                    <input
+                      type="file"
+                      accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.mkv,.webm"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (file) await stageClipFromBlob(file, file.name);
+                      }}
+                    />
+                  </label>
+                </Tabs.Panel>
+
+                {/* Tab 2: Live Microphone Recording */}
+                <Tabs.Panel id="mic" className="pt-3">
+                  <div className="flex flex-col items-center justify-center gap-3.5 rounded-2xl border border-separator bg-surface-secondary/50 px-6 py-6 text-center">
+                    <div className="max-w-lg text-xs leading-relaxed text-muted">
+                      <span className="font-medium text-foreground">{t("cloneMicScriptLabel")} </span>
+                      <span>“{t("cloneMicScriptSample")}”</span>
+                    </div>
+
+                    <Button
+                      variant={micTargetVoiceId === "__creator__" ? "danger" : "primary"}
+                      size="sm"
+                      onPress={() => toggleMicRecording("__creator__")}
+                    >
+                      {micTargetVoiceId === "__creator__" ? (
+                        <>
+                          <Square className="h-3.5 w-3.5" />
+                          {t("stopRecordBtn")} ({formatTimer(recordElapsedSec)})
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="h-3.5 w-3.5" />
+                          {t("cloneStartMicBtn")}
+                        </>
+                      )}
+                    </Button>
+
+                    {micTargetVoiceId === "__creator__" && (
+                      <div className="flex w-full max-w-xs items-center gap-2">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-tertiary">
+                          <div
+                            className="h-full bg-accent transition-[width] duration-75"
+                            style={{ width: `${Math.max(4, micLevel)}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 text-xs font-medium text-danger">
+                          {t("cloneRecordingLabel")}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </Tabs.Panel>
+
+                {/* Tab 3: System Audio Loopback */}
+                <Tabs.Panel id="system" className="pt-3">
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border border-separator bg-surface-secondary/50 p-4">
+                    <div className="text-xs text-muted">{t("loopbackRecordBtn")}</div>
+                    <Button
+                      size="sm"
+                      variant={loopbackTargetVoiceId === "__creator__" ? "danger" : "secondary"}
+                      onPress={() => toggleLoopbackRecording("__creator__")}
+                    >
+                      {loopbackTargetVoiceId === "__creator__" ? (
+                        <>
+                          <Square className="h-3.5 w-3.5" />
+                          {t("stopLoopbackBtn")} ({formatTimer(recordElapsedSec)})
+                        </>
+                      ) : (
+                        <>
+                          <Radio className="h-3.5 w-3.5" />
+                          {t("loopbackRecordBtn")}
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </Tabs.Panel>
+              </Tabs>
+
+              {/* Staged Audio Preview, Trim & Clean */}
+              {stagedClip && (
+                <div className="space-y-4 rounded-2xl border border-separator bg-surface-secondary/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        {stagedClip.filename}
+                      </span>
+                      {stagedClip.durationSec > 0 && (
+                        <Chip size="sm" variant="soft" color="default">
+                          {stagedClip.durationSec.toFixed(1)}s
+                        </Chip>
+                      )}
+                      {renderQualityChip(Math.max(0, trimEnd - trimStart))}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => setStagedClip(null)}
+                      className="h-7 text-xs text-muted"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {t("deleteBtn")}
+                    </Button>
+                  </div>
+
+                  <AudioWaveformTrimmer
+                    blob={stagedClip.blob}
+                    src={stagedClip.objectUrl}
+                    durationSec={stagedClip.durationSec}
+                    startSec={trimStart}
+                    endSec={trimEnd}
+                    maxSpanSec={15}
+                    onChange={(nextStart, nextEnd) => {
+                      setTrimStart(nextStart);
+                      setTrimEnd(nextEnd);
+                    }}
+                    onDurationResolved={(resolvedDur) => {
+                      if (stagedClip.durationSec <= 0 && resolvedDur > 0) {
+                        setStagedClip((prev) =>
+                          prev ? { ...prev, durationSec: resolvedDur } : prev,
+                        );
+                        setTrimStart(0);
+                        setTrimEnd(resolvedDur > 15 ? 10 : resolvedDur);
+                      }
+                    }}
+                  />
+
+                  <Switch isSelected={cleanAudio} onChange={setCleanAudio}>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      {t("cloneCleanAudioLabel")}
+                    </Switch.Content>
+                  </Switch>
+
+                  <div className="flex flex-col gap-2 border-t border-separator pt-3">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="clone-transcript">{t("cloneTranscriptLabel")}</Label>
+                      <p className="text-xs text-muted">{t("cloneTranscriptHint")}</p>
+                    </div>
+                    <TextArea
+                      id="clone-transcript"
+                      rows={2}
+                      fullWidth
+                      variant="primary"
+                      value={transcript}
+                      onChange={(e) => setTranscript(e.target.value)}
+                      placeholder={t("cloneTranscriptPlaceholder")}
+                    />
+                    {!transcript.trim() && (
+                      <Switch isSelected={autoTranscribe} onChange={setAutoTranscribe}>
+                        <Switch.Content>
+                          <Switch.Control>
+                            <Switch.Thumb />
+                          </Switch.Control>
+                          {t("cloneAutoTranscribeSwitch")}
+                        </Switch.Content>
+                      </Switch>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Profile Identity & Attributes */}
+              <div className="space-y-4 border-t border-separator pt-4">
+                <div className="grid items-start gap-4 sm:grid-cols-3">
+                  <div className="flex flex-col gap-2 sm:col-span-2">
+                    <Label htmlFor="voice-name">{t("voiceNameLabel")}</Label>
+                    <Input
+                      id="voice-name"
+                      fullWidth
+                      variant="secondary"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder={t("voiceNamePlaceholder")}
+                    />
+                  </div>
+
+                  <LanguagePicker
+                    label={t("voiceLangLabel")}
+                    value={language}
+                    onChange={setLanguage}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label>{t("designAttributesLabel")}</Label>
+                  <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <Select
+                      fullWidth
+                      variant="secondary"
+                      aria-label={t("designGenderLabel")}
+                      value={cloneGender || "__none__"}
+                      onChange={(val) =>
+                        setCloneGender(val === "__none__" || !val ? "" : (String(val) as GenderAttr))
+                      }
+                    >
+                      <Label>{t("designGenderLabel")}</Label>
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="__none__" textValue={t("voiceAttrUnspecified")}>
+                            {t("voiceAttrUnspecified")}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {GENDER_OPTIONS.map((opt) => (
+                            <ListBox.Item key={opt.value} id={opt.value} textValue={t(opt.labelKey)}>
+                              {t(opt.labelKey)}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+
+                    <Select
+                      fullWidth
+                      variant="secondary"
+                      aria-label={t("designAgeLabel")}
+                      value={cloneAge || "__none__"}
+                      onChange={(val) =>
+                        setCloneAge(val === "__none__" || !val ? "" : (String(val) as AgeAttr))
+                      }
+                    >
+                      <Label>{t("designAgeLabel")}</Label>
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="__none__" textValue={t("voiceAttrUnspecified")}>
+                            {t("voiceAttrUnspecified")}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {AGE_OPTIONS.map((opt) => (
+                            <ListBox.Item key={opt.value} id={opt.value} textValue={t(opt.labelKey)}>
+                              {t(opt.labelKey)}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+
+                    <Select
+                      fullWidth
+                      variant="secondary"
+                      aria-label={t("designTimbreLabel")}
+                      value={cloneTimbre || "__none__"}
+                      onChange={(val) =>
+                        setCloneTimbre(val === "__none__" || !val ? "" : (String(val) as TimbreAttr))
+                      }
+                    >
+                      <Label>{t("designTimbreLabel")}</Label>
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="__none__" textValue={t("voiceAttrUnspecified")}>
+                            {t("voiceAttrUnspecified")}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {TIMBRE_OPTIONS.map((opt) => (
+                            <ListBox.Item key={opt.value} id={opt.value} textValue={t(opt.labelKey)}>
+                              {t(opt.labelKey)}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+
+                    <Select
+                      fullWidth
+                      variant="secondary"
+                      aria-label={t("designStyleLabel")}
+                      value={cloneStyle || "__none__"}
+                      onChange={(val) =>
+                        setCloneStyle(val === "__none__" || !val ? "" : (String(val) as StyleAttr))
+                      }
+                    >
+                      <Label>{t("designStyleLabel")}</Label>
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="__none__" textValue={t("voiceAttrUnspecified")}>
+                            {t("voiceAttrUnspecified")}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {STYLE_OPTIONS.map((opt) => (
+                            <ListBox.Item key={opt.value} id={opt.value} textValue={t(opt.labelKey)}>
+                              {t(opt.labelKey)}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="voice-desc">{t("voiceDescLabel")}</Label>
+                  <Input
+                    id="voice-desc"
+                    fullWidth
+                    variant="secondary"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t("voiceDescPlaceholder")}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-separator bg-surface-secondary/40 px-3.5 py-3">
+                <Checkbox isSelected={cloneConsent} onChange={setCloneConsent} className="items-start">
+                  <Checkbox.Content className="items-start gap-2.5">
+                    <Checkbox.Control className="mt-0.5 shrink-0">
+                      <Checkbox.Indicator />
+                    </Checkbox.Control>
+                    <span className="text-xs leading-relaxed text-foreground/90">
+                      {t("cloneConsentLabel")}
+                    </span>
+                  </Checkbox.Content>
+                </Checkbox>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                {voices.length > 0 && (
+                  <Button variant="ghost" onPress={() => setCreatorOpen(false)}>
+                    {t("close")}
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  isDisabled={!name.trim() || !cloneConsent}
+                  isPending={createCloneMut.isPending}
+                >
+                  {({ isPending }) => (
+                    <>
+                      {isPending ? <Spinner color="current" size="sm" /> : <Sparkles className="h-4 w-4" />}
+                      {isPending ? t("creatingClone") : t("createVoiceBtn")}
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
+          </Card.Content>
+        </Card>
+      )}
+
+      {/* Voice Library Cards */}
+      {voices.length > 0 ? (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {voices.map((voice) => {
+            const isPreviewOpen = previewVoiceId === voice.id;
+            const hasActiveSample = voice.samples.length > 0 || Boolean(voice.design_prompt);
+            const isDesignedVoice =
+              Boolean(voice.tags?.includes("designed")) || Boolean(voice.design_prompt);
+            const attrChips = parseVoiceAttributeTags(voice.tags);
+            return (
+              <Card key={voice.id} className="justify-between">
+                <Card.Header className="gap-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Card.Title className="truncate">{voice.name}</Card.Title>
+                        <Chip size="sm" variant="soft" color="default" className="uppercase">
+                          {voice.language}
+                        </Chip>
+                        <Chip
+                          size="sm"
+                          variant="soft"
+                          color={isDesignedVoice ? "accent" : "default"}
+                        >
+                          {isDesignedVoice ? t("voiceBadgeDesign") : t("voiceBadgeClone")}
+                        </Chip>
+                      </div>
+                      {voice.description && (
+                        <Card.Description className="mt-1">{voice.description}</Card.Description>
+                      )}
+                      {attrChips.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {attrChips.map((item) => (
+                            <Chip key={item.tag} size="sm" variant="soft" color="default">
+                              {t(item.labelKey)}
+                            </Chip>
+                          ))}
+                        </div>
+                      )}
+                      {voice.design_prompt && (
+                        <p className="mt-1 text-xs italic text-accent">{voice.design_prompt}</p>
+                      )}
+                    </div>
+
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("deleteBtn")}
+                      onPress={() => deleteMutation.mutate(voice.id)}
+                      className="text-danger"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+
+                  {/* Primary & Quick Sample Actions */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onPress={() => useVoiceInStudio(voice.id)}
+                    >
+                      {t("useInStudioBtn")}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+
+                    {hasActiveSample && (
+                      <Button
+                        size="sm"
+                        variant={isPreviewOpen ? "tertiary" : "secondary"}
+                        onPress={() => {
+                          if (isPreviewOpen) {
+                            setPreviewVoiceId(null);
+                          } else {
+                            setPreviewVoiceId(voice.id);
+                            if (!previewText.trim()) setPreviewText(t("clonePreviewPlaceholder"));
+                          }
+                        }}
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                        {t("clonePreviewBtn")}
+                      </Button>
+                    )}
+
+                    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-separator bg-surface-secondary px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-tertiary">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{t("addSampleBtn")}</span>
+                      <input
+                        type="file"
+                        accept="audio/*,video/*"
+                        className="hidden"
+                        onChange={(e) => handleCardFileUpload(voice.id, e.target.files?.[0])}
+                      />
+                    </label>
+
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant={micTargetVoiceId === voice.id ? "danger" : "secondary"}
+                      aria-label={
+                        micTargetVoiceId === voice.id ? t("stopRecordBtn") : t("recordMicBtn")
+                      }
+                      onPress={() => toggleMicRecording(voice.id)}
+                    >
+                      {micTargetVoiceId === voice.id ? (
+                        <Square className="h-3.5 w-3.5" />
+                      ) : (
+                        <Mic className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </div>
+                </Card.Header>
+
+                <Card.Content className="space-y-3">
+                  {/* Inline Clone Test Drawer */}
+                  {isPreviewOpen && (
+                    <div className="space-y-3 rounded-xl border border-accent/30 bg-accent/5 p-3.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-foreground">
+                          {t("clonePreviewSectionTitle")}
+                        </span>
+                        {ttsModels.length > 0 && (
+                          <Select
+                            className="w-44"
+                            variant="primary"
+                            aria-label={t("selectModel")}
+                            value={activePreviewModelId || null}
+                            onChange={(val) => {
+                              if (val) setPreviewModelId(String(val));
+                            }}
+                          >
+                            <Select.Trigger>
+                              <Select.Value />
+                              <Select.Indicator />
+                            </Select.Trigger>
+                            <Select.Popover>
+                              <ListBox>
+                                {ttsModels.map((m) => (
+                                  <ListBox.Item
+                                    key={m.id}
+                                    id={m.id}
+                                    textValue={m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                                  >
+                                    {m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                                    <ListBox.ItemIndicator />
+                                  </ListBox.Item>
+                                ))}
+                              </ListBox>
+                            </Select.Popover>
+                          </Select>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Input
+                          fullWidth
+                          variant="primary"
+                          value={previewText}
+                          onChange={(e) => setPreviewText(e.target.value)}
+                          placeholder={t("clonePreviewPlaceholder")}
+                        />
+                        <Button
+                          variant="primary"
+                          className="shrink-0"
+                          isDisabled={!activePreviewModelId}
+                          isPending={previewMut.isPending}
+                          onPress={() => previewMut.mutate(voice.id)}
+                        >
+                          {previewMut.isPending ? t("clonePreviewGenerating") : t("play")}
+                        </Button>
+                      </div>
+
+                      {previewResult && previewResult.voiceId === voice.id && (
+                        <AudioPlayerBar
+                          variant="docked"
+                          src={previewResult.src}
+                          subtitle={`${voice.name} · ${previewResult.durationSec.toFixed(1)}s`}
+                          autoPlay
+                          downloadName={previewResult.filename}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {voice.samples.length > 0 && (
+                    <div className="space-y-2.5 border-t border-separator pt-3">
+                      {voice.samples.map((sample) => (
+                        <SampleRow
+                          key={sample.id}
+                          voiceId={voice.id}
+                          sample={sample}
+                          baseUrl={baseUrl}
+                          onChanged={() => queryClient.invalidateQueries({ queryKey: ["voices"] })}
+                          onError={(msg) =>
+                            toast.danger(t("toastErrorTitle"), { description: msg, timeout: 6000 })
+                          }
+                        />
+                      ))}
+                    </div>
+                  )}
+                </Card.Content>
+              </Card>
+            );
+          })}
+        </div>
+      ) : (
+        !creatorOpen && (
+          <Card>
+            <Card.Content className="py-10 text-center text-sm text-muted">
+              {t("noVoices")}
+            </Card.Content>
+          </Card>
+        )
+      )}
+        </Tabs.Panel>
+
+        <Tabs.Panel id="design" className="pt-5">
+          <VoiceDesignPanel
+            models={ttsModels}
+            drivers={drivers}
+            onSaved={() => {
+              setVoicesTab("library");
+              setCreatorOpen(false);
+            }}
+          />
+        </Tabs.Panel>
+      </Tabs>
+    </div>
+  );
+}

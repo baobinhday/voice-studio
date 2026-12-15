@@ -1,0 +1,27 @@
+id: onnx-gguf
+name: ONNX & GGUF Lightweight Runtime
+version: "1.0.1"
+task: both
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "sherpa-onnx"
+    - "llama-cpp-python"
+    - "soundfile"
+    - "numpy"
+  cuda:
+    - "onnxruntime-gpu"
+  cpu:
+    - "onnxruntime"
+hf_match:
+  repo_patterns: ["*GGUF*", "*gguf*", "*onnx*", "*kokoro*", "*VieNeu-TTS*"]

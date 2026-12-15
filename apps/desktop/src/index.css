@@ -1,0 +1,393 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+:root,
+.light,
+[data-theme="light"] {
+  --radius: 0.25rem;
+  --field-radius: 0.375rem;
+
+  --accent: #4f5ee8;
+  --accent-foreground: #ffffff;
+  --background: #fafafb;
+  --foreground: #181c26;
+  --surface: #ffffff;
+  --surface-secondary: #f3f4f6;
+  --surface-tertiary: #e6e9ef;
+  --muted: #5c6578;
+  --separator: rgba(15, 23, 42, 0.08);
+  --field-border-width: 1px;
+  --field-background: #f8f9fb;
+  --field-hover: #f3f5f8;
+  --field-focus: #ffffff;
+  --field-foreground: #181c26;
+  --field-border: #d4d8e2;
+  --field-border-hover: #b4bccb;
+  --field-border-focus: var(--accent);
+  --field-shadow: none;
+  --field-focus-outline: color-mix(in oklab, var(--accent) 30%, transparent);
+
+  --sidebar-bg: #f3f4f6;
+  --sidebar-footer-bg: #e7e9ee;
+  --sidebar-border: rgba(15, 23, 42, 0.08);
+  --sidebar-fg: #1f2430;
+  --sidebar-muted: #5b6475;
+  --sidebar-active-bg: #d7dbe3;
+  --sidebar-active-fg: #111520;
+  --sidebar-hover-bg: rgba(15, 23, 42, 0.05);
+  --sidebar-dot: #6366f1;
+}
+
+.dark,
+[data-theme="dark"] {
+  --accent: #6675ff;
+  --accent-foreground: #ffffff;
+  --background: #0c1018;
+  --foreground: #eef1f7;
+  --surface: #141a26;
+  --surface-secondary: #1b2232;
+  --surface-tertiary: #252e42;
+  --muted: #98a2b7;
+  --separator: rgba(255, 255, 255, 0.08);
+  --field-border-width: 1px;
+  --field-background: #0f141f;
+  --field-hover: #141b2a;
+  --field-focus: #1a2235;
+  --field-foreground: #eef1f7;
+  --field-border: rgba(255, 255, 255, 0.14);
+  --field-border-hover: rgba(255, 255, 255, 0.24);
+  --field-border-focus: var(--accent);
+  --field-shadow: none;
+  --field-focus-outline: color-mix(in oklab, var(--accent) 34%, transparent);
+
+  --sidebar-bg: #111622;
+  --sidebar-footer-bg: #181e2c;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-fg: #cfd6e3;
+  --sidebar-muted: #8a94a8;
+  --sidebar-active-bg: #323a4b;
+  --sidebar-active-fg: #ffffff;
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.05);
+  --sidebar-dot: #7c83ff;
+}
+
+@layer base {
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--accent) 22%, transparent);
+    color: var(--foreground);
+  }
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--separator) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer components {
+  /* Compact small-radius defaults for interactive controls */
+  .button {
+    border-radius: var(--radius-field);
+  }
+
+  .select,
+  .combo-box,
+  .text-field {
+    gap: 0.5rem;
+  }
+
+  .input:not(.input-group__input) {
+    height: 2.25rem;
+    min-height: 2.25rem;
+    padding-block: 0;
+  }
+
+  /* Bordered editable field surface for both primary & secondary variants */
+  .input--secondary,
+  .textarea--secondary {
+    --input-bg: var(--field-background);
+    --input-bg-hover: var(--field-hover);
+    --input-bg-focus: var(--field-focus);
+    --textarea-bg: var(--field-background);
+    --textarea-bg-hover: var(--field-hover);
+    --textarea-bg-focus: var(--field-focus);
+  }
+
+  .select--secondary .select__trigger {
+    --select-trigger-bg: var(--field-background);
+    --select-trigger-bg-hover: var(--field-hover);
+    --select-trigger-bg-focus: var(--field-focus);
+  }
+
+  .select__trigger {
+    align-items: center;
+    min-width: 0;
+    min-height: 2.25rem;
+    padding-block: 0.4375rem;
+  }
+
+  .select__value {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .input-group--secondary {
+    --input-group-bg: var(--field-background);
+    --input-group-bg-hover: var(--field-hover);
+    --input-group-bg-focus: var(--field-focus);
+  }
+
+  .input:not(.input-group__input):is(:focus, [data-focused="true"], [data-focus="true"]),
+  .combo-box [data-slot="input"]:is(:focus, [data-focused="true"], [data-focus="true"]),
+  .textarea:not(.studio-editor-textarea):is(:focus, [data-focused="true"], [data-focus="true"]),
+  .select__trigger:is(:focus-visible, [data-focus-visible="true"], [data-open="true"], [aria-expanded="true"]),
+  .select--secondary .select__trigger:is(:focus-visible, [data-focus-visible="true"], [data-open="true"], [aria-expanded="true"]),
+  .input-group:is(:focus-within, [data-focus-within="true"]) {
+    background-color: var(--field-focus);
+    border-color: var(--field-border-focus);
+    outline: 2px solid var(--field-focus-outline);
+    outline-offset: 0px;
+    box-shadow: none;
+  }
+
+  /* Keep the main frameless Studio script editor canvas borderless & transparent */
+  .textarea.studio-editor-textarea,
+  .textarea.studio-editor-textarea:hover,
+  .textarea.studio-editor-textarea:focus,
+  .textarea.studio-editor-textarea[data-focused="true"] {
+    border-width: 0;
+    border-color: transparent;
+    background-color: transparent;
+    outline: none;
+    box-shadow: none;
+  }
+
+  .tabs__list {
+    border-radius: var(--radius-2xl);
+  }
+
+  .tabs__tab,
+  .tabs__indicator {
+    border-radius: var(--radius-field);
+  }
+
+  /* Remove horizontal inset padding on Tabs panels, Disclosure bodies, and default Accordions */
+  .tabs__panel,
+  .disclosure__body,
+  .accordion:not(.accordion--surface) .accordion__trigger,
+  .accordion:not(.accordion--surface) .accordion__body-inner {
+    padding-inline: 0;
+  }
+
+  .disclosure__content {
+    overflow-clip-margin: 4px;
+  }
+
+  .list-box-item,
+  .menu-item {
+    border-radius: var(--radius-field);
+  }
+
+  .select__popover,
+  .combo-box__popover,
+  .dropdown__popover {
+    border-radius: calc(var(--radius-field) + 0.25rem);
+  }
+
+  /* Preserve pill/circular geometry for Switch toggles */
+  .switch__control,
+  .switch--sm .switch__control,
+  .switch--lg .switch__control,
+  .switch__thumb,
+  .switch--sm .switch__thumb,
+  .switch--lg .switch__thumb {
+    border-radius: 9999px;
+  }
+
+  .slider.slider-compact[data-orientation="horizontal"] {
+    gap: 0.5rem;
+  }
+
+  .slider.slider-compact.slider-inline[data-orientation="horizontal"] {
+    grid-template-areas: "track";
+    grid-template-columns: 1fr;
+    gap: 0;
+    align-items: center;
+  }
+
+  .slider.slider-compact[data-orientation="horizontal"] .slider__track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    border-inline-width: 0.4375rem;
+  }
+
+  .slider.slider-compact[data-orientation="horizontal"] .slider__fill {
+    border-radius: 0;
+  }
+
+  .slider.slider-compact[data-orientation="horizontal"] .slider__thumb {
+    width: 0.875rem;
+    height: 0.875rem;
+    border-radius: 9999px;
+  }
+
+  .slider.slider-compact[data-orientation="horizontal"] .slider__thumb::after {
+    width: 0.5625rem;
+    height: 0.5625rem;
+    border-radius: 9999px;
+  }
+
+  /* Sidebar brand Prism Shimmer lockup (static at rest; animates on hover or active AI work) */
+  .brand-prism-icon {
+    transition: transform 220ms ease, filter 220ms ease;
+  }
+
+  .brand-prism-text {
+    background-image: linear-gradient(
+      110deg,
+      #181c26 0%,
+      #3744c8 30%,
+      #4f5ee8 52%,
+      #6675ff 74%,
+      #181c26 100%
+    );
+    background-size: 240% 100%;
+    background-position: 0% 50%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+  }
+
+  .dark .brand-prism-text,
+  [data-theme="dark"] .brand-prism-text {
+    background-image: linear-gradient(
+      110deg,
+      #f8fafc 0%,
+      #c7d2fe 26%,
+      #818cf8 52%,
+      #6675ff 76%,
+      #f8fafc 100%
+    );
+  }
+
+  .brand-prism-badge {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid transparent;
+    color: #4f5ee8;
+    background:
+      linear-gradient(#eef1fc, #eef1fc) padding-box,
+      linear-gradient(120deg, rgba(79, 94, 232, 0.42), rgba(102, 117, 255, 0.56), rgba(79, 94, 232, 0.36)) border-box;
+  }
+
+  .dark .brand-prism-badge,
+  [data-theme="dark"] .brand-prism-badge {
+    color: #c7d2fe;
+    background:
+      linear-gradient(#171d2e, #171d2e) padding-box,
+      linear-gradient(120deg, rgba(102, 117, 255, 0.55), rgba(129, 140, 248, 0.65), rgba(102, 117, 255, 0.45)) border-box;
+  }
+
+  .brand-prism-badge::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 55%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.65) 50%,
+      transparent 100%
+    );
+    transform: translateX(-140%) skewX(-20deg);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .dark .brand-prism-badge::after,
+  [data-theme="dark"] .brand-prism-badge::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.38) 50%,
+      transparent 100%
+    );
+  }
+
+  .brand-prism-lockup:hover .brand-prism-text,
+  .brand-prism-lockup[data-active="true"] .brand-prism-text {
+    animation: brand-prism-shimmer 3.2s ease-in-out infinite;
+  }
+
+  .brand-prism-lockup:hover .brand-prism-badge::after,
+  .brand-prism-lockup[data-active="true"] .brand-prism-badge::after {
+    opacity: 1;
+    animation: brand-badge-sheen 2.6s ease-in-out infinite;
+  }
+
+  .brand-prism-lockup:hover .brand-prism-icon {
+    transform: scale(1.04);
+    filter: drop-shadow(0 0 8px rgba(79, 94, 232, 0.38));
+  }
+
+  .brand-prism-lockup[data-active="true"] .brand-prism-icon {
+    filter: drop-shadow(0 0 7px rgba(102, 117, 255, 0.38));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .brand-prism-lockup:hover .brand-prism-text,
+    .brand-prism-lockup[data-active="true"] .brand-prism-text,
+    .brand-prism-lockup:hover .brand-prism-badge::after,
+    .brand-prism-lockup[data-active="true"] .brand-prism-badge::after {
+      animation: none;
+    }
+
+    .brand-prism-lockup:hover .brand-prism-icon {
+      transform: none;
+    }
+  }
+}
+
+@keyframes brand-prism-shimmer {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes brand-badge-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  55%,
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}

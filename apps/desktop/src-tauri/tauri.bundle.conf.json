@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "active": true,
+    "externalBin": [
+      "binaries/voice-studio-uv",
+      "binaries/voice-studio-ffmpeg",
+      "binaries/voice-studio-ffprobe",
+      "binaries/voice-studio-mcp"
+    ],
+    "resources": {
+      "resources/engine": "engine",
+      "resources/adapter-sdk": "adapter-sdk"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+id: hello-tts-example
+name: Hello World TTS Example Adapter
+version: 1.0.0
+task: tts
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  emotions: ["[laugh]"]
+hardware:
+  darwin_arm64: ["cpu"]
+  win32: ["cpu"]
+  linux: ["cpu"]
+dependencies:
+  common: []
+hf_match:
+  repo_patterns: ["example/*"]

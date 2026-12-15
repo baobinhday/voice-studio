@@ -1,0 +1,23 @@
+id: voxcpm
+name: VoxCPM2 Multilingual TTS
+version: "1.0.1"
+task: tts
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: true
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "voxcpm"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["openbmb/VoxCPM*", "*VoxCPM2*"]

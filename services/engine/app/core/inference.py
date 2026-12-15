@@ -1,0 +1,617 @@
+"""Shared TTS and STT execution pipelines reused by Native API, OpenAI API, Voices, Production, and MCP."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import wave
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from ..core.queue import JobPriority
+from ..db.models import GenerationRecord, ModelRecord, VoiceProfile, VoiceSample
+from ..hf.inspector import resolve_preferred_driver_for_local_model
+from ..media.audio_ops import (
+    StreamingWavWriter,
+    detect_silence_midpoints,
+    extract_stt_wav_async,
+    get_wav_duration_sec,
+    plan_stt_chunks,
+    slice_pcm16_wav_chunk,
+    stitch_wav_segments,
+)
+from ..media.text_processor import prepare_speech_segments
+from ..workers.manager import DriverSpec, load_driver_registry
+
+
+class ResourceNotFoundError(LookupError):
+    """Raised when a requested model or voice profile cannot be resolved."""
+
+
+async def resolve_model(state: Any, model_id_or_repo: str | None, task_type: str) -> ModelRecord:
+    """Resolve an installed model by UUID or Hugging Face repo ID."""
+    async with state.db.session_factory() as session:
+        if model_id_or_repo:
+            by_id = await session.get(ModelRecord, model_id_or_repo)
+            if by_id is not None:
+                return by_id
+            stmt = select(ModelRecord).where(ModelRecord.hf_repo_id == model_id_or_repo)
+            by_repo = (await session.execute(stmt)).scalar_one_or_none()
+            if by_repo is not None:
+                return by_repo
+            raise ResourceNotFoundError(f"Model '{model_id_or_repo}' not found")
+
+        stmt = (
+            select(ModelRecord)
+            .where(ModelRecord.task_type == task_type)
+            .order_by(ModelRecord.created_at.desc())
+        )
+        first = (await session.execute(stmt)).scalars().first()
+        if first is None:
+            raise ResourceNotFoundError(f"No installed {task_type.upper()} model found")
+        return first
+
+
+async def resolve_voice_reference(
+    state: Any,
+    voice_id_or_name: str | None,
+) -> tuple[VoiceProfile | None, VoiceSample | None]:
+    """Resolve optional voice profile + primary reference sample by ID or name."""
+    if not voice_id_or_name:
+        return None, None
+    async with state.db.session_factory() as session:
+        profile = await session.get(VoiceProfile, voice_id_or_name)
+        if profile is None:
+            stmt = select(VoiceProfile).where(VoiceProfile.name == voice_id_or_name)
+            profile = (await session.execute(stmt)).scalar_one_or_none()
+        if profile is None:
+            return None, None
+
+        sample_stmt = select(VoiceSample).where(VoiceSample.voice_id == profile.id)
+        sample = (await session.execute(sample_stmt)).scalars().first()
+        return profile, sample
+
+
+async def resolve_effective_driver(state: Any, record: ModelRecord) -> DriverSpec:
+    """Resolve driver for an installed model, auto-healing stale 'transformers' assignments."""
+    registry = load_driver_registry(state.settings)
+    effective_id = resolve_preferred_driver_for_local_model(
+        hf_repo_id=record.hf_repo_id,
+        local_path=record.local_path,
+        current_driver_id=record.driver_id,
+        hardware=state.hardware,
+        available_drivers=set(registry.keys()),
+    )
+    if effective_id != record.driver_id and effective_id in registry:
+        async with state.db.session_factory() as session:
+            db_row = await session.get(ModelRecord, record.id)
+            if db_row is not None:
+                db_row.driver_id = effective_id
+                await session.commit()
+        record.driver_id = effective_id
+
+    driver = registry.get(record.driver_id)
+    if driver is None:
+        raise ResourceNotFoundError(f"Driver '{record.driver_id}' not found")
+    return driver
+
+
+_AUTO_ANCHOR_EXCLUDED_DRIVERS = {"vieneu-tts", "kokoro", "transformers", "onnx-gguf"}
+_ANCHOR_MIN_STRONG_SEC = 2.5
+_ANCHOR_MAX_SEC = 12.0
+
+
+@dataclass
+class VoiceAnchor:
+    """Ephemeral reference voice snapshot captured from initial chunk(s) to lock default timbre."""
+
+    audio_path: Path
+    ref_text: str = ""
+    duration_sec: float = 0.0
+
+    @property
+    def is_ready(self) -> bool:
+        return self.duration_sec > 0.0 and self.audio_path.is_file()
+
+    def record_chunk(self, chunk_wav: Path, chunk_text: str) -> None:
+        """Capture or extend the reference WAV anchor if below optimal reference duration."""
+        cleaned_text = chunk_text.strip()
+        if not cleaned_text or not chunk_wav.is_file():
+            return
+        with wave.open(str(chunk_wav), "rb") as wf:
+            dur = float(wf.getnframes() / max(wf.getframerate(), 1))
+        if dur <= 0.15:
+            return
+
+        if not self.is_ready:
+            self.audio_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(chunk_wav, self.audio_path)
+            self.ref_text = cleaned_text
+            self.duration_sec = dur
+            return
+
+        if self.duration_sec < _ANCHOR_MIN_STRONG_SEC and (self.duration_sec + dur) <= _ANCHOR_MAX_SEC:
+            tmp_stitched = self.audio_path.with_suffix(".tmp.wav")
+            try:
+                _, stitched_dur = stitch_wav_segments(
+                    [(self.audio_path, 0.12), (chunk_wav, 0.0)],
+                    tmp_stitched,
+                )
+                tmp_stitched.replace(self.audio_path)
+                self.ref_text = f"{self.ref_text} {cleaned_text}".strip()
+                self.duration_sec = stitched_dur
+            finally:
+                tmp_stitched.unlink(missing_ok=True)
+
+    def cleanup(self) -> None:
+        self.audio_path.unlink(missing_ok=True)
+
+
+def _coerce_pause_sec(value: Any) -> float:
+    """Safely parse and clamp an optional pause duration in seconds."""
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, min(parsed, 5.0))
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off"}
+    return bool(value)
+
+
+def _can_auto_anchor(driver: DriverSpec) -> bool:
+    """Return True if the driver relies on zero-shot reference cloning when no preset is active."""
+    return bool(driver.manifest.capabilities.voice_cloning) and (
+        driver.manifest.id not in _AUTO_ANCHOR_EXCLUDED_DRIVERS
+    )
+
+
+async def synthesize_to_wav_unlocked(
+    state: Any,
+    *,
+    model_id_or_repo: str | None,
+    text: str,
+    voice_id_or_name: str | None = None,
+    speed: float = 1.0,
+    language: str | None = None,
+    extra_params: dict[str, Any] | None = None,
+    output_path: Path | None = None,
+    record_history: bool = True,
+    job_id: str | None = None,
+    report_progress: bool = True,
+    voice_anchor: VoiceAnchor | None = None,
+    on_chunk_progress: Callable[[int, int], None] | None = None,
+) -> dict[str, Any]:
+    """Synthesize speech directly inside an already-queued worker context (avoids nested queue deadlock)."""
+    record = await resolve_model(state, model_id_or_repo, task_type="tts")
+    driver = await resolve_effective_driver(state, record)
+    params_payload = dict(extra_params or {})
+    sentence_pause_sec = _coerce_pause_sec(params_payload.get("sentence_pause_sec"))
+    newline_pause_sec = _coerce_pause_sec(params_payload.get("newline_pause_sec"))
+    lock_default_voice = _coerce_bool(params_payload.get("lock_default_voice"), default=True)
+    worker_extra_params = {
+        k: v
+        for k, v in params_payload.items()
+        if k not in {"sentence_pause_sec", "newline_pause_sec", "lock_default_voice"}
+    }
+
+    if voice_id_or_name and voice_id_or_name.startswith("preset:"):
+        preset_id = voice_id_or_name.removeprefix("preset:")
+        if preset_id:
+            params_payload.setdefault("preset_voice_id", preset_id)
+            worker_extra_params.setdefault("preset_voice_id", preset_id)
+        voice_profile, voice_sample = None, None
+    else:
+        voice_profile, voice_sample = await resolve_voice_reference(state, voice_id_or_name)
+
+    segments = prepare_speech_segments(
+        text,
+        supported_emotions=driver.manifest.capabilities.emotions,
+        sentence_pause_sec=sentence_pause_sec,
+        newline_pause_sec=newline_pause_sec,
+    )
+    if not segments:
+        raise ValueError("Input text produced no speakable segments after tag cleanup")
+
+    target_path = output_path or (state.settings.outputs_dir / f"tts_{uuid4().hex[:12]}.wav")
+    if voice_sample is None and voice_profile and voice_profile.design_prompt:
+        params_payload.setdefault("voice_design_prompt", voice_profile.design_prompt)
+        worker_extra_params.setdefault("voice_design_prompt", voice_profile.design_prompt)
+
+    has_explicit_voice = voice_sample is not None or bool(params_payload.get("preset_voice_id"))
+    should_anchor = (
+        lock_default_voice
+        and not has_explicit_voice
+        and _can_auto_anchor(driver)
+        and (voice_anchor is not None or len(segments) > 1)
+    )
+    owns_anchor = should_anchor and voice_anchor is None
+    active_anchor: VoiceAnchor | None = (
+        voice_anchor
+        if (should_anchor and voice_anchor is not None)
+        else (
+            VoiceAnchor(state.settings.outputs_dir / f".anchor_{uuid4().hex[:10]}.wav")
+            if owns_anchor
+            else None
+        )
+    )
+
+    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+
+    async def _acquire_tts_worker() -> Any:
+        return await state.pool.acquire(
+            model_id=record.id,
+            hf_repo_id=record.hf_repo_id,
+            task_type="tts",
+            driver_id=record.driver_id,
+            model_dir=record.local_path,
+            device=state.hardware.preferred_device,
+            python_exe=python_exe,
+            adapter_path=driver.adapter_path,
+            config={
+                "task_type": "tts",
+                "hf_repo_id": record.hf_repo_id,
+                "trust_remote_code": record.trust_remote_code_approved,
+            },
+            extra_pythonpath=state.settings.sdk_dir / "src",
+        )
+
+    worker = await _acquire_tts_worker()
+    total = len(segments)
+    try:
+        with StreamingWavWriter(target_path) as writer:
+            for idx, seg in enumerate(segments):
+                if job_id and state.queue.is_cancelled(job_id):
+                    raise asyncio.CancelledError("TTS generation cancelled")
+
+                if voice_sample is not None:
+                    ref_audio_path: str | None = voice_sample.audio_path
+                    ref_text_val: str | None = voice_sample.transcript
+                    chunk_extra_params = worker_extra_params
+                elif active_anchor is not None and active_anchor.is_ready:
+                    ref_audio_path = str(active_anchor.audio_path)
+                    ref_text_val = active_anchor.ref_text
+                    chunk_extra_params = {
+                        k: v for k, v in worker_extra_params.items() if k != "voice_design_prompt"
+                    }
+                else:
+                    ref_audio_path = None
+                    ref_text_val = None
+                    chunk_extra_params = worker_extra_params
+
+                chunk_path = state.settings.outputs_dir / f".chunk_{uuid4().hex[:10]}_{idx}.wav"
+                try:
+                    await worker.call(
+                        "synthesize",
+                        {
+                            "text": seg.text,
+                            "output_path": str(chunk_path),
+                            "voice_sample_path": ref_audio_path,
+                            "reference_text": ref_text_val,
+                            "language": (
+                                language if (language and language.lower() != "auto") else None
+                            ),
+                            "speed": speed,
+                            "extra_params": chunk_extra_params,
+                        },
+                        timeout=300.0,
+                    )
+                    if active_anchor is not None:
+                        active_anchor.record_chunk(chunk_path, seg.text)
+                    writer.append_wav(chunk_path, seg.pause_after_sec)
+                finally:
+                    chunk_path.unlink(missing_ok=True)
+
+                if on_chunk_progress is not None:
+                    on_chunk_progress(idx + 1, total)
+
+                if job_id and report_progress:
+                    state.queue.update_progress(
+                        job_id,
+                        (idx + 1) / total,
+                        {"chunk": idx + 1, "total_chunks": total, "recycling": False},
+                    )
+
+                if idx < total - 1 and state.pool.record_chunk_and_should_recycle(record.id):
+                    if job_id and report_progress:
+                        state.queue.update_progress(
+                            job_id,
+                            (idx + 1) / total,
+                            {"chunk": idx + 1, "total_chunks": total, "recycling": True},
+                        )
+                    await state.pool.recycle_model(record.id)
+                    worker = await _acquire_tts_worker()
+
+        sample_rate = writer.sample_rate
+        duration_sec = writer.duration_sec
+    except BaseException:
+        target_path.unlink(missing_ok=True)
+        raise
+    finally:
+        if owns_anchor and active_anchor is not None:
+            active_anchor.cleanup()
+
+    generation_id: str | None = None
+    if record_history:
+        async with state.db.session_factory() as session:
+            gen = GenerationRecord(
+                model_id=record.id,
+                voice_id=voice_profile.id if voice_profile else None,
+                text_input=text,
+                audio_path=str(target_path),
+                sample_rate=sample_rate,
+                duration_sec=duration_sec,
+                params_json=json.dumps({"speed": speed, **params_payload}),
+            )
+            session.add(gen)
+            await session.commit()
+            await session.refresh(gen)
+            generation_id = gen.id
+
+    return {
+        "generation_id": generation_id,
+        "filename": target_path.name,
+        "audio_path": str(target_path),
+        "audio_url": f"/api/v1/outputs/{target_path.name}",
+        "sample_rate": sample_rate,
+        "duration_sec": duration_sec,
+        "chunks_count": len(segments),
+    }
+
+
+async def run_tts_pipeline(
+    state: Any,
+    *,
+    model_id_or_repo: str | None,
+    text: str,
+    voice_id_or_name: str | None = None,
+    speed: float = 1.0,
+    language: str | None = None,
+    extra_params: dict[str, Any] | None = None,
+    priority: JobPriority = 1,
+    output_path: Path | None = None,
+    record_history: bool = True,
+) -> dict[str, Any]:
+    """Queue and execute a single TTS synthesis job on PriorityJobQueue."""
+    job_holder: dict[str, str] = {}
+
+    async def _run() -> dict[str, Any]:
+        return await synthesize_to_wav_unlocked(
+            state,
+            model_id_or_repo=model_id_or_repo,
+            text=text,
+            voice_id_or_name=voice_id_or_name,
+            speed=speed,
+            language=language,
+            extra_params=extra_params,
+            output_path=output_path,
+            record_history=record_history,
+            job_id=job_holder.get("id"),
+        )
+
+    job_state, future = state.queue.submit("tts_generate", priority, _run)
+    job_holder["id"] = job_state.id
+    result = await future
+    return {"job_id": job_state.id, **result}
+
+
+async def run_stt_pipeline(
+    state: Any,
+    *,
+    model_id_or_repo: str | None,
+    audio_path: Path,
+    language: str | None = None,
+    task: str = "transcribe",
+    priority: JobPriority = 0,
+    chunk_target_sec: float = 180.0,
+) -> dict[str, Any]:
+    """Run chunked, OOM-safe STT transcription through the STT pool slot."""
+    record = await resolve_model(state, model_id_or_repo, task_type="stt")
+    driver = await resolve_effective_driver(state, record)
+    job_holder: dict[str, str] = {}
+
+    def _is_cancelled() -> bool:
+        job_id = job_holder.get("id")
+        return bool(job_id and state.queue.is_cancelled(job_id))
+
+    def _emit(progress: float, meta: dict[str, Any]) -> None:
+        job_id = job_holder.get("id")
+        if job_id:
+            state.queue.update_progress(job_id, progress, meta)
+
+    async def _run() -> dict[str, Any]:
+        temp_extracted = state.settings.outputs_dir / f".stt_16k_{uuid4().hex[:12]}.wav"
+        _emit(0.02, {"stage": "extracting", "chunk": 0, "total_chunks": 0})
+        prepared_wav = await extract_stt_wav_async(
+            audio_path,
+            temp_extracted,
+            is_cancelled=_is_cancelled,
+        )
+        owns_prepared_wav = prepared_wav != audio_path
+
+        try:
+            if _is_cancelled():
+                raise asyncio.CancelledError("STT transcription cancelled")
+
+            total_duration = get_wav_duration_sec(prepared_wav)
+            if total_duration > chunk_target_sec:
+                _emit(
+                    0.05,
+                    {
+                        "stage": "analyzing",
+                        "chunk": 0,
+                        "total_chunks": 0,
+                        "total_sec": round(total_duration, 1),
+                    },
+                )
+                silences = await asyncio.to_thread(detect_silence_midpoints, prepared_wav)
+                chunks = plan_stt_chunks(
+                    total_duration,
+                    silences,
+                    target_chunk_sec=chunk_target_sec,
+                    min_chunk_sec=min(60.0, chunk_target_sec * 0.4),
+                    search_window_sec=min(35.0, chunk_target_sec * 0.25),
+                    max_chunk_sec=chunk_target_sec * 1.25,
+                )
+            else:
+                chunks = [(0.0, total_duration)]
+
+            python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+
+            async def _acquire_stt_worker() -> Any:
+                return await state.pool.acquire(
+                    model_id=record.id,
+                    hf_repo_id=record.hf_repo_id,
+                    task_type="stt",
+                    driver_id=record.driver_id,
+                    model_dir=record.local_path,
+                    device=state.hardware.preferred_device,
+                    python_exe=python_exe,
+                    adapter_path=driver.adapter_path,
+                    config={
+                        "task_type": "stt",
+                        "hf_repo_id": record.hf_repo_id,
+                        "trust_remote_code": record.trust_remote_code_approved,
+                    },
+                    extra_pythonpath=state.settings.sdk_dir / "src",
+                )
+
+            worker = await _acquire_stt_worker()
+            total_chunks = len(chunks)
+            _emit(
+                0.05,
+                {
+                    "stage": "transcribing",
+                    "chunk": 0,
+                    "total_chunks": total_chunks,
+                    "processed_sec": 0.0,
+                    "total_sec": round(total_duration, 1),
+                    "recycling": False,
+                },
+            )
+
+            merged_texts: list[str] = []
+            merged_segments: list[dict[str, Any]] = []
+            detected_language: str | None = None
+
+            for idx, (start_sec, end_sec) in enumerate(chunks):
+                if _is_cancelled():
+                    raise asyncio.CancelledError("STT transcription cancelled")
+
+                chunk_wav: Path | None = None
+                if total_chunks > 1:
+                    chunk_wav = (
+                        state.settings.outputs_dir / f".stt_chunk_{uuid4().hex[:10]}_{idx}.wav"
+                    )
+                    chunk_input = await asyncio.to_thread(
+                        slice_pcm16_wav_chunk,
+                        prepared_wav,
+                        chunk_wav,
+                        start_sec,
+                        end_sec,
+                    )
+                else:
+                    chunk_input = prepared_wav
+
+                try:
+                    res = await worker.call(
+                        "transcribe",
+                        {"audio_path": str(chunk_input), "language": language, "task": task},
+                        timeout=300.0,
+                    )
+                finally:
+                    if chunk_wav is not None:
+                        chunk_wav.unlink(missing_ok=True)
+
+                if detected_language is None and res.get("language"):
+                    detected_language = str(res["language"])
+
+                chunk_text = str(res.get("text", "")).strip()
+                raw_segs = res.get("segments") or []
+                added_segs: list[str] = []
+                for seg in raw_segs:
+                    if not isinstance(seg, dict):
+                        continue
+                    seg_text = str(seg.get("text", "")).strip()
+                    if not seg_text:
+                        continue
+                    seg_start = round(float(seg.get("start", 0.0)) + start_sec, 3)
+                    seg_end = round(float(seg.get("end", 0.0)) + start_sec, 3)
+                    merged_segments.append(
+                        {"start": seg_start, "end": seg_end, "text": seg_text}
+                    )
+                    added_segs.append(seg_text)
+
+                if not added_segs and chunk_text:
+                    seg_end = end_sec if end_sec > start_sec else start_sec + 5.0
+                    merged_segments.append(
+                        {
+                            "start": round(start_sec, 3),
+                            "end": round(seg_end, 3),
+                            "text": chunk_text,
+                        }
+                    )
+
+                piece_text = chunk_text or " ".join(added_segs).strip()
+                if piece_text:
+                    merged_texts.append(piece_text)
+
+                _emit(
+                    (idx + 1) / total_chunks,
+                    {
+                        "stage": "transcribing",
+                        "chunk": idx + 1,
+                        "total_chunks": total_chunks,
+                        "processed_sec": round(end_sec, 1),
+                        "total_sec": round(total_duration, 1),
+                        "recycling": False,
+                    },
+                )
+
+                if idx < total_chunks - 1 and state.pool.record_chunk_and_should_recycle(
+                    record.id, max_chunks=20, ram_percent_limit=85.0
+                ):
+                    _emit(
+                        (idx + 1) / total_chunks,
+                        {
+                            "stage": "transcribing",
+                            "chunk": idx + 1,
+                            "total_chunks": total_chunks,
+                            "processed_sec": round(end_sec, 1),
+                            "total_sec": round(total_duration, 1),
+                            "recycling": True,
+                        },
+                    )
+                    await state.pool.recycle_model(record.id)
+                    worker = await _acquire_stt_worker()
+
+            return {
+                "text": " ".join(merged_texts).strip(),
+                "language": detected_language or language,
+                "segments": merged_segments,
+                "duration_sec": round(total_duration, 2),
+                "chunks_count": total_chunks,
+            }
+        finally:
+            if owns_prepared_wav:
+                prepared_wav.unlink(missing_ok=True)
+
+    job_state, future = state.queue.submit("stt_transcribe", priority, _run)
+    job_holder["id"] = job_state.id
+    result = await future
+    return {"job_id": job_state.id, **result}

@@ -1,0 +1,585 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Chip, Popover, Spinner, Tooltip, toast } from "@heroui/react";
+import {
+  Activity,
+  AudioLines,
+  Box,
+  Check,
+  ChevronDown,
+  Cpu,
+  Download,
+  Info,
+  Mic,
+  Moon,
+  Plus,
+  Sun,
+  Trash2,
+} from "lucide-react";
+
+import { SUPPORTED_LOCALES, useT } from "../app/i18n";
+import { useNavStore } from "../app/nav";
+import { useThemeStore } from "../app/theme";
+import { AboutModal } from "./AboutModal";
+import { LocaleFlag } from "./LocaleFlag";
+import {
+  apiFetch,
+  formatBytes,
+  type InstalledModel,
+  isTauriRuntime,
+  type SystemStatus,
+  useDownloadStore,
+} from "../lib/api";
+import { checkLatestRelease } from "../lib/updateCheck";
+
+function shortRepoName(repoId: string): string {
+  const parts = repoId.split("/");
+  return parts[parts.length - 1] || repoId;
+}
+
+function accelBadgeLabel(accelerators?: string[]): string {
+  const accels = new Set((accelerators ?? []).map((a) => a.toLowerCase()));
+  if (accels.has("mlx")) return "MLX";
+  if (accels.has("cuda")) return "CUDA";
+  if (accels.has("rocm")) return "ROCm";
+  return "CPU";
+}
+
+function ramBarColor(percent: number): string {
+  if (percent >= 85) return "bg-rose-500";
+  if (percent >= 70) return "bg-amber-500";
+  return "bg-emerald-500";
+}
+
+function isEffectiveDark(mode: "system" | "light" | "dark"): boolean {
+  if (mode === "dark") return true;
+  if (mode === "light") return false;
+  if (typeof document !== "undefined") {
+    return document.documentElement.classList.contains("dark");
+  }
+  return false;
+}
+
+export function TopNavBar() {
+  const { locale, setLocale, t } = useT();
+  const { setActiveTab, setSelectedTtsModelId } = useNavStore();
+  const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
+  const activeDownloads = useDownloadStore((s) => s.active);
+  const queryClient = useQueryClient();
+
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [metricsOpen, setMetricsOpen] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    let unlistenFn: (() => void) | undefined;
+
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("open-about", () => {
+          setAboutOpen(true);
+        }),
+      )
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
+
+  const statusQuery = useQuery({
+    queryKey: ["system-status"],
+    queryFn: () => apiFetch<SystemStatus>("/api/v1/system/status"),
+    refetchInterval: 5000,
+    retry: 2,
+  });
+
+  const modelsQuery = useQuery({
+    queryKey: ["models"],
+    queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+  });
+
+  const updateQuery = useQuery({
+    queryKey: ["app-latest-release"],
+    queryFn: checkLatestRelease,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  const switchModelMutation = useMutation({
+    mutationFn: (model: InstalledModel) => {
+      setSwitchingId(model.id);
+      return apiFetch(`/api/v1/models/${model.id}/load`, { method: "POST" });
+    },
+    onSuccess: (_data, model) => {
+      if (model.task_type === "tts") {
+        setSelectedTtsModelId(model.id);
+      }
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      setModelMenuOpen(false);
+      toast.success(t("toastModelLoaded"), {
+        description: shortRepoName(model.hf_repo_id),
+      });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+    onSettled: () => setSwitchingId(null),
+  });
+
+  const unloadAll = useMutation({
+    mutationFn: () => apiFetch("/api/v1/models/unload-all", { method: "POST" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      toast.success(t("toastModelsCleared"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const sys = statusQuery.data;
+  const models = modelsQuery.data?.models ?? [];
+  const ttsModels = models.filter((m) => m.task_type === "tts");
+  const sttModels = models.filter((m) => m.task_type === "stt");
+  const loadedTts = ttsModels.find((m) => m.loaded) ?? null;
+  const loadedStt = sttModels.find((m) => m.loaded) ?? null;
+  const loadedSlots = sys ? Object.values(sys.pool.slots) : [];
+
+  const primaryActive = loadedTts ?? loadedStt;
+  const extraSlotCount = loadedTts && loadedStt ? 1 : 0;
+
+  const downloadsList = Object.values(activeDownloads);
+  const activeJobsCount =
+    sys?.jobs.filter((j) => j.status === "running" || j.status === "queued").length ?? 0;
+
+  const ramPercent = Math.round(sys?.memory.percent ?? 0);
+  const cpuPercent = Math.round(sys?.cpu?.percent ?? 0);
+  const darkNow = isEffectiveDark(themeMode);
+
+  const handleModelClick = (model: InstalledModel) => {
+    if (model.loaded) {
+      if (model.task_type === "tts") {
+        setSelectedTtsModelId(model.id);
+      }
+      setModelMenuOpen(false);
+      return;
+    }
+    switchModelMutation.mutate(model);
+  };
+
+  return (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-separator bg-surface/90 px-4 backdrop-blur-sm">
+      {/* Left Cluster: Engine Status + Active Model Switcher + Activity Pill */}
+      <div className="flex min-w-0 items-center gap-2.5">
+        <div
+          className="hidden h-8 items-center gap-1.5 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs md:inline-flex"
+          title={statusQuery.isSuccess ? t("statusOnline") : t("statusOffline")}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              statusQuery.isSuccess ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
+            }`}
+          />
+          <span className="font-medium text-foreground">
+            {statusQuery.isSuccess ? t("statusOnline") : t("statusOffline")}
+          </span>
+          {sys && (
+            <>
+              <span className="text-muted">·</span>
+              <span className="text-muted">{accelBadgeLabel(sys.hardware.accelerators)}</span>
+            </>
+          )}
+        </div>
+
+        {/* Clickable Active Model Switcher */}
+        <Popover isOpen={modelMenuOpen} onOpenChange={setModelMenuOpen}>
+          <Popover.Trigger
+            aria-label={t("navBarModelSwitcherTitle")}
+            className="flex h-8 max-w-[260px] cursor-pointer items-center gap-2 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
+          >
+            {switchModelMutation.isPending ? (
+              <Spinner size="sm" />
+            ) : (
+              <Box
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  primaryActive ? "text-emerald-500" : "text-muted"
+                }`}
+              />
+            )}
+            <span className="truncate font-medium text-foreground">
+              {primaryActive
+                ? shortRepoName(primaryActive.hf_repo_id)
+                : t("navBarNoActiveModel")}
+            </span>
+            {extraSlotCount > 0 && (
+              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-soft-foreground">
+                +{extraSlotCount}
+              </span>
+            )}
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+          </Popover.Trigger>
+
+          <Popover.Content placement="bottom start" offset={8} className="w-80">
+            <Popover.Dialog className="space-y-3 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <Popover.Heading className="text-sm font-semibold">
+                  {t("navBarModelSwitcherTitle")}
+                </Popover.Heading>
+                <Chip size="sm" variant="soft" color={loadedSlots.length > 0 ? "success" : "default"}>
+                  {loadedSlots.length} {t("loaded")}
+                </Chip>
+              </div>
+
+              {models.length === 0 ? (
+                <p className="py-2 text-xs text-muted">{t("navBarNoInstalledModels")}</p>
+              ) : (
+                <div className="max-h-72 space-y-3 overflow-y-auto pr-0.5">
+                  {ttsModels.length > 0 && (
+                    <ModelSwitcherSection
+                      title={t("navBarTtsGroup")}
+                      icon={<AudioLines className="h-3.5 w-3.5 text-accent" />}
+                      models={ttsModels}
+                      switchingId={switchingId}
+                      loadedLabel={t("loaded")}
+                      switchingLabel={t("navBarSwitching")}
+                      onSelect={handleModelClick}
+                    />
+                  )}
+
+                  {sttModels.length > 0 && (
+                    <ModelSwitcherSection
+                      title={t("navBarSttGroup")}
+                      icon={<Mic className="h-3.5 w-3.5 text-accent" />}
+                      models={sttModels}
+                      switchingId={switchingId}
+                      loadedLabel={t("loaded")}
+                      switchingLabel={t("navBarSwitching")}
+                      onSelect={handleModelClick}
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 border-t border-separator pt-2.5">
+                {loadedSlots.length > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    isPending={unloadAll.isPending}
+                    onPress={() => unloadAll.mutate()}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t("unloadAll")}
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    setModelMenuOpen(false);
+                    setActiveTab("models");
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t("navBarBrowseModels")}
+                </Button>
+              </div>
+            </Popover.Dialog>
+          </Popover.Content>
+        </Popover>
+
+        {/* Active Downloads / Background Tasks Pill */}
+        {downloadsList.length > 0 ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => setActiveTab("models")}
+            className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-accent"
+          >
+            <Download className="h-3.5 w-3.5 animate-pulse" />
+            <span className="max-w-28 truncate">{shortRepoName(downloadsList[0].repo_id)}</span>
+            <span className="tabular-nums font-semibold">
+              {Math.round(downloadsList[0].progress * 100)}%
+            </span>
+          </Button>
+        ) : activeJobsCount > 0 ? (
+          <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
+            <Activity className="h-3.5 w-3.5 animate-pulse" />
+            <span>{t("navBarTasksRunning").replace("{count}", String(activeJobsCount))}</span>
+          </Chip>
+        ) : null}
+      </div>
+
+      {/* Right Cluster: RAM & CPU Telemetry Popover + Language & Theme Toggles */}
+      <div className="flex shrink-0 items-center gap-2">
+        <Popover isOpen={metricsOpen} onOpenChange={setMetricsOpen}>
+          <Popover.Trigger
+            aria-label={t("navBarRamCpuTitle")}
+            className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
+          >
+            <span className="font-medium text-foreground tabular-nums">
+              RAM {sys ? `${ramPercent}%` : "—"}
+            </span>
+            {sys && (
+              <span className="hidden h-1.5 w-7 overflow-hidden rounded-full bg-separator sm:inline-block">
+                <span
+                  className={`block h-full rounded-full transition-all ${ramBarColor(ramPercent)}`}
+                  style={{ width: `${Math.min(100, Math.max(4, ramPercent))}%` }}
+                />
+              </span>
+            )}
+            <span className="hidden text-muted sm:inline">·</span>
+            <span className="hidden items-center gap-1 text-muted tabular-nums sm:inline-flex">
+              <Cpu className="h-3 w-3" />
+              {sys ? `${cpuPercent}%` : "—"}
+            </span>
+          </Popover.Trigger>
+
+          <Popover.Content placement="bottom end" offset={8} className="w-72">
+            <Popover.Dialog className="space-y-3 p-3.5">
+              <Popover.Heading className="text-sm font-semibold">
+                {t("navBarRamCpuTitle")}
+              </Popover.Heading>
+
+              {sys && (
+                <div className="space-y-2.5 rounded-xl bg-surface-secondary p-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted">{t("navBarSystemRam")}</span>
+                      <span className="font-medium tabular-nums">
+                        {formatBytes(sys.memory.used_bytes)} / {formatBytes(sys.memory.total_bytes)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-separator">
+                      <div
+                        className={`h-full rounded-full transition-all ${ramBarColor(ramPercent)}`}
+                        style={{ width: `${Math.min(100, Math.max(4, ramPercent))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {typeof sys.memory.app_rss_bytes === "number" && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted">{t("navBarAppRam")}</span>
+                      <span className="font-medium tabular-nums">
+                        {formatBytes(sys.memory.app_rss_bytes)}
+                      </span>
+                    </div>
+                  )}
+
+                  {sys.hardware.vram_bytes ? (
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted">{t("navBarGpuVram")}</span>
+                      <span className="font-medium tabular-nums">
+                        {formatBytes(sys.hardware.vram_bytes)}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted">{t("navBarCpuUsage")}</span>
+                    <span className="font-medium tabular-nums">{cpuPercent}%</span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted">{t("navBarSlotMode")}</span>
+                    <span className="font-medium uppercase">{sys.pool.slot_mode}</span>
+                  </div>
+                </div>
+              )}
+
+              {loadedSlots.length > 0 ? (
+                <Button
+                  size="sm"
+                  variant="danger-soft"
+                  fullWidth
+                  isPending={unloadAll.isPending}
+                  onPress={() => unloadAll.mutate()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t("unloadAll")} ({loadedSlots.length})
+                </Button>
+              ) : (
+                <p className="text-center text-[11px] text-muted">{t("navBarNoLoadedMemory")}</p>
+              )}
+            </Popover.Dialog>
+          </Popover.Content>
+        </Popover>
+
+        {/* Quick Language Switcher (Flag Icon + 7-Language Popover) */}
+        <Popover isOpen={langOpen} onOpenChange={setLangOpen}>
+          <Popover.Trigger>
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={t("navBarToggleLang")}
+              className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 transition-colors hover:bg-surface-secondary"
+            >
+              <LocaleFlag locale={locale} />
+            </Button>
+          </Popover.Trigger>
+          <Popover.Content placement="bottom end" className="w-48 p-1.5">
+            <Popover.Dialog className="space-y-0.5">
+              {SUPPORTED_LOCALES.map((item) => {
+                const selected = locale === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setLocale(item.id);
+                      setLangOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      selected
+                        ? "bg-accent/10 font-medium text-accent"
+                        : "text-foreground hover:bg-surface-secondary"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <LocaleFlag locale={item.id} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                  </button>
+                );
+              })}
+            </Popover.Dialog>
+          </Popover.Content>
+        </Popover>
+
+        {/* Quick Light / Dark Theme Toggle */}
+        <Tooltip delay={150}>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("navBarToggleTheme")}
+            onPress={() => setThemeMode(darkNow ? "light" : "dark")}
+            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+          >
+            {darkNow ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </Button>
+          <Tooltip.Content>{t("navBarToggleTheme")}</Tooltip.Content>
+        </Tooltip>
+
+        {/* About Modal Trigger */}
+        <Tooltip delay={150}>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("navBarAbout")}
+            onPress={() => setAboutOpen(true)}
+            className="relative h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+          >
+            <Info className="h-4 w-4" />
+            {updateQuery.data && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface"
+              />
+            )}
+          </Button>
+          <Tooltip.Content>
+            {updateQuery.data
+              ? t("aboutUpdateAvailable").replace("{version}", updateQuery.data.version)
+              : t("navBarAbout")}
+          </Tooltip.Content>
+        </Tooltip>
+      </div>
+
+      <AboutModal
+        isOpen={aboutOpen}
+        onOpenChange={setAboutOpen}
+        initialUpdate={updateQuery.data ?? null}
+      />
+    </header>
+  );
+}
+
+function ModelSwitcherSection({
+  title,
+  icon,
+  models,
+  switchingId,
+  loadedLabel,
+  switchingLabel,
+  onSelect,
+}: {
+  title: string;
+  icon: React.ReactNode;
+  models: InstalledModel[];
+  switchingId: string | null;
+  loadedLabel: string;
+  switchingLabel: string;
+  onSelect: (model: InstalledModel) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+        {icon}
+        <span>{title}</span>
+      </div>
+      <div className="space-y-1">
+        {models.map((m) => {
+          const isSwitching = switchingId === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              disabled={switchingId !== null}
+              onClick={() => onSelect(m)}
+              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
+                m.loaded
+                  ? "bg-emerald-500/10 text-foreground"
+                  : "hover:bg-surface-secondary text-foreground"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="truncate font-medium">{shortRepoName(m.hf_repo_id)}</div>
+                <div className="truncate text-[11px] text-muted">
+                  {m.driver_id} · {formatBytes(m.size_bytes)}
+                </div>
+              </div>
+              <div className="shrink-0">
+                {isSwitching ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-accent">
+                    <Spinner size="sm" />
+                    {switchingLabel}
+                  </span>
+                ) : m.loaded ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    <Check className="h-3.5 w-3.5" />
+                    {loadedLabel}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

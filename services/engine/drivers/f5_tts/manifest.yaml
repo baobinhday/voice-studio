@@ -1,0 +1,24 @@
+id: f5-tts
+name: F5-TTS (Zero-Shot Cloning)
+version: "1.0.1"
+task: tts
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "f5-tts"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["SWivid/F5-TTS*", "*F5-TTS*"]

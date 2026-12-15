@@ -1,0 +1,20 @@
+id: mlx-audio
+name: MLX Audio (Apple Silicon Metal)
+version: "1.0.1"
+task: both
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: true
+  streaming: true
+  emotions: ["[laugh]", "[sigh]"]
+hardware:
+  darwin_arm64: ["mlx"]
+dependencies:
+  mlx:
+    - "mlx"
+    - "mlx-audio"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["mlx-community/*", "*-mlx*"]

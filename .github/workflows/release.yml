@@ -1,0 +1,68 @@
+name: Release Voice Studio
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libxdo-dev xz-utils
+      - name: Install frontend dependencies
+        run: npm --prefix apps/desktop ci
+      - name: Stage bundled engine, SDK, uv, ffmpeg, ffprobe & mcp-bridge
+        run: node scripts/prepare-bundle.mjs --target ${{ matrix.target }}
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__
+          releaseName: "Voice Studio Pro Max v__VERSION__"
+          releaseBody: |
+            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Python engine, `uv`, `ffmpeg`/`ffprobe`, and `voice-studio-mcp`):
+
+            - **macOS (Apple Silicon M1–M4)**: `.dmg` (`aarch64`)
+            - **macOS (Intel x64)**: `.dmg` (`x86_64`, CPU/ONNX/GGUF + PyTorch 2.2.2 fallback)
+            - **Windows (x64)**: NSIS `.exe` installer
+            - **Linux (x64)**: `.AppImage` and `.deb`
+
+            > **Unsigned Release Notes:**
+            > - **macOS:** If Gatekeeper warns that the app cannot be opened, run:
+            >   `xattr -cr "/Applications/Voice Studio Pro Max.app"`
+            > - **Windows:** If SmartScreen appears, click **More info** → **Run anyway**.
+          releaseDraft: true
+          args: --config src-tauri/tauri.bundle.conf.json --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}

@@ -1,0 +1,1050 @@
+import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "@heroui/react";
+import { create } from "zustand";
+
+import { translate } from "../app/i18n";
+
+export const DEFAULT_ENGINE_URL = "http://127.0.0.1:6868";
+
+export interface HardwareProfile {
+  os: string;
+  arch: string;
+  accelerators: string[];
+  preferred_device: string;
+  preferred_drivers: string[];
+  total_ram_bytes: number;
+  available_ram_bytes: number;
+  vram_bytes: number | null;
+  recommended_slot_mode: "dual" | "single";
+}
+
+export interface SystemStatus {
+  status: string;
+  hardware: HardwareProfile;
+  memory: {
+    total_bytes: number;
+    available_bytes: number;
+    used_bytes: number;
+    percent: number;
+    app_rss_bytes?: number;
+  };
+  cpu?: {
+    percent: number;
+  };
+  pool: {
+    slot_mode: "dual" | "single";
+    idle_unload_sec: number;
+    slots: Record<
+      string,
+      {
+        model_id: string;
+        hf_repo_id: string;
+        task_type: string;
+        driver_id: string;
+        idle_sec: number;
+      }
+    >;
+  };
+  jobs: Array<{
+    id: string;
+    job_type: string;
+    priority: number;
+    status: string;
+    progress: number;
+    error_message: string | null;
+  }>;
+}
+
+export type CompatibilityTier = "optimal" | "compatible" | "heavy" | "incompatible";
+
+export type CompatibilityReasonCode =
+  | "mlx_apple_silicon"
+  | "gpu_accelerated"
+  | "gguf_fast_cpu"
+  | "compatible_device"
+  | "heavy_ram"
+  | "requires_apple_silicon"
+  | "requires_cuda_gpu"
+  | "unsupported_os"
+  | "non_audio_task";
+
+export interface ModelCompatibility {
+  tier: CompatibilityTier;
+  compatible: boolean;
+  smooth: boolean;
+  reason_code: CompatibilityReasonCode;
+  estimated_ram_bytes: number;
+  device_budget_bytes: number;
+}
+
+export interface HardwareSummary {
+  os: string;
+  arch: string;
+  os_label: string;
+  device_label: string;
+  accelerators: string[];
+  recommended_backends: string[];
+  total_ram_bytes: number;
+  available_ram_bytes: number;
+  vram_bytes: number | null;
+}
+
+export interface CatalogModelItem {
+  repo_id: string;
+  name: string;
+  task_type: "tts" | "stt";
+  summary_vi: string;
+  summary_en: string;
+  languages: string[];
+  capabilities: string[];
+  recommended_driver: string;
+  estimated_disk_bytes: number;
+  estimated_ram_bytes: number;
+  featured: boolean;
+  compatibility: ModelCompatibility;
+  installed: boolean;
+  installed_model_id: string | null;
+  loaded: boolean;
+}
+
+export interface HFInspectResult {
+  repo_id: string;
+  revision_sha: string;
+  pipeline_tag: string | null;
+  task_type: "tts" | "stt" | "unknown";
+  recommended_driver: string;
+  supported_drivers: string[];
+  estimated_disk_bytes: number;
+  estimated_ram_bytes: number;
+  files_count: number;
+  security: {
+    badge: "verified_safe" | "requires_remote_code" | "pickle_warning";
+    requires_trust_remote_code: boolean;
+    has_pickle_weights: boolean;
+    python_files: string[];
+    summary: string;
+  };
+  compatibility?: ModelCompatibility;
+  tags: string[];
+}
+
+export interface InstalledModel {
+  id: string;
+  hf_repo_id: string;
+  revision_sha: string;
+  task_type: "tts" | "stt";
+  driver_id: string;
+  local_path: string;
+  size_bytes: number;
+  trust_remote_code_approved: boolean;
+  status: string;
+  loaded: boolean;
+}
+
+export interface DriverSummary {
+  id: string;
+  name: string;
+  version: string;
+  task: "tts" | "stt" | "both";
+  is_builtin: boolean;
+  capabilities: {
+    voice_cloning?: boolean;
+    voice_design?: boolean;
+    streaming?: boolean;
+    emotions?: string[];
+  };
+}
+
+export interface ModelPresetVoice {
+  id: string;
+  name: string;
+  description: string;
+  language?: string;
+  is_default?: boolean;
+}
+
+export interface ModelVoicesResponse {
+  model_id: string;
+  hf_repo_id: string;
+  driver_id: string;
+  source: string;
+  voices: ModelPresetVoice[];
+}
+
+export interface HFSearchItem {
+  repo_id: string;
+  pipeline_tag: string | null;
+  task_type?: "tts" | "stt" | "unknown";
+  recommended_driver?: string;
+  estimated_ram_bytes?: number;
+  downloads: number;
+  likes: number;
+  tags: string[];
+  compatibility?: ModelCompatibility | null;
+  installed?: boolean;
+  installed_model_id?: string | null;
+  loaded?: boolean;
+}
+
+export interface VoiceSample {
+  id: string;
+  voice_id: string;
+  filename: string;
+  audio_url: string;
+  transcript: string;
+  duration_sec: number;
+}
+
+export interface VoiceProfile {
+  id: string;
+  name: string;
+  language: string;
+  description: string;
+  default_model_id: string | null;
+  design_prompt: string | null;
+  tags: string[];
+  created_at: string;
+  samples: VoiceSample[];
+}
+
+export interface GenerationItem {
+  id: string;
+  model_id: string | null;
+  voice_id: string | null;
+  text_input: string;
+  filename: string;
+  audio_url: string;
+  sample_rate: number;
+  duration_sec: number;
+  created_at: string;
+}
+
+export interface AdapterInfo {
+  id: string;
+  name: string;
+  version: string;
+  task: string;
+  is_builtin: boolean;
+  capabilities: {
+    voice_cloning: boolean;
+    voice_design: boolean;
+    streaming: boolean;
+    emotions: string[];
+  };
+  path: string;
+  env_ready?: boolean;
+  compatible?: boolean;
+  supported_accelerators?: string[];
+}
+
+export interface DialogueLineInput {
+  speaker: string;
+  text: string;
+  voice_id: string | null;
+  speed: number;
+}
+
+export interface SrtEntryItem {
+  index: number;
+  start_sec: number;
+  end_sec: number;
+  text: string;
+  voice_id?: string | null;
+  speed?: number;
+}
+
+export interface SttSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface SttTranscribeResult {
+  job_id: string;
+  text: string;
+  language: string | null;
+  segments: SttSegment[];
+  srt: string;
+  vtt: string;
+  duration_sec?: number;
+  chunks_count?: number;
+}
+
+export interface DubTimingReportItem {
+  index: number;
+  target_start: number;
+  target_end: number;
+  actual_start: number;
+  actual_duration: number;
+  tempo: number;
+  drift_sec: number;
+}
+
+export interface AudiobookChapterInput {
+  title: string;
+  text: string;
+  voice_id: string | null;
+  speed?: number | null;
+}
+
+export interface TimelineClip {
+  id: string;
+  generation_id: string | null;
+  label: string;
+  audio_path: string;
+  audio_url: string;
+  start_sec: number;
+  offset_sec: number;
+  duration_sec: number;
+  fade_in_sec: number;
+  fade_out_sec: number;
+  gain_db: number;
+}
+
+export interface TimelineTrack {
+  id: string;
+  name: string;
+  track_type: "voice" | "bgm" | "sfx";
+  order_index: number;
+  gain_db: number;
+  pan: number;
+  muted: boolean;
+  solo: boolean;
+  clips: TimelineClip[];
+}
+
+export interface TimelineProject {
+  id: string;
+  name: string;
+  project_type: string;
+  created_at: string;
+  updated_at: string;
+  tracks: TimelineTrack[];
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await tauriInvoke("open_external_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export async function uploadProjectAudio(
+  projectId: string,
+  file: Blob,
+  filename: string,
+): Promise<{ filename: string; label: string; audio_path: string; audio_url: string; duration_sec: number }> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  form.append("file", file, filename);
+  const res = await fetch(`${baseUrl}/api/v1/projects/${projectId}/upload-audio`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`Upload failed: HTTP ${res.status}`);
+  }
+  return (await res.json()) as {
+    filename: string;
+    label: string;
+    audio_path: string;
+    audio_url: string;
+    duration_sec: number;
+  };
+}
+
+export interface DownloadProgressItem {
+  repo_id: string;
+  status: string;
+  progress: number;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  speed_bytes_per_sec?: number;
+  files_done?: number;
+  files_total?: number;
+}
+
+interface DownloadProgressState {
+  active: Record<string, DownloadProgressItem>;
+  setProgress: (
+    repoId: string,
+    status: string,
+    progress: number,
+    meta?: Partial<Omit<DownloadProgressItem, "repo_id" | "status" | "progress">>,
+  ) => void;
+  clearProgress: (repoId: string) => void;
+}
+
+export const useDownloadStore = create<DownloadProgressState>((set) => ({
+  active: {},
+  setProgress: (repoId, status, progress, meta) =>
+    set((s) => {
+      const prev = s.active[repoId];
+      return {
+        active: {
+          ...s.active,
+          [repoId]: {
+            ...prev,
+            ...meta,
+            repo_id: repoId,
+            status,
+            progress,
+          },
+        },
+      };
+    }),
+  clearProgress: (repoId) =>
+    set((s) => {
+      const next = { ...s.active };
+      delete next[repoId];
+      return { active: next };
+    }),
+}));
+
+export interface TtsJobProgress {
+  jobId: string;
+  status: string;
+  progress: number;
+  chunk?: number;
+  totalChunks?: number;
+  recycling?: boolean;
+}
+
+interface TtsProgressState {
+  active: TtsJobProgress | null;
+  setActive: (item: TtsJobProgress) => void;
+  clear: () => void;
+}
+
+export const useTtsProgressStore = create<TtsProgressState>((set) => ({
+  active: null,
+  setActive: (active) => set({ active }),
+  clear: () => set({ active: null }),
+}));
+
+export interface SttJobProgress {
+  jobId: string;
+  status: string;
+  progress: number;
+  stage?: string;
+  chunk?: number;
+  totalChunks?: number;
+  processedSec?: number;
+  totalSec?: number;
+  recycling?: boolean;
+}
+
+interface SttProgressState {
+  active: SttJobProgress | null;
+  setActive: (item: SttJobProgress) => void;
+  clear: () => void;
+}
+
+export const useSttProgressStore = create<SttProgressState>((set) => ({
+  active: null,
+  setActive: (active) => set({ active }),
+  clear: () => set({ active: null }),
+}));
+
+export type ProductionJobType = "dialogue_render" | "srt_dubbing" | "batch_tts" | "audiobook_m4b";
+
+const PRODUCTION_JOB_TYPES = new Set<ProductionJobType>([
+  "dialogue_render",
+  "srt_dubbing",
+  "batch_tts",
+  "audiobook_m4b",
+]);
+
+export interface ProductionJobProgress {
+  jobId: string;
+  jobType: ProductionJobType;
+  status: string;
+  progress: number;
+  chunk?: number;
+  totalChunks?: number;
+  subChunk?: number;
+  subTotal?: number;
+  stage?: string;
+}
+
+interface ProductionProgressState {
+  active: Partial<Record<ProductionJobType, ProductionJobProgress>>;
+  setJob: (item: ProductionJobProgress) => void;
+  clearJob: (jobType: ProductionJobType) => void;
+}
+
+export const useProductionProgressStore = create<ProductionProgressState>((set) => ({
+  active: {},
+  setJob: (item) =>
+    set((s) => ({
+      active: {
+        ...s.active,
+        [item.jobType]: item,
+      },
+    })),
+  clearJob: (jobType) =>
+    set((s) => {
+      if (!s.active[jobType]) return s;
+      const next = { ...s.active };
+      delete next[jobType];
+      return { active: next };
+    }),
+}));
+
+interface EngineUrlState {
+  baseUrl: string;
+  setBaseUrl: (url: string) => void;
+}
+
+export const useEngineUrlStore = create<EngineUrlState>((set) => ({
+  baseUrl: DEFAULT_ENGINE_URL,
+  setBaseUrl: (baseUrl) => set({ baseUrl }),
+}));
+
+export async function refreshEngineBaseUrl(): Promise<string> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const url = await invoke<string>("get_backend_url");
+      if (url && url !== useEngineUrlStore.getState().baseUrl) {
+        useEngineUrlStore.getState().setBaseUrl(url);
+      }
+      return url || useEngineUrlStore.getState().baseUrl;
+    } catch {
+      return useEngineUrlStore.getState().baseUrl;
+    }
+  }
+  return useEngineUrlStore.getState().baseUrl;
+}
+
+export async function getEngineBaseUrl(): Promise<string> {
+  return refreshEngineBaseUrl();
+}
+
+export async function restartDesktopEngine(): Promise<string> {
+  if (!isTauriRuntime()) return useEngineUrlStore.getState().baseUrl;
+  const status = await tauriInvoke<{ url: string }>("restart_backend");
+  if (status?.url) {
+    useEngineUrlStore.getState().setBaseUrl(status.url);
+    return status.url;
+  }
+  return refreshEngineBaseUrl();
+}
+
+function formatApiErrorDetail(raw: unknown, fallback: string): string {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed || fallback;
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const entry = item as { loc?: unknown[]; msg?: unknown };
+          const msg = typeof entry.msg === "string" ? entry.msg : JSON.stringify(item);
+          if (Array.isArray(entry.loc) && entry.loc.length > 0) {
+            const locLabel = entry.loc
+              .filter((seg) => seg !== "body")
+              .map((seg) => String(seg))
+              .join(".");
+            return locLabel ? `${locLabel}: ${msg}` : msg;
+          }
+          return msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join("; ") : fallback;
+  }
+  if (raw && typeof raw === "object") {
+    try {
+      return JSON.stringify(raw);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const baseUrl = await getEngineBaseUrl();
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { detail?: unknown };
+      if (errBody.detail !== undefined) {
+        detail = formatApiErrorDetail(errBody.detail, detail);
+      }
+    } catch {
+      // ignore json parse failure
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export interface VoiceSampleUploadOptions {
+  trimStartSec?: number;
+  trimEndSec?: number;
+  cleanAudio?: boolean;
+}
+
+export async function uploadVoiceSample(
+  voiceId: string,
+  file: Blob,
+  filename: string,
+  transcript = "",
+  autoTranscribe = false,
+  options?: VoiceSampleUploadOptions,
+): Promise<VoiceSample> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  form.append("file", file, filename);
+  form.append("transcript", transcript);
+  form.append("auto_transcribe", String(autoTranscribe));
+  if (options?.trimStartSec !== undefined && options.trimStartSec > 0) {
+    form.append("trim_start_sec", String(options.trimStartSec));
+  }
+  if (options?.trimEndSec !== undefined && options.trimEndSec > 0) {
+    form.append("trim_end_sec", String(options.trimEndSec));
+  }
+  if (options?.cleanAudio !== undefined) {
+    form.append("clean_audio", String(options.cleanAudio));
+  }
+
+  const res = await fetch(`${baseUrl}/api/v1/voices/${voiceId}/samples`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { detail?: unknown };
+      if (errBody.detail !== undefined) {
+        detail = formatApiErrorDetail(errBody.detail, detail);
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as VoiceSample;
+}
+
+export function updateVoiceSampleTranscript(
+  voiceId: string,
+  sampleId: string,
+  transcript: string,
+): Promise<VoiceSample> {
+  return apiFetch<VoiceSample>(`/api/v1/voices/${voiceId}/samples/${sampleId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ transcript }),
+  });
+}
+
+export function deleteVoiceSample(
+  voiceId: string,
+  sampleId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/api/v1/voices/${voiceId}/samples/${sampleId}`,
+    { method: "DELETE" },
+  );
+}
+
+export function previewVoiceClone(
+  voiceId: string,
+  payload: { text: string; model_id?: string | null; speed?: number },
+): Promise<{ audio_url: string; duration_sec: number; filename: string }> {
+  return apiFetch<{ audio_url: string; duration_sec: number; filename: string }>(
+    `/api/v1/voices/${voiceId}/preview`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export interface VoiceDesignPreviewResponse {
+  preview_id: string;
+  audio_url: string;
+  duration_sec: number;
+  sample_rate: number;
+  model_id: string;
+  design_prompt: string;
+  preview_text: string;
+}
+
+async function postVoiceDesignJson<T>(path: string, body: unknown): Promise<T> {
+  const baseUrl = await getEngineBaseUrl();
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let rawDetail: unknown;
+    try {
+      const errBody = (await res.json()) as { detail?: unknown };
+      rawDetail = errBody.detail;
+    } catch {
+      // ignore json parse failure
+    }
+    if (res.status === 404 && (rawDetail === undefined || rawDetail === "Not Found")) {
+      throw new Error(translate("abEngineRestartHint"));
+    }
+    const fallback = `HTTP ${res.status}`;
+    throw new Error(rawDetail !== undefined ? formatApiErrorDetail(rawDetail, fallback) : fallback);
+  }
+  return (await res.json()) as T;
+}
+
+export function previewVoiceDesign(payload: {
+  model_id: string;
+  design_prompt: string;
+  preview_text: string;
+  language: string;
+  speed?: number;
+}): Promise<VoiceDesignPreviewResponse> {
+  return postVoiceDesignJson<VoiceDesignPreviewResponse>("/api/v1/voices/design/preview", payload);
+}
+
+export function saveDesignedVoice(payload: {
+  name: string;
+  preview_id: string;
+  design_prompt: string;
+  preview_text: string;
+  language: string;
+  description?: string;
+  default_model_id?: string | null;
+  clean_audio?: boolean;
+  tags?: string[];
+}): Promise<VoiceProfile> {
+  return postVoiceDesignJson<VoiceProfile>("/api/v1/voices/design/save", payload);
+}
+
+export async function transcribeAudioFile(
+  file: File,
+  opts?: { modelId?: string; language?: string; task?: "transcribe" | "translate" },
+): Promise<SttTranscribeResult> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  form.append("file", file, file.name);
+  if (opts?.modelId) form.append("model_id", opts.modelId);
+  if (opts?.language && opts.language !== "auto") form.append("language", opts.language);
+  if (opts?.task) form.append("task", opts.task);
+
+  const res = await fetch(`${baseUrl}/api/v1/stt/transcribe`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { detail?: unknown };
+      if (errBody.detail !== undefined) {
+        detail = formatApiErrorDetail(errBody.detail, detail);
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as SttTranscribeResult;
+}
+
+export function transcribeLocalMediaPath(
+  filePath: string,
+  opts?: { modelId?: string; language?: string; task?: "transcribe" | "translate" },
+): Promise<SttTranscribeResult> {
+  return apiFetch<SttTranscribeResult>("/api/v1/stt/transcribe-path", {
+    method: "POST",
+    body: JSON.stringify({
+      file_path: filePath,
+      model_id: opts?.modelId ?? null,
+      language: opts?.language && opts.language !== "auto" ? opts.language : null,
+      task: opts?.task ?? "transcribe",
+    }),
+  });
+}
+
+export async function importAudiobookFile(file: File): Promise<{
+  title: string;
+  author: string;
+  chapters: Array<{ title: string; text: string }>;
+  chapters_count: number;
+}> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const res = await fetch(`${baseUrl}/api/v1/audiobook/import`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error(translate("abEngineRestartHint"));
+    }
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { detail?: unknown };
+      if (errBody.detail !== undefined) {
+        detail = formatApiErrorDetail(errBody.detail, detail);
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as {
+    title: string;
+    author: string;
+    chapters: Array<{ title: string; text: string }>;
+    chapters_count: number;
+  };
+}
+
+export async function saveTextExport(
+  filename: string,
+  content: string,
+  mimeType: string,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    const res = await tauriInvoke<{ saved: boolean; path: string | null }>("save_text_file", {
+      content,
+      filename,
+    });
+    if (res.saved) {
+      toast.success(translate("toastFileSaved"), {
+        description: res.path ?? filename,
+      });
+    }
+    return;
+  }
+
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadEngineFile(url: string, filename?: string): Promise<void> {
+  let resolvedName = filename?.trim() || "";
+  if (!resolvedName) {
+    try {
+      const lastSeg = new URL(url).pathname.split("/").pop();
+      if (lastSeg) resolvedName = decodeURIComponent(lastSeg);
+    } catch {
+      // ignore invalid URL parse
+    }
+  }
+  if (!resolvedName) resolvedName = "voice-studio-audio.wav";
+
+  if (isTauriRuntime()) {
+    const res = await tauriInvoke<{ saved: boolean; path: string | null }>("save_file_from_url", {
+      url,
+      filename: resolvedName,
+    });
+    if (res.saved) {
+      toast.success(translate("toastFileSaved"), {
+        description: res.path ?? resolvedName,
+      });
+    }
+    return;
+  }
+
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = resolvedName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  }
+}
+
+export function useEngineEvents() {
+  const queryClient = useQueryClient();
+  const setProgress = useDownloadStore((s) => s.setProgress);
+  const clearProgress = useDownloadStore((s) => s.clearProgress);
+  const baseUrl = useEngineUrlStore((s) => s.baseUrl);
+
+  useEffect(() => {
+    refreshEngineBaseUrl();
+  }, []);
+
+  useEffect(() => {
+    const es = new EventSource(`${baseUrl}/api/v1/events`);
+
+    es.addEventListener("pool.status", () => {
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+    });
+
+    es.addEventListener("job.status", (ev) => {
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          data: {
+            id: string;
+            job_type: string;
+            status: string;
+            progress: number;
+            meta?: {
+              chunk?: number;
+              total_chunks?: number;
+              sub_chunk?: number;
+              sub_total?: number;
+              processed_sec?: number;
+              total_sec?: number;
+              recycling?: boolean;
+              stage?: string;
+            };
+          };
+        };
+        const job = parsed.data;
+        if (job?.job_type === "tts_generate") {
+          if (job.status === "running" || job.status === "queued") {
+            useTtsProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else {
+            useTtsProgressStore.getState().clear();
+          }
+        } else if (job?.job_type === "stt_transcribe") {
+          if (job.status === "running" || job.status === "queued") {
+            useSttProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              stage: job.meta?.stage,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              processedSec: job.meta?.processed_sec,
+              totalSec: job.meta?.total_sec,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else {
+            useSttProgressStore.getState().clear();
+          }
+        } else if (job && PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
+          const prodType = job.job_type as ProductionJobType;
+          if (job.status === "running" || job.status === "queued") {
+            useProductionProgressStore.getState().setJob({
+              jobId: job.id,
+              jobType: prodType,
+              status: job.status,
+              progress: job.progress,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              subChunk: job.meta?.sub_chunk,
+              subTotal: job.meta?.sub_total,
+              stage: job.meta?.stage,
+            });
+          } else {
+            useProductionProgressStore.getState().clearJob(prodType);
+          }
+        }
+      } catch {
+        // ignore malformed job.status payloads
+      }
+    });
+
+    es.addEventListener("download.progress", (ev) => {
+      const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+        data: {
+          repo_id: string;
+          status: string;
+          progress: number;
+          error?: string;
+          downloaded_bytes?: number;
+          total_bytes?: number;
+          speed_bytes_per_sec?: number;
+          files_done?: number;
+          files_total?: number;
+        };
+      };
+      const {
+        repo_id,
+        status,
+        progress,
+        error,
+        downloaded_bytes,
+        total_bytes,
+        speed_bytes_per_sec,
+        files_done,
+        files_total,
+      } = parsed.data;
+      const shortName = repo_id.split("/").pop() || repo_id;
+      if (status === "completed") {
+        clearProgress(repo_id);
+        queryClient.invalidateQueries({ queryKey: ["models"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+        toast.success(translate("toastDownloadCompleted"), { description: shortName });
+      } else if (status === "failed") {
+        clearProgress(repo_id);
+        toast.danger(translate("toastDownloadFailed"), {
+          description: `${shortName}: ${error || "Download failed"}`,
+          timeout: 6000,
+        });
+      } else {
+        setProgress(repo_id, status, progress, {
+          downloaded_bytes,
+          total_bytes,
+          speed_bytes_per_sec,
+          files_done,
+          files_total,
+        });
+      }
+    });
+
+    return () => {
+      es.close();
+    };
+  }, [baseUrl, clearProgress, queryClient, setProgress]);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** idx).toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
+}

@@ -1,0 +1,603 @@
+"""Hardware-aware curated model catalog and compatibility evaluation."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from ..core.hardware import HardwareProfile
+
+CompatibilityTier = Literal["optimal", "compatible", "heavy", "incompatible"]
+ReasonCode = Literal[
+    "mlx_apple_silicon",
+    "gpu_accelerated",
+    "gguf_fast_cpu",
+    "compatible_device",
+    "heavy_ram",
+    "requires_apple_silicon",
+    "requires_cuda_gpu",
+    "unsupported_os",
+    "non_audio_task",
+]
+
+AUDIO_PIPELINE_TAGS = {
+    "text-to-speech",
+    "text-to-audio",
+    "automatic-speech-recognition",
+    "audio-to-audio",
+}
+CUDA_ONLY_KEYWORDS = ("tensorrt", "trt-llm", "exl2", "awq", "gptq", "vllm", "flash-attn", "cuda-only")
+CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro"}
+GPU_ACCEL_DRIVERS = {
+    "transformers",
+    "faster-whisper",
+    "chatterbox",
+    "qwen3-tts",
+    "kokoro",
+    "vieneu-tts",
+    "voxcpm",
+    "omnivoice",
+    "f5-tts",
+    "fish-speech",
+    "cosyvoice",
+}
+PARAM_SIZE_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?)\s*([bm])(?:[-_/]|$)", re.IGNORECASE)
+GIB = 1024**3
+MIB = 1024**2
+
+
+class ModelCompatibility(BaseModel):
+    """Compatibility assessment for a model against the current host hardware."""
+
+    tier: CompatibilityTier
+    compatible: bool
+    smooth: bool
+    reason_code: ReasonCode
+    estimated_ram_bytes: int
+    device_budget_bytes: int
+
+
+@dataclass(frozen=True)
+class CatalogModelEntry:
+    """Static metadata descriptor for a curated popular TTS/STT model."""
+
+    repo_id: str
+    name: str
+    task_type: Literal["tts", "stt"]
+    recommended_driver: str
+    summary_vi: str
+    summary_en: str
+    languages: list[str]
+    capabilities: list[str]
+    estimated_disk_bytes: int
+    estimated_ram_bytes: int
+    featured: bool = False
+    required_accelerators: list[str] = field(default_factory=list)
+    hide_if_accelerators: list[str] = field(default_factory=list)
+    excluded_os: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+
+
+CURATED_CATALOG: list[CatalogModelEntry] = [
+    CatalogModelEntry(
+        repo_id="pnnbao-ump/VieNeu-TTS-v3-Turbo",
+        name="VieNeu-TTS v3 Turbo",
+        task_type="tts",
+        recommended_driver="vieneu-tts",
+        summary_vi="Tiếng Việt & tiếng Anh tự nhiên, phản hồi nhanh, hỗ trợ nhân bản giọng không cần lời mẫu.",
+        summary_en="Fast natural Vietnamese & English speech with zero-transcript voice cloning.",
+        languages=["VI", "EN"],
+        capabilities=["preset_voices", "voice_cloning", "fast"],
+        estimated_disk_bytes=800 * MIB,
+        estimated_ram_bytes=int(1.8 * GIB),
+        featured=True,
+        tags=["text-to-speech", "gguf"],
+    ),
+    CatalogModelEntry(
+        repo_id="pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+        name="VieNeu-TTS 0.3B (Q4 Lite)",
+        task_type="tts",
+        recommended_driver="vieneu-tts",
+        summary_vi="Phiên bản GGUF nén nhẹ, chạy mượt cả trên máy RAM khiêm tốn hoặc chỉ dùng CPU.",
+        summary_en="Compact Q4 GGUF build that runs smoothly even on lower-RAM or CPU-only systems.",
+        languages=["VI", "EN"],
+        capabilities=["preset_voices", "voice_cloning", "fast"],
+        estimated_disk_bytes=350 * MIB,
+        estimated_ram_bytes=950 * MIB,
+        featured=True,
+        tags=["text-to-speech", "gguf"],
+    ),
+    CatalogModelEntry(
+        repo_id="pnnbao-ump/VieNeu-TTS",
+        name="VieNeu-TTS Studio",
+        task_type="tts",
+        recommended_driver="vieneu-tts",
+        summary_vi="Bản chuẩn tiếng Việt chất lượng cao với đầy đủ giọng đọc vùng miền và nhân bản giọng.",
+        summary_en="Full-precision Vietnamese speech model with regional presets and voice cloning.",
+        languages=["VI", "EN"],
+        capabilities=["preset_voices", "voice_cloning"],
+        estimated_disk_bytes=int(1.5 * GIB),
+        estimated_ram_bytes=int(3.2 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="mlx-community/OmniVoice-8bit",
+        name="OmniVoice 0.6B (MLX)",
+        task_type="tts",
+        recommended_driver="mlx-audio",
+        summary_vi="Hỗ trợ hơn 600 ngôn ngữ, nhân bản giọng 3–10 giây và tạo giọng từ mô tả trên Apple Silicon.",
+        summary_en="600+ language zero-shot TTS with 3–10s voice cloning and voice design on Apple Silicon.",
+        languages=["VI", "EN", "600+ languages"],
+        capabilities=["voice_cloning", "voice_design", "fast"],
+        estimated_disk_bytes=800 * MIB,
+        estimated_ram_bytes=int(1.6 * GIB),
+        featured=True,
+        required_accelerators=["mlx"],
+        tags=["text-to-speech", "mlx"],
+    ),
+    CatalogModelEntry(
+        repo_id="k2-fsa/OmniVoice",
+        name="OmniVoice 0.6B",
+        task_type="tts",
+        recommended_driver="omnivoice",
+        summary_vi="Mô hình đa ngôn ngữ (600+ ngôn ngữ) với nhân bản giọng linh hoạt và tạo giọng theo mô tả.",
+        summary_en="Massively multilingual (600+ languages) zero-shot voice cloning and attribute voice design.",
+        languages=["VI", "EN", "600+ languages"],
+        capabilities=["voice_cloning", "voice_design"],
+        estimated_disk_bytes=int(1.3 * GIB),
+        estimated_ram_bytes=int(2.6 * GIB),
+        featured=True,
+        hide_if_accelerators=["mlx"],
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="mlx-community/VoxCPM2-4bit",
+        name="VoxCPM2 2B (MLX 4-bit)",
+        task_type="tts",
+        recommended_driver="mlx-audio",
+        summary_vi="Chất lượng 48kHz phòng thu (30 ngôn ngữ), tạo giọng từ mô tả và nhân bản giọng siêu thực.",
+        summary_en="48kHz studio-grade multilingual TTS with creative voice design and ultra-realistic cloning.",
+        languages=["VI", "EN", "ZH", "30 languages"],
+        capabilities=["voice_cloning", "voice_design", "fast"],
+        estimated_disk_bytes=int(1.8 * GIB),
+        estimated_ram_bytes=int(3.6 * GIB),
+        featured=True,
+        required_accelerators=["mlx"],
+        tags=["text-to-speech", "mlx"],
+    ),
+    CatalogModelEntry(
+        repo_id="openbmb/VoxCPM2",
+        name="VoxCPM2 2B",
+        task_type="tts",
+        recommended_driver="voxcpm",
+        summary_vi="Mô hình 2B xuất âm thanh 48kHz hỗ trợ 30 ngôn ngữ, nhân bản giọng và thiết kế giọng nói.",
+        summary_en="2B tokenizer-free 48kHz speech synthesis across 30 languages with voice design & cloning.",
+        languages=["VI", "EN", "ZH", "30 languages"],
+        capabilities=["voice_cloning", "voice_design"],
+        estimated_disk_bytes=int(4.2 * GIB),
+        estimated_ram_bytes=int(6.2 * GIB),
+        featured=True,
+        hide_if_accelerators=["mlx"],
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="mlx-community/Kokoro-82M-bf16",
+        name="Kokoro 82M (MLX)",
+        task_type="tts",
+        recommended_driver="mlx-audio",
+        summary_vi="Đa ngôn ngữ siêu nhanh tối ưu riêng cho chip Apple Silicon, nhiều giọng đọc sẵn.",
+        summary_en="Ultra-fast multilingual TTS tuned for Apple Silicon with built-in speaker presets.",
+        languages=["EN", "JA", "ZH", "ES", "FR"],
+        capabilities=["preset_voices", "fast"],
+        estimated_disk_bytes=320 * MIB,
+        estimated_ram_bytes=1 * GIB,
+        featured=True,
+        required_accelerators=["mlx"],
+        tags=["text-to-speech", "mlx"],
+    ),
+    CatalogModelEntry(
+        repo_id="hexgrad/Kokoro-82M",
+        name="Kokoro 82M",
+        task_type="tts",
+        recommended_driver="kokoro",
+        summary_vi="Mô hình đa ngôn ngữ gọn nhẹ, tốc độ tạo giọng nhanh và ít tốn tài nguyên.",
+        summary_en="Lightweight multilingual speech synthesis with fast generation and low footprint.",
+        languages=["EN", "JA", "ZH", "ES", "FR"],
+        capabilities=["preset_voices", "fast"],
+        estimated_disk_bytes=330 * MIB,
+        estimated_ram_bytes=int(1.1 * GIB),
+        featured=True,
+        hide_if_accelerators=["mlx"],
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="ResembleAI/chatterbox",
+        name="Chatterbox TTS",
+        task_type="tts",
+        recommended_driver="chatterbox",
+        summary_vi="Giọng tiếng Anh biểu cảm giàu cảm xúc, thích hợp kể chuyện và nhân bản giọng.",
+        summary_en="Expressive English speech with strong emotion control and zero-shot cloning.",
+        languages=["EN"],
+        capabilities=["voice_cloning"],
+        estimated_disk_bytes=int(2.1 * GIB),
+        estimated_ram_bytes=int(4.8 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        name="Qwen3-TTS CustomVoice",
+        task_type="tts",
+        recommended_driver="qwen3-tts",
+        summary_vi="Đọc đa ngôn ngữ chất lượng phòng thu, hỗ trợ giọng có sẵn và nhân bản chi tiết.",
+        summary_en="Studio-grade multilingual speech supporting built-in speakers and voice cloning.",
+        languages=["ZH", "EN", "JA", "KO"],
+        capabilities=["preset_voices", "voice_cloning"],
+        estimated_disk_bytes=int(3.5 * GIB),
+        estimated_ram_bytes=int(6.5 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+        name="Qwen3-TTS VoiceDesign",
+        task_type="tts",
+        recommended_driver="qwen3-tts",
+        summary_vi="Tạo giọng đọc mới hoàn toàn từ mô tả văn bản về tuổi tác, âm sắc và phong cách.",
+        summary_en="Design custom voices from natural-language prompts describing tone and persona.",
+        languages=["ZH", "EN"],
+        capabilities=["voice_design"],
+        estimated_disk_bytes=int(3.5 * GIB),
+        estimated_ram_bytes=int(6.5 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="SWivid/F5-TTS",
+        name="F5-TTS",
+        task_type="tts",
+        recommended_driver="f5-tts",
+        summary_vi="Nhân bản giọng tiếng Anh, Trung & hỗ trợ cộng đồng tiếng Việt theo ngữ điệu mẫu tham chiếu.",
+        summary_en="Natural zero-shot voice cloning matching reference prosody across English & Chinese.",
+        languages=["EN", "ZH", "VI (Community)"],
+        capabilities=["voice_cloning"],
+        estimated_disk_bytes=int(1.4 * GIB),
+        estimated_ram_bytes=int(2.8 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="fishaudio/openaudio-s1-mini",
+        name="OpenAudio S1 Mini (Fish Speech)",
+        task_type="tts",
+        recommended_driver="fish-speech",
+        summary_vi="Nhân bản giọng đa ngôn ngữ truyền cảm với thẻ cảm xúc tự nhiên.",
+        summary_en="Expressive multilingual voice cloning with rich inline emotion markers.",
+        languages=["EN", "ZH", "JA", "KO", "FR", "DE"],
+        capabilities=["voice_cloning"],
+        estimated_disk_bytes=int(1.8 * GIB),
+        estimated_ram_bytes=int(3.4 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="FunAudioLLM/CosyVoice2-0.5B",
+        name="CosyVoice 2 (0.5B)",
+        task_type="tts",
+        recommended_driver="cosyvoice",
+        summary_vi="Độ trễ thấp, hỗ trợ nhân bản giọng xuyên ngôn ngữ và điều khiển giọng bằng mô tả.",
+        summary_en="Low-latency cross-lingual voice cloning and natural-language instruct control.",
+        languages=["ZH", "EN", "JA", "KO"],
+        capabilities=["voice_cloning", "voice_design"],
+        estimated_disk_bytes=int(1.6 * GIB),
+        estimated_ram_bytes=int(3.0 * GIB),
+        tags=["text-to-speech"],
+    ),
+    CatalogModelEntry(
+        repo_id="mlx-community/whisper-large-v3-turbo",
+        name="Whisper Large v3 Turbo (MLX)",
+        task_type="stt",
+        recommended_driver="mlx-audio",
+        summary_vi="Nhận diện giọng nói đa ngôn ngữ (có tiếng Việt) tối ưu tốc độ cao trên Apple Silicon.",
+        summary_en="High-accuracy multilingual speech recognition accelerated natively on Apple Silicon.",
+        languages=["VI", "EN", "Multilingual"],
+        capabilities=["fast"],
+        estimated_disk_bytes=int(1.6 * GIB),
+        estimated_ram_bytes=3 * GIB,
+        featured=True,
+        required_accelerators=["mlx"],
+        tags=["automatic-speech-recognition", "mlx"],
+    ),
+    CatalogModelEntry(
+        repo_id="Systran/faster-whisper-large-v3",
+        name="Faster-Whisper Large v3",
+        task_type="stt",
+        recommended_driver="faster-whisper",
+        summary_vi="Nhận diện giọng nói độ chính xác cao cho phụ đề, đọc chính tả và bóc băng dài.",
+        summary_en="High-precision speech recognition built for transcription, subtitles, and dictation.",
+        languages=["VI", "EN", "Multilingual"],
+        capabilities=[],
+        estimated_disk_bytes=3 * GIB,
+        estimated_ram_bytes=int(4.8 * GIB),
+        featured=True,
+        tags=["automatic-speech-recognition"],
+    ),
+    CatalogModelEntry(
+        repo_id="Systran/faster-whisper-small",
+        name="Faster-Whisper Small",
+        task_type="stt",
+        recommended_driver="faster-whisper",
+        summary_vi="Nhận diện giọng nói gọn nhẹ, khởi động tức thì cho đọc chính tả thời gian thực.",
+        summary_en="Lightweight speech recognition with fast startup for live voice dictation.",
+        languages=["VI", "EN", "Multilingual"],
+        capabilities=["fast"],
+        estimated_disk_bytes=500 * MIB,
+        estimated_ram_bytes=int(1.2 * GIB),
+        tags=["automatic-speech-recognition"],
+    ),
+    CatalogModelEntry(
+        repo_id="openai/whisper-large-v3-turbo",
+        name="Whisper Large v3 Turbo",
+        task_type="stt",
+        recommended_driver="transformers",
+        summary_vi="Nhận diện giọng nói thế hệ mới cân bằng giữa tốc độ nhanh và độ chuẩn xác cao.",
+        summary_en="Balanced speech recognition delivering fast inference with large-model accuracy.",
+        languages=["VI", "EN", "Multilingual"],
+        capabilities=["fast"],
+        estimated_disk_bytes=int(1.6 * GIB),
+        estimated_ram_bytes=int(3.8 * GIB),
+        hide_if_accelerators=["mlx"],
+        tags=["automatic-speech-recognition"],
+    ),
+]
+
+
+def summarize_hardware(hardware: HardwareProfile) -> dict[str, object]:
+    """Build a concise user-facing hardware summary for the Models header."""
+    accels = {a.lower() for a in hardware.accelerators}
+    os_map = {"darwin": "macOS", "windows": "Windows", "linux": "Linux"}
+    os_label = os_map.get(hardware.os.lower(), hardware.os)
+
+    if "mlx" in accels:
+        device_label = "Apple Silicon"
+        recommended_backends = ["MLX", "GGUF", "ONNX"]
+    elif "cuda" in accels:
+        device_label = "NVIDIA CUDA"
+        recommended_backends = ["CUDA", "GGUF", "PyTorch"]
+    elif "rocm" in accels:
+        device_label = "AMD ROCm"
+        recommended_backends = ["ROCm", "GGUF", "PyTorch"]
+    elif hardware.os.lower() == "darwin" and hardware.arch.lower() in {"x86_64", "amd64"}:
+        device_label = "Intel Mac (CPU)"
+        recommended_backends = ["GGUF", "ONNX", "CPU"]
+    else:
+        device_label = "CPU"
+        recommended_backends = ["GGUF", "ONNX"]
+
+    return {
+        "os": hardware.os,
+        "arch": hardware.arch,
+        "os_label": os_label,
+        "device_label": device_label,
+        "accelerators": list(hardware.accelerators),
+        "recommended_backends": recommended_backends,
+        "total_ram_bytes": hardware.total_ram_bytes,
+        "available_ram_bytes": hardware.available_ram_bytes,
+        "vram_bytes": hardware.vram_bytes,
+    }
+
+
+def estimate_ram_from_metadata(
+    repo_id: str,
+    tags: list[str],
+    estimated_disk_bytes: int | None = None,
+) -> int:
+    """Estimate runtime RAM/VRAM footprint from disk bytes or repo name/tags."""
+    if estimated_disk_bytes and estimated_disk_bytes > 0:
+        return int(estimated_disk_bytes * 1.35) + 512 * MIB
+
+    lowered = f"{repo_id.lower()} {' '.join(t.lower() for t in tags)}"
+    params_count: float | None = None
+
+    match = PARAM_SIZE_RE.search(repo_id.lower())
+    if match:
+        qty = float(match.group(1))
+        unit = match.group(2).lower()
+        params_count = qty * (1e9 if unit == "b" else 1e6)
+    elif "large-v3-turbo" in lowered or "large_v3_turbo" in lowered:
+        params_count = 0.8e9
+    elif "large" in lowered:
+        params_count = 1.5e9
+    elif "medium" in lowered:
+        params_count = 0.77e9
+    elif "small" in lowered:
+        params_count = 0.24e9
+    elif "base" in lowered:
+        params_count = 0.08e9
+    elif "tiny" in lowered:
+        params_count = 0.04e9
+
+    if params_count is None:
+        return 2 * GIB
+
+    if any(k in lowered for k in ("q4", "4bit", "4-bit", "int4")):
+        bytes_per_param = 0.7
+    elif any(k in lowered for k in ("q8", "8bit", "8-bit", "int8")):
+        bytes_per_param = 1.2
+    elif any(k in lowered for k in ("fp16", "bf16")):
+        bytes_per_param = 2.2
+    else:
+        bytes_per_param = 2.0
+
+    return int(params_count * bytes_per_param) + 512 * MIB
+
+
+def _is_mlx_repo(lowered_repo: str, lowered_tags: set[str]) -> bool:
+    return (
+        "mlx" in lowered_tags
+        or lowered_repo.startswith("mlx-community/")
+        or "-mlx" in lowered_repo
+        or "_mlx" in lowered_repo
+        or "/mlx-" in lowered_repo
+    )
+
+
+def _device_budget_bytes(driver: str, hardware: HardwareProfile) -> int:
+    accels = {a.lower() for a in hardware.accelerators}
+    if "mlx" in accels:
+        return int(hardware.total_ram_bytes * 0.68)
+    if ("cuda" in accels or "rocm" in accels) and hardware.vram_bytes:
+        if driver in CPU_OFFLOADABLE_DRIVERS:
+            return max(int(hardware.vram_bytes * 0.85), int(hardware.total_ram_bytes * 0.60))
+        return int(hardware.vram_bytes * 0.90)
+    return int(hardware.total_ram_bytes * 0.60)
+
+
+def _incompatible(
+    reason_code: ReasonCode,
+    estimated_ram_bytes: int,
+    budget_bytes: int,
+) -> ModelCompatibility:
+    return ModelCompatibility(
+        tier="incompatible",
+        compatible=False,
+        smooth=False,
+        reason_code=reason_code,
+        estimated_ram_bytes=estimated_ram_bytes,
+        device_budget_bytes=budget_bytes,
+    )
+
+
+def evaluate_compatibility(
+    *,
+    repo_id: str,
+    task_type: Literal["tts", "stt", "unknown"],
+    pipeline_tag: str | None,
+    tags: list[str],
+    driver: str,
+    estimated_ram_bytes: int,
+    hardware: HardwareProfile,
+    required_accelerators: list[str] | None = None,
+    excluded_os: list[str] | None = None,
+) -> ModelCompatibility:
+    """Evaluate hardware/OS/task compatibility and smoothness tier for a model."""
+    lowered_repo = repo_id.lower()
+    lowered_tags = {t.lower() for t in tags}
+    accels = {a.lower() for a in hardware.accelerators}
+    budget = _device_budget_bytes(driver, hardware)
+
+    if excluded_os and hardware.os.lower() in {item.lower() for item in excluded_os}:
+        return _incompatible("unsupported_os", estimated_ram_bytes, budget)
+
+    if pipeline_tag and pipeline_tag not in AUDIO_PIPELINE_TAGS:
+        return _incompatible("non_audio_task", estimated_ram_bytes, budget)
+    if task_type == "unknown" and pipeline_tag is None:
+        return _incompatible("non_audio_task", estimated_ram_bytes, budget)
+
+    requires_mlx = (required_accelerators and "mlx" in required_accelerators) or _is_mlx_repo(
+        lowered_repo, lowered_tags
+    )
+    if requires_mlx and "mlx" not in accels:
+        return _incompatible("requires_apple_silicon", estimated_ram_bytes, budget)
+
+    requires_cuda = (required_accelerators and "cuda" in required_accelerators) or any(
+        kw in lowered_repo or kw in lowered_tags for kw in CUDA_ONLY_KEYWORDS
+    )
+    if requires_cuda and "cuda" not in accels:
+        return _incompatible("requires_cuda_gpu", estimated_ram_bytes, budget)
+
+    if estimated_ram_bytes > budget:
+        return ModelCompatibility(
+            tier="heavy",
+            compatible=True,
+            smooth=False,
+            reason_code="heavy_ram",
+            estimated_ram_bytes=estimated_ram_bytes,
+            device_budget_bytes=budget,
+        )
+
+    if "mlx" in accels and (driver == "mlx-audio" or _is_mlx_repo(lowered_repo, lowered_tags)):
+        tier: CompatibilityTier = "optimal"
+        reason: ReasonCode = "mlx_apple_silicon"
+    elif ("cuda" in accels or "rocm" in accels) and driver in GPU_ACCEL_DRIVERS:
+        tier = "optimal"
+        reason = "gpu_accelerated"
+    elif (
+        "gguf" in lowered_repo
+        or "onnx" in lowered_repo
+        or driver in {"onnx-gguf", "vieneu-tts", "faster-whisper"}
+    ) and estimated_ram_bytes <= int(2.5 * GIB):
+        tier = "optimal"
+        reason = "gguf_fast_cpu"
+    else:
+        tier = "compatible"
+        reason = "compatible_device"
+
+    return ModelCompatibility(
+        tier=tier,
+        compatible=True,
+        smooth=True,
+        reason_code=reason,
+        estimated_ram_bytes=estimated_ram_bytes,
+        device_budget_bytes=budget,
+    )
+
+
+def get_compatible_catalog(
+    hardware: HardwareProfile,
+    task: Literal["tts", "stt"] | None = None,
+    smooth_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Return curated popular models filtered and ranked for the host hardware."""
+    accels = {a.lower() for a in hardware.accelerators}
+    tier_order = {"optimal": 0, "compatible": 1, "heavy": 2, "incompatible": 3}
+    items: list[dict[str, Any]] = []
+
+    for entry in CURATED_CATALOG:
+        if task and entry.task_type != task:
+            continue
+        if entry.hide_if_accelerators and accels.intersection(
+            {a.lower() for a in entry.hide_if_accelerators}
+        ):
+            continue
+
+        pipeline_tag = "text-to-speech" if entry.task_type == "tts" else "automatic-speech-recognition"
+        compat = evaluate_compatibility(
+            repo_id=entry.repo_id,
+            task_type=entry.task_type,
+            pipeline_tag=pipeline_tag,
+            tags=entry.tags,
+            driver=entry.recommended_driver,
+            estimated_ram_bytes=entry.estimated_ram_bytes,
+            hardware=hardware,
+            required_accelerators=entry.required_accelerators,
+            excluded_os=entry.excluded_os,
+        )
+        if not compat.compatible:
+            continue
+        if smooth_only and not compat.smooth:
+            continue
+
+        items.append(
+            {
+                "repo_id": entry.repo_id,
+                "name": entry.name,
+                "task_type": entry.task_type,
+                "summary_vi": entry.summary_vi,
+                "summary_en": entry.summary_en,
+                "languages": entry.languages,
+                "capabilities": entry.capabilities,
+                "recommended_driver": entry.recommended_driver,
+                "estimated_disk_bytes": entry.estimated_disk_bytes,
+                "estimated_ram_bytes": entry.estimated_ram_bytes,
+                "featured": entry.featured,
+                "compatibility": compat.model_dump(),
+            }
+        )
+
+    items.sort(
+        key=lambda item: (
+            0 if item["featured"] else 1,
+            tier_order.get(str(item["compatibility"]["tier"]), 9),
+            int(item["estimated_ram_bytes"]),
+        )
+    )
+    return items
