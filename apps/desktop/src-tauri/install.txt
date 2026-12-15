@@ -1,0 +1,11 @@
+After moving "Voice Studio Pro Max.app" into "/Applications"
+
+run the following command in the Terminal:
+
+xattr -cr "/Applications/Voice Studio Pro Max.app/"
+
+Github:
+https://github.com/nasa8x/voice-studio
+
+Bug Report:
+https://github.com/nasa8x/voice-studio/issues

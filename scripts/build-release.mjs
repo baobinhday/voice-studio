@@ -86,4 +86,11 @@ runOrThrow(
   ],
   DESKTOP_DIR,
 );
+const bundleList = bundles
+  .split(",")
+  .map((item) => item.trim().toLowerCase())
+  .filter(Boolean);
+if (process.platform === "darwin" && (bundleList.includes("dmg") || bundleList.includes("all"))) {
+  runOrThrow("node", ["scripts/inject-macos-dmg.mjs", "--target", target], REPO_ROOT);
+}
 runOrThrow("node", ["scripts/optimize-target.mjs", "--mode=release"], REPO_ROOT);

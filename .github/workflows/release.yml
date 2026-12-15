@@ -50,6 +50,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
+          tauriScript: node ../../scripts/inject-macos-dmg.mjs --wrap-tauri
           tagName: v__VERSION__
           releaseName: "Voice Studio Pro Max v__VERSION__"
           releaseBody: |
