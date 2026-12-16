@@ -48,12 +48,13 @@ def test_zerotts_manifest_registered(tmp_path: Path) -> None:
     registry = load_driver_registry(cfg)
     assert "zerotts" in registry
     manifest = registry["zerotts"].manifest
-    assert manifest.version == "1.0.1"
+    assert manifest.version == "1.0.2"
     assert manifest.task == "tts"
     assert manifest.capabilities.voice_cloning is False
     assert manifest.capabilities.voice_design is False
     assert manifest.capabilities.streaming is True
     assert "zerotts" in manifest.dependencies["common"]
+    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["common"]
     assert "onnxruntime" in manifest.dependencies["common"]
 
 

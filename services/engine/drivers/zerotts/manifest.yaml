@@ -1,6 +1,6 @@
 id: zerotts
 name: ZeroTTS (Vietnamese 48kHz Fast CPU ONNX)
-version: "1.0.1"
+version: "1.0.2"
 task: tts
 python: "3.12"
 capabilities:
@@ -16,6 +16,7 @@ hardware:
 dependencies:
   common:
     - "zerotts"
+    - "tokenizers>=0.20.0,<1"
     - "soundfile"
     - "numpy"
     - "onnxruntime"
