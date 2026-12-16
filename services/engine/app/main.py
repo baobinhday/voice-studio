@@ -186,7 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await db.close()
                 cfg.runtime_file.unlink(missing_ok=True)
 
-    app = FastAPI(title="Voice Studio Engine", version="1.0.2", lifespan=lifespan)
+    app = FastAPI(title="Voice Studio Engine", version="1.0.3", lifespan=lifespan)
     app.add_middleware(SecurityMiddleware, settings=cfg)
     app.add_middleware(_JsonErrorMiddleware)
     app.add_middleware(
