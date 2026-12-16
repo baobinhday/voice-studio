@@ -688,6 +688,7 @@ export const koDict: LocaleDict = {
   voiceFavoriteRemove: "즐겨찾기 해제",
   voiceEditBtn: "목소리 정보 수정",
   voicePickerFavoritesFilter: "즐겨찾기",
+  voicePickerNoVoicesHint: "이 모델에는 기본 내장 목소리가 없습니다. 목소리 복제를 만들어 여기에 추가해 보세요.",
   aboutUpdateToastDesc: "클릭하여 새 버전 정보와 다운로드를 확인하세요.",
   aboutUpdateToastAction: "보기",
 };

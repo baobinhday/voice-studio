@@ -688,6 +688,7 @@ export const zhDict: LocaleDict = {
   voiceFavoriteRemove: "取消收藏",
   voiceEditBtn: "编辑声音信息",
   voicePickerFavoritesFilter: "收藏",
+  voicePickerNoVoicesHint: "此模型暂无内置预设声音，请创建克隆声音以添加到此处。",
   aboutUpdateToastDesc: "点击查看更新详情并下载新版本。",
   aboutUpdateToastAction: "查看",
 };

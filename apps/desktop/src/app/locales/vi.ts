@@ -706,6 +706,7 @@ export const viDict: LocaleDict = {
   voiceFavoriteRemove: "Bỏ yêu thích",
   voiceEditBtn: "Sửa tên & thuộc tính",
   voicePickerFavoritesFilter: "Yêu thích",
+  voicePickerNoVoicesHint: "Model này chưa có giọng mẫu sẵn. Hãy tạo Voice Clone để thêm giọng đọc của riêng bạn.",
   aboutUpdateToastDesc: "Nhấn để xem thông tin phiên bản mới và tải về.",
   aboutUpdateToastAction: "Xem",
 };

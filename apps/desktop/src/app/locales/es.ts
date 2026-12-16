@@ -697,6 +697,7 @@ export const esDict: LocaleDict = {
   voiceFavoriteRemove: "Quitar de favoritos",
   voiceEditBtn: "Editar detalles de la voz",
   voicePickerFavoritesFilter: "Favoritas",
+  voicePickerNoVoicesHint: "Este modelo no tiene voces predefinidas. Clona una voz para añadir voces personalizadas aquí.",
   aboutUpdateToastDesc: "Haz clic para ver los detalles y descargar la nueva versión.",
   aboutUpdateToastAction: "Ver",
 };

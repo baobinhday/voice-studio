@@ -697,6 +697,7 @@ export const frDict: LocaleDict = {
   voiceFavoriteRemove: "Retirer des favoris",
   voiceEditBtn: "Modifier les détails",
   voicePickerFavoritesFilter: "Favoris",
+  voicePickerNoVoicesHint: "Ce modèle n'a pas de voix prédéfinies. Clonez une voix pour ajouter des profils ici.",
   aboutUpdateToastDesc: "Cliquez pour voir les détails et télécharger la mise à jour.",
   aboutUpdateToastAction: "Voir",
 };

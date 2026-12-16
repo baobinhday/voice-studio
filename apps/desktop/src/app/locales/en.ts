@@ -693,6 +693,7 @@ export const enDict = {
   voiceFavoriteRemove: "Remove from favorites",
   voiceEditBtn: "Edit voice details",
   voicePickerFavoritesFilter: "Favorites",
+  voicePickerNoVoicesHint: "This model has no built-in presets yet. Clone a voice to add custom voices here.",
   aboutUpdateToastDesc: "Click to view release details and download the update.",
   aboutUpdateToastAction: "View",
 } as const;

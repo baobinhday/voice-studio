@@ -688,6 +688,7 @@ export const jaDict: LocaleDict = {
   voiceFavoriteRemove: "お気に入りから削除",
   voiceEditBtn: "ボイス情報を編集",
   voicePickerFavoritesFilter: "お気に入り",
+  voicePickerNoVoicesHint: "このモデルにはプリセット音声がありません。ボイスクローンを作成して追加してください。",
   aboutUpdateToastDesc: "クリックして詳細とダウンロードリンクを表示します。",
   aboutUpdateToastAction: "詳細",
 };

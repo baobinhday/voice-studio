@@ -1,9 +1,10 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Input, Label, Popover, Spinner, toast } from "@heroui/react";
-import { Check, ChevronDown, Pause, Pencil, Play, Search, Star, X } from "lucide-react";
+import { Check, ChevronDown, Mic, Pause, Pencil, Play, Search, Star, X } from "lucide-react";
 
 import { useT } from "../../app/i18n";
+import { useNavStore } from "../../app/nav";
 import {
   type ModelPresetVoice,
   type ModelVoicesResponse,
@@ -62,6 +63,7 @@ export function VoiceProfilePicker({
   isLoadingVoices = false,
 }: VoiceProfilePickerProps) {
   const { t } = useT();
+  const openVoiceCloneCreator = useNavStore((s) => s.openVoiceCloneCreator);
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -607,6 +609,26 @@ export function VoiceProfilePicker({
                     {t("voicePickerEmptyFiltered")}
                   </div>
                 )}
+
+              {!isLoadingVoices && totalVoiceCount === 0 && (
+                <div className="mt-1.5 space-y-2 border-t border-separator px-1.5 pt-2 pb-1">
+                  <p className="px-1 text-[11px] leading-relaxed text-muted">
+                    {t("voicePickerNoVoicesHint")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={() => {
+                      handleOpenChange(false);
+                      openVoiceCloneCreator();
+                    }}
+                  >
+                    <Mic className="h-3.5 w-3.5 text-accent" />
+                    {t("addVoiceBtn")}
+                  </Button>
+                </div>
+              )}
             </div>
           </Popover.Dialog>
         </Popover.Content>
