@@ -26,6 +26,10 @@
   --field-border-focus: var(--accent);
   --field-shadow: none;
   --field-focus-outline: color-mix(in oklab, var(--accent) 30%, transparent);
+  --field-focus-outline-zero: color-mix(in oklab, var(--accent) 0%, transparent);
+  --field-ring-rest: 0 0 0 0 var(--field-focus-outline-zero);
+  --field-ring-focus: 0 0 0 2.5px var(--field-focus-outline);
+  --field-transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 
   --sidebar-bg: #f3f4f6;
   --sidebar-footer-bg: #e7e9ee;
@@ -59,6 +63,10 @@
   --field-border-focus: var(--accent);
   --field-shadow: none;
   --field-focus-outline: color-mix(in oklab, var(--accent) 34%, transparent);
+  --field-focus-outline-zero: color-mix(in oklab, var(--accent) 0%, transparent);
+  --field-ring-rest: 0 0 0 0 var(--field-focus-outline-zero);
+  --field-ring-focus: 0 0 0 2.5px var(--field-focus-outline);
+  --field-transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 
   --sidebar-bg: #111622;
   --sidebar-footer-bg: #181e2c;
@@ -161,17 +169,37 @@
     --input-group-bg-focus: var(--field-focus);
   }
 
+  .input:not(.input-group__input),
+  .combo-box [data-slot="input"],
+  .textarea:not(.studio-editor-textarea),
+  .select__trigger,
+  .input-group,
+  .studio-editor-shell {
+    outline: none;
+    box-shadow: var(--field-ring-rest);
+    transition: var(--field-transition);
+  }
+
+  .input:not(.input-group__input):not(:disabled):hover,
+  .combo-box [data-slot="input"]:not(:disabled):hover,
+  .textarea:not(.studio-editor-textarea):not(:disabled):hover,
+  .select__trigger:not(:disabled):hover,
+  .input-group:hover,
+  .studio-editor-shell:hover {
+    border-color: var(--field-border-hover);
+  }
+
   .input:not(.input-group__input):is(:focus, [data-focused="true"], [data-focus="true"]),
   .combo-box [data-slot="input"]:is(:focus, [data-focused="true"], [data-focus="true"]),
   .textarea:not(.studio-editor-textarea):is(:focus, [data-focused="true"], [data-focus="true"]),
   .select__trigger:is(:focus-visible, [data-focus-visible="true"], [data-open="true"], [aria-expanded="true"]),
   .select--secondary .select__trigger:is(:focus-visible, [data-focus-visible="true"], [data-open="true"], [aria-expanded="true"]),
-  .input-group:is(:focus-within, [data-focus-within="true"]) {
+  .input-group:is(:focus-within, [data-focus-within="true"]),
+  .studio-editor-shell:has(.studio-editor-textarea:is(:focus, [data-focused="true"], [data-focus="true"])) {
     background-color: var(--field-focus);
     border-color: var(--field-border-focus);
-    outline: 2px solid var(--field-focus-outline);
-    outline-offset: 0px;
-    box-shadow: none;
+    outline: none;
+    box-shadow: var(--field-ring-focus);
   }
 
   /* Keep the main frameless Studio script editor canvas borderless & transparent */
@@ -188,19 +216,11 @@
 
   .studio-editor-shell {
     border: var(--field-border-width, 1px) solid var(--field-border);
-    box-shadow: var(--shadow-xs, 0 1px 2px 0 rgb(0 0 0 / 0.05));
-    transition: border-color 150ms ease, outline-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
-  }
-
-  .studio-editor-shell:hover {
-    border-color: var(--field-border-hover);
+    background-color: var(--surface);
   }
 
   .studio-editor-shell:has(.studio-editor-textarea:is(:focus, [data-focused="true"], [data-focus="true"])) {
-    border-color: var(--field-border-focus);
-    outline: 2px solid var(--field-focus-outline);
-    outline-offset: 0px;
-    box-shadow: none;
+    background-color: var(--surface);
   }
 
   .model-card {
