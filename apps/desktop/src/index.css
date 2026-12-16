@@ -180,12 +180,12 @@
     transition: var(--field-transition);
   }
 
-  .input:not(.input-group__input):not(:disabled):hover,
-  .combo-box [data-slot="input"]:not(:disabled):hover,
-  .textarea:not(.studio-editor-textarea):not(:disabled):hover,
-  .select__trigger:not(:disabled):hover,
-  .input-group:hover,
-  .studio-editor-shell:hover {
+  .input:where(:not(.input-group__input):not(:disabled):not(:focus):not([data-focused="true"]):not([data-focus="true"])):hover,
+  .combo-box :where([data-slot="input"]:not(:disabled):not(:focus):not([data-focused="true"]):not([data-focus="true"])):hover,
+  .textarea:where(:not(.studio-editor-textarea):not(:disabled):not(:focus):not([data-focused="true"]):not([data-focus="true"])):hover,
+  .select__trigger:where(:not(:disabled):not(:focus-visible):not([data-focus-visible="true"]):not([data-open="true"]):not([aria-expanded="true"])):hover,
+  .input-group:where(:not(:focus-within):not([data-focus-within="true"])):hover,
+  .studio-editor-shell:where(:not(:has(.studio-editor-textarea:is(:focus, [data-focused="true"], [data-focus="true"])))):hover {
     border-color: var(--field-border-hover);
   }
 

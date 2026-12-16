@@ -733,37 +733,34 @@ export function ModelHubPage() {
               </div>
 
               {submittedSearch === null && (
-                <div className="flex items-center gap-1.5">
-                  <Globe className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                  <Select
-                    variant="secondary"
-                    aria-label={t("modelsLangFilterLabel")}
-                    value={langFilter}
-                    onChange={(val) =>
-                      setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
-                    }
-                    className="w-48"
-                  >
-                    <Select.Trigger>
-                      <Select.Value />
-                      <Select.Indicator />
-                    </Select.Trigger>
-                    <Select.Popover>
-                      <ListBox>
-                        <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
-                          {t("modelsAllLanguages")}
+                <Select
+                  variant="secondary"
+                  aria-label={t("modelsLangFilterLabel")}
+                  value={langFilter}
+                  onChange={(val) =>
+                    setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
+                  }
+                  className="w-48"
+                >
+                  <Select.Trigger>
+                    <Select.Value />
+                    <Select.Indicator />
+                  </Select.Trigger>
+                  <Select.Popover>
+                    <ListBox>
+                      <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
+                        {t("modelsAllLanguages")}
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                      {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
+                        <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                          {opt.label}
                           <ListBox.ItemIndicator />
                         </ListBox.Item>
-                        {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
-                          <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
-                            {opt.label}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                        ))}
-                      </ListBox>
-                    </Select.Popover>
-                  </Select>
-                </div>
+                      ))}
+                    </ListBox>
+                  </Select.Popover>
+                </Select>
               )}
             </div>
 
