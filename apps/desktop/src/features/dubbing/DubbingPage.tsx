@@ -267,6 +267,7 @@ function createSampleQueueItem(locale: Locale): DubQueueItem {
     rawSrtText: SAMPLE_CUES[locale].raw,
     cues: SAMPLE_CUES[locale].entries.map((item) => ({ ...item })),
     video: null,
+    voiceId: null,
     status: "idle",
     error: null,
     result: null,
@@ -402,11 +403,33 @@ export function DubbingPage() {
   const voices = voicesQuery.data?.voices ?? [];
 
   useEffect(() => {
-    if (!defaultVoiceId.startsWith("preset:")) return;
-    const rawId = defaultVoiceId.slice("preset:".length);
-    if (modelVoicesQuery.isSuccess && !presetVoices.some((pv) => pv.id === rawId)) {
+    if (!modelVoicesQuery.isSuccess) return;
+    const validPresetIds = new Set(presetVoices.map((pv) => pv.id));
+    const isStalePreset = (val: string | null | undefined) =>
+      Boolean(
+        val && val.startsWith("preset:") && !validPresetIds.has(val.slice("preset:".length)),
+      );
+
+    if (isStalePreset(defaultVoiceId)) {
       setDefaultVoiceId("");
     }
+    setQueueItems((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        const itemStale = isStalePreset(item.voiceId);
+        const cuesHaveStale = item.cues.some((c) => isStalePreset(c.voice_id));
+        if (!itemStale && !cuesHaveStale) return item;
+        changed = true;
+        return {
+          ...item,
+          voiceId: itemStale ? null : item.voiceId,
+          cues: cuesHaveStale
+            ? item.cues.map((c) => (isStalePreset(c.voice_id) ? { ...c, voice_id: null } : c))
+            : item.cues,
+        };
+      });
+      return changed ? next : prev;
+    });
   }, [activeModelId, defaultVoiceId, modelVoicesQuery.isSuccess, presetVoices]);
 
   useEffect(() => {
@@ -466,6 +489,7 @@ export function DubbingPage() {
           rawSrtText: consumed,
           cues: entries,
           video: null,
+          voiceId: null,
           status: "idle",
           error: null,
           result: null,
@@ -500,6 +524,7 @@ export function DubbingPage() {
             rawSrtText: text,
             cues: entries,
             video: null,
+            voiceId: null,
             status: entries.length > 0 ? "idle" : "error",
             error: entries.length > 0 ? null : t("dubEmptyCues"),
             result: null,
@@ -597,7 +622,7 @@ export function DubbingPage() {
             ? activeCues
             : null,
         default_model_id: activeModelId || null,
-        default_voice_id: defaultVoiceId || null,
+        default_voice_id: item.voiceId || defaultVoiceId || null,
         time_stretch: timeStretch,
         max_speedup: maxSpeedup,
         normalize_lufs: normalizeLufs ? -16.0 : null,
@@ -789,14 +814,20 @@ export function DubbingPage() {
   });
 
   const previewCueMut = useMutation({
-    mutationFn: async (cue: SrtEntryItem) => {
+    mutationFn: async ({
+      cue,
+      itemVoiceId,
+    }: {
+      cue: SrtEntryItem;
+      itemVoiceId: string | null;
+    }) => {
       if (!activeModelId) throw new Error(t("noTtsModels"));
       setPreviewingCueIndex(cue.index);
       return apiFetch<{ audio_url: string }>("/api/v1/tts/generate", {
         method: "POST",
         body: JSON.stringify({
           model_id: activeModelId,
-          voice_id: cue.voice_id || defaultVoiceId || null,
+          voice_id: cue.voice_id || itemVoiceId || defaultVoiceId || null,
           text: cue.text,
           speed: cue.speed ?? 1.0,
         }),
@@ -850,20 +881,32 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
   return { byIndex, onTime, spedUp, drifted };
 }
 
-  const defaultVoiceName = (() => {
-    if (!defaultVoiceId) return null;
-    if (defaultVoiceId.startsWith("preset:")) {
-      const rawId = defaultVoiceId.slice("preset:".length);
+  const resolveVoiceDisplayName = (voiceVal: string | null): string | null => {
+    if (!voiceVal) return null;
+    if (voiceVal.startsWith("preset:")) {
+      const rawId = voiceVal.slice("preset:".length);
       return presetVoices.find((pv) => pv.id === rawId)?.name ?? null;
     }
-    return voices.find((v) => v.id === defaultVoiceId)?.name ?? null;
-  })();
+    return voices.find((v) => v.id === voiceVal)?.name ?? null;
+  };
+
+  const defaultVoiceName = resolveVoiceDisplayName(defaultVoiceId);
 
   const inheritVoiceLabel = defaultVoiceName
     ? t("abChapterVoiceInheritNamed").replace("{voice}", defaultVoiceName)
     : t("dubCueVoiceInherit");
 
+  const getCueInheritVoiceLabel = (item: DubQueueItem): string => {
+    const inheritedName = resolveVoiceDisplayName(item.voiceId || defaultVoiceId);
+    return inheritedName
+      ? t("abChapterVoiceInheritNamed").replace("{voice}", inheritedName)
+      : t("dubCueVoiceInherit");
+  };
+
   const customVoiceCueCount = cues.filter((c) => Boolean(c.voice_id)).length;
+  const customVoiceFileCount = queueItems.filter(
+    (item) => Boolean(item.voiceId) || item.cues.some((c) => Boolean(c.voice_id)),
+  ).length;
 
   const dubPendingLabel = (() => {
     if (dubProgress?.stage === "finalizing") return t("prodFinalizing");
@@ -1152,8 +1195,8 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             label={t("selectVoice")}
                             value={entry.voice_id ?? "__inherit__"}
                             defaultOptionValue="__inherit__"
-                            defaultOptionLabel={inheritVoiceLabel}
-                            inheritedVoiceValue={defaultVoiceId}
+                            defaultOptionLabel={getCueInheritVoiceLabel(item)}
+                            inheritedVoiceValue={item.voiceId || defaultVoiceId}
                             onChange={(val) => {
                               if (cuePos === -1) return;
                               updateQueueItem(item.id, (prev) => {
@@ -1182,7 +1225,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                                 setPreviewingCueIndex(null);
                                 return;
                               }
-                              previewCueMut.mutate(entry);
+                              previewCueMut.mutate({ cue: entry, itemVoiceId: item.voiceId });
                             }}
                           >
                             {isPlayingThis && !previewCueMut.isPending ? (
@@ -1363,6 +1406,14 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               dubProgress={dubProgress}
               isBundlingZip={downloadAllZipMut.isPending}
               isSavingFolder={saveAllFolderMut.isPending}
+              modelId={activeModelId}
+              defaultVoiceId={defaultVoiceId}
+              inheritVoiceLabel={inheritVoiceLabel}
+              presetVoices={presetVoices}
+              savedVoices={voices}
+              onChangeItemVoice={(itemId, voiceId) =>
+                updateQueueItem(itemId, (item) => ({ ...item, voiceId }))
+              }
               onToggleExpand={(id) => {
                 setExpandedItemId((prev) => (prev === id ? null : id));
                 if (resolvedActiveId !== id) {
@@ -1476,7 +1527,42 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 isLoadingVoices={modelVoicesQuery.isFetching}
               />
 
-              {cues.length > 0 &&
+              {queueItems.length > 1 ? (
+                customVoiceFileCount > 0 ? (
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    onPress={() => {
+                      setQueueItems((prev) =>
+                        prev.map((item) => ({
+                          ...item,
+                          voiceId: null,
+                          cues: item.cues.map((c) => ({ ...c, voice_id: null })),
+                        })),
+                      );
+                      toast.success(
+                        t("dubAppliedVoiceAllFilesToast").replace(
+                          "{count}",
+                          String(queueItems.length),
+                        ),
+                      );
+                    }}
+                  >
+                    {t("dubApplyVoiceAllFilesBtn").replace(
+                      "{count}",
+                      String(customVoiceFileCount),
+                    )}
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
+                    <Check className="h-3.5 w-3.5 shrink-0 text-success" />
+                    <span>
+                      {t("dubAllFilesFollowDefault").replace("{count}", String(queueItems.length))}
+                    </span>
+                  </div>
+                )
+              ) : (
+                cues.length > 0 &&
                 (customVoiceCueCount > 0 ? (
                   <Button
                     variant="secondary"
@@ -1497,7 +1583,8 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                       {t("dubAllCuesFollowDefault").replace("{count}", String(cues.length))}
                     </span>
                   </div>
-                ))}
+                ))
+              )}
             </div>
 
             {/* Group 2: Timing Sync */}

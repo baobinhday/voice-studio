@@ -12,11 +12,14 @@ import {
 } from "lucide-react";
 
 import { useT } from "../../app/i18n";
+import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   type DubTimingReportItem,
   isTauriRuntime,
+  type ModelPresetVoice,
   type ProductionJobProgress,
   type SrtEntryItem,
+  type VoiceProfile,
 } from "../../lib/api";
 
 export interface LocalVideoFile {
@@ -43,6 +46,7 @@ export interface DubQueueItem {
   rawSrtText: string;
   cues: SrtEntryItem[];
   video: LocalVideoFile | null;
+  voiceId: string | null;
   status: DubQueueStatus;
   error: string | null;
   result: DubbingResult | null;
@@ -57,6 +61,12 @@ interface DubQueuePanelProps {
   dubProgress?: ProductionJobProgress;
   isBundlingZip: boolean;
   isSavingFolder: boolean;
+  modelId: string;
+  defaultVoiceId: string;
+  inheritVoiceLabel: string;
+  presetVoices: ModelPresetVoice[];
+  savedVoices: VoiceProfile[];
+  onChangeItemVoice: (itemId: string, voiceId: string | null) => void;
   onToggleExpand: (id: string) => void;
   renderExpandedContent: (item: DubQueueItem) => ReactNode;
   onDownloadItem: (item: DubQueueItem) => void;
@@ -83,6 +93,12 @@ export function DubQueuePanel({
   dubProgress,
   isBundlingZip,
   isSavingFolder,
+  modelId,
+  defaultVoiceId,
+  inheritVoiceLabel,
+  presetVoices,
+  savedVoices,
+  onChangeItemVoice,
   onToggleExpand,
   renderExpandedContent,
   onDownloadItem,
@@ -187,7 +203,7 @@ export function DubQueuePanel({
               }`}
             >
               <div
-                className={`flex items-center gap-2 px-3 py-2.5 ${
+                className={`flex flex-wrap items-center gap-2 px-3 py-2.5 ${
                   isExpanded ? "bg-accent/[0.04]" : ""
                 }`}
               >
@@ -195,7 +211,7 @@ export function DubQueuePanel({
                   type="button"
                   aria-expanded={isExpanded}
                   onClick={() => onToggleExpand(item.id)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none"
+                  className="flex min-w-48 flex-1 cursor-pointer items-center gap-2 text-left outline-none"
                 >
                   <ChevronRight
                     className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
@@ -240,7 +256,24 @@ export function DubQueuePanel({
                   </div>
                 </button>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <VoiceProfilePicker
+                    variant="compact"
+                    surface="secondary"
+                    className="w-44"
+                    label={t("selectVoice")}
+                    value={item.voiceId ?? "__inherit__"}
+                    defaultOptionValue="__inherit__"
+                    defaultOptionLabel={inheritVoiceLabel}
+                    inheritedVoiceValue={defaultVoiceId}
+                    onChange={(val) =>
+                      onChangeItemVoice(item.id, val === "__inherit__" || !val ? null : val)
+                    }
+                    modelId={modelId}
+                    presetVoices={presetVoices}
+                    savedVoices={savedVoices}
+                  />
+
                   {isRunning ? (
                     <Chip size="sm" variant="soft" color="accent">
                       <span className="inline-flex items-center gap-1">
