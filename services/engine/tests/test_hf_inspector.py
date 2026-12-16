@@ -1131,6 +1131,226 @@ def test_coqui_xtts_and_vixtts_catalog_and_inspector_routing() -> None:
     assert generic_drv == "coqui-tts"
 
 
+@pytest.mark.asyncio
+async def test_unhandled_exception_returns_cors_headers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("boom inside handler")
+
+    monkeypatch.setattr("app.api.routes_hf.load_driver_registry", _boom)
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://127.0.0.1",
+        ) as client,
+    ):
+        res = await client.get(
+            "/api/v1/drivers",
+            headers={"Origin": "http://tauri.localhost"},
+        )
+        assert res.status_code == 500
+        assert res.json()["detail"] == "boom inside handler"
+        assert res.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+
+
+@pytest.mark.asyncio
+async def test_load_model_async_reports_stages_and_handles_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            rec = ModelRecord(
+                hf_repo_id="hexgrad/Kokoro-82M",
+                revision_sha="main",
+                task_type="tts",
+                driver_id="kokoro",
+                local_path=str(tmp_path / "hf" / "kokoro"),
+                size_bytes=100,
+                status="ready",
+            )
+            session.add(rec)
+            await session.commit()
+            await session.refresh(rec)
+            model_id = rec.id
+
+        monkeypatch.setattr(app.state.provisioner, "is_env_ready", lambda _driver: False)
+
+        async def _fake_ensure_env(_driver: object, _hw: object) -> Path:
+            return Path("/usr/bin/python3")
+
+        async def _fake_acquire(**_kwargs: object) -> object:
+            return object()
+
+        monkeypatch.setattr(app.state.provisioner, "ensure_env", _fake_ensure_env)
+        monkeypatch.setattr(app.state.pool, "acquire", _fake_acquire)
+
+        res = await client.post(f"/api/v1/models/{model_id}/load?async=true")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "loading"
+        assert body["loaded"] is False
+        job_id = str(body["job_id"])
+
+        for _ in range(40):
+            job = app.state.queue.get_job(job_id)
+            if job and job.status in {"completed", "failed"}:
+                break
+            await asyncio.sleep(0.02)
+
+        job = app.state.queue.get_job(job_id)
+        assert job is not None
+        assert job.status == "completed"
+        assert job.meta["stage"] == "loading"
+        assert job.meta["model_id"] == model_id
+
+        # Failure path captures error into JobState instead of returning CORS-less 500
+        async def _failing_ensure_env(_driver: object, _hw: object) -> Path:
+            raise RuntimeError("uv install access denied")
+
+        monkeypatch.setattr(app.state.provisioner, "ensure_env", _failing_ensure_env)
+        res_fail = await client.post(f"/api/v1/models/{model_id}/load?async=true")
+        assert res_fail.status_code == 200
+        fail_job_id = str(res_fail.json()["job_id"])
+
+        for _ in range(40):
+            fail_job = app.state.queue.get_job(fail_job_id)
+            if fail_job and fail_job.status in {"completed", "failed"}:
+                break
+            await asyncio.sleep(0.02)
+
+        fail_job = app.state.queue.get_job(fail_job_id)
+        assert fail_job is not None
+        assert fail_job.status == "failed"
+        assert "uv install access denied" in (fail_job.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_install_hf_model_job_preprovisions_driver_env_and_tolerates_prov_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import json
+
+    hw = _mac_hardware()
+    snap_dir = tmp_path / "hf_snap"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "model.safetensors").write_bytes(b"weights")
+
+    safe_res = inspect_repo_sync(
+        "mlx-community/Kokoro-82M-bf16",
+        hw,
+        api=_FakeHfApi(  # type: ignore[arg-type]
+            _FakeModelInfo(
+                id="mlx-community/Kokoro-82M-bf16",
+                sha="abc123",
+                pipeline_tag="text-to-speech",
+                tags=["mlx", "text-to-speech"],
+                siblings=[_FakeSibling("model.safetensors", 300_000_000)],
+            )
+        ),
+    )
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", lambda *args, **kwargs: safe_res)
+    monkeypatch.setattr("app.hf.downloader.snapshot_download", lambda **_kwargs: str(snap_dir))
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    bus = EventBus()
+    queue = PriorityJobQueue(bus)
+    queue.start()
+
+    statuses_seen: list[str] = []
+
+    async def _collect() -> None:
+        async for raw in bus.subscribe():
+            if raw.startswith("event: download.progress"):
+                data_line = next((ln for ln in raw.splitlines() if ln.startswith("data: ")), "")
+                payload = json.loads(data_line[6:])["data"]
+                statuses_seen.append(str(payload["status"]))
+                if payload["status"] == "completed":
+                    break
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0.02)
+
+    class _FlakyProvisioner:
+        def is_env_ready(self, _driver: object) -> bool:
+            return False
+
+        async def ensure_env(self, _driver: object, _hw: object) -> Path:
+            raise RuntimeError("offline during pre-provision")
+
+    try:
+        _job_id, future = await install_hf_model_job(
+            repo_id="mlx-community/Kokoro-82M-bf16",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+            provisioner=_FlakyProvisioner(),
+        )
+        payload = await asyncio.wait_for(future, timeout=2.0)
+        await asyncio.wait_for(collector, timeout=2.0)
+        assert payload["hf_repo_id"] == "mlx-community/Kokoro-82M-bf16"
+        assert "provisioning" in statuses_seen
+        assert statuses_seen[-1] == "completed"
+    finally:
+        await queue.stop()
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_ensure_env_installs_sdk_non_editable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers.manager import EnvProvisioner
+
+    sdk_dir = tmp_path / "adapter_sdk"
+    sdk_dir.mkdir(parents=True)
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf", sdk_dir=sdk_dir)
+    cfg.ensure_dirs()
+    driver = load_driver_registry(cfg)["kokoro"]
+    prov = EnvProvisioner(cfg)
+
+    commands: list[list[str]] = []
+
+    async def _fake_run_cmd(cmd: list[str]) -> None:
+        commands.append(list(cmd))
+        if len(cmd) > 2 and cmd[1] == "venv":
+            Path(cmd[2]).mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr("app.workers.manager._run_cmd", _fake_run_cmd)
+    await prov.ensure_env(driver, _windows_cuda_hardware())
+
+    pip_cmds = [c for c in commands if len(c) > 2 and c[1] == "pip"]
+    assert len(pip_cmds) == 1
+    assert str(sdk_dir) in pip_cmds[0]
+    assert "-e" not in pip_cmds[0]
+
+
+
 
 
 

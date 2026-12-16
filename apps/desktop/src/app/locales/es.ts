@@ -388,6 +388,8 @@ export const esDict: LocaleDict = {
   modelsInstalledBadge: "Instalado",
   modelsDownloading: "Descargando...",
   modelsFinalizing: "Verificando y guardando...",
+  modelsProvisioningEnv: "Preparando entorno...",
+  modelsLoadingWeights: "Cargando modelo...",
   modelsViewGrid: "Vista de cuadrícula",
   modelsViewList: "Vista de lista",
   modelsOpenGitHub: "Abrir en GitHub",

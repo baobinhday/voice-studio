@@ -380,6 +380,8 @@ export const koDict: LocaleDict = {
   modelsInstalledBadge: "설치됨",
   modelsDownloading: "다운로드 중...",
   modelsFinalizing: "검증 및 저장 중...",
+  modelsProvisioningEnv: "실행 환경 준비 중...",
+  modelsLoadingWeights: "모델 불러오는 중...",
   modelsViewGrid: "그리드 보기",
   modelsViewList: "목록 보기",
   modelsOpenGitHub: "GitHub에서 열기",

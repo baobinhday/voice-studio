@@ -380,6 +380,8 @@ export const zhDict: LocaleDict = {
   modelsInstalledBadge: "已安装",
   modelsDownloading: "正在下载...",
   modelsFinalizing: "正在校验并保存...",
+  modelsProvisioningEnv: "正在准备运行环境...",
+  modelsLoadingWeights: "正在加载模型...",
   modelsViewGrid: "网格视图",
   modelsViewList: "列表视图",
   modelsOpenGitHub: "在 GitHub 上打开",

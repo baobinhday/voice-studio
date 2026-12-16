@@ -380,6 +380,8 @@ export const jaDict: LocaleDict = {
   modelsInstalledBadge: "導入済み",
   modelsDownloading: "ダウンロード中...",
   modelsFinalizing: "検証して保存中...",
+  modelsProvisioningEnv: "実行環境を準備中...",
+  modelsLoadingWeights: "モデルを読み込み中...",
   modelsViewGrid: "グリッド表示",
   modelsViewList: "リスト表示",
   modelsOpenGitHub: "GitHub で開く",

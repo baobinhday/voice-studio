@@ -25,6 +25,7 @@ from ..core.hardware import HardwareProfile
 from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord
+from ..workers.manager import load_driver_registry
 from .inspector import HFInspectResult, inspect_repo_sync
 
 logger = logging.getLogger(__name__)
@@ -157,9 +158,19 @@ class _DownloadProgressTracker:
             self._speed_bps = 0.0
             self._status = "downloading"
 
-    def _emit(self, payload: dict[str, Any]) -> None:
+    def _emit(self, payload: dict[str, Any], *, immediate: bool = False) -> None:
         if self._closed:
             return
+
+        if immediate:
+            same_loop = False
+            try:
+                same_loop = asyncio.get_running_loop() is self._loop
+            except RuntimeError:
+                same_loop = False
+            if same_loop:
+                self._event_bus.publish("download.progress", payload)
+                return
 
         def _publish() -> None:
             if not self._closed:
@@ -186,11 +197,18 @@ class _DownloadProgressTracker:
 
     def emit_finalizing(self) -> None:
         """Emit finalizing status when disk flush/DB upsert happens after download."""
+        self._emit_terminal_stage("finalizing")
+
+    def emit_provisioning(self) -> None:
+        """Emit provisioning status while driver uv runtime is pre-installed post-download."""
+        self._emit_terminal_stage("provisioning")
+
+    def _emit_terminal_stage(self, stage_status: str) -> None:
         with self._lock:
             if self._closed:
                 return
             self._max_progress = max(self._max_progress, 0.99)
-            self._status = "finalizing"
+            self._status = stage_status
             self._speed_bps = 0.0
             files_done = max((n for kind, n, _t in self._bars.values() if kind == "files"), default=0)
             files_total = max(
@@ -203,7 +221,7 @@ class _DownloadProgressTracker:
             payload = {
                 "repo_id": self._repo_id,
                 "revision_sha": self._revision_sha,
-                "status": "finalizing",
+                "status": stage_status,
                 "progress": self._max_progress,
                 "downloaded_bytes": downloaded,
                 "total_bytes": max(self._estimated_total_bytes, downloaded),
@@ -211,7 +229,7 @@ class _DownloadProgressTracker:
                 "files_done": files_done,
                 "files_total": files_total,
             }
-        self._emit(payload)
+        self._emit(payload, immediate=True)
 
     def on_bar_update(
         self,
@@ -411,6 +429,7 @@ async def install_hf_model_job(
     hardware: HardwareProfile,
     queue: PriorityJobQueue,
     hf_token: str | None = None,
+    provisioner: Any | None = None,
 ) -> tuple[str, asyncio.Future[dict[str, Any]]]:
     """Inspect repo, validate security gate, and run resumable background download."""
     inspect_res: HFInspectResult = await asyncio.to_thread(
@@ -501,6 +520,21 @@ async def install_hf_model_job(
                     "size_bytes": record.size_bytes,
                     "status": record.status,
                 }
+
+            if provisioner is not None:
+                driver_spec = load_driver_registry(settings).get(chosen_driver)
+                if driver_spec is not None and not provisioner.is_env_ready(driver_spec):
+                    tracker.emit_provisioning()
+                    try:
+                        await provisioner.ensure_env(driver_spec, hardware)
+                        payload["env_ready"] = True
+                    except Exception as prov_exc:  # noqa: BLE001 - best-effort pre-provisioning
+                        logger.warning(
+                            "Post-download runtime pre-provisioning failed for %s (%s): %s",
+                            inspect_res.repo_id,
+                            chosen_driver,
+                            prov_exc,
+                        )
 
             tracker.close()
             event_bus.publish(

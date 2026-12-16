@@ -449,6 +449,37 @@ export const useDownloadStore = create<DownloadProgressState>((set) => ({
     }),
 }));
 
+export interface ModelLoadProgressItem {
+  jobId: string;
+  modelId: string;
+  repoId: string;
+  stage: "provisioning" | "loading";
+}
+
+interface ModelLoadState {
+  active: Record<string, ModelLoadProgressItem>;
+  setLoading: (modelId: string, item: ModelLoadProgressItem) => void;
+  clearLoading: (modelId: string) => void;
+}
+
+export const useModelLoadStore = create<ModelLoadState>((set) => ({
+  active: {},
+  setLoading: (modelId, item) =>
+    set((s) => ({
+      active: {
+        ...s.active,
+        [modelId]: item,
+      },
+    })),
+  clearLoading: (modelId) =>
+    set((s) => {
+      if (!s.active[modelId]) return s;
+      const next = { ...s.active };
+      delete next[modelId];
+      return { active: next };
+    }),
+}));
+
 export interface TtsJobProgress {
   jobId: string;
   status: string;
@@ -978,7 +1009,9 @@ export function useEngineEvents() {
             job_type: string;
             status: string;
             progress: number;
+            error_message?: string | null;
             meta?: {
+              model_id?: string;
               repo_id?: string;
               chunk?: number;
               total_chunks?: number;
@@ -1028,6 +1061,34 @@ export function useEngineEvents() {
             }
             queryClient.invalidateQueries({ queryKey: ["models"] });
             queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+          }
+        } else if (job?.job_type === "model_load") {
+          const modelId = job.meta?.model_id;
+          if (modelId) {
+            const repoId = job.meta?.repo_id || "";
+            const shortName = repoId.split("/").pop() || repoId || modelId;
+            if (job.status === "running" || job.status === "queued") {
+              useModelLoadStore.getState().setLoading(modelId, {
+                jobId: job.id,
+                modelId,
+                repoId,
+                stage: job.meta?.stage === "provisioning" ? "provisioning" : "loading",
+              });
+            } else {
+              useModelLoadStore.getState().clearLoading(modelId);
+              queryClient.invalidateQueries({ queryKey: ["models"] });
+              queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+              queryClient.invalidateQueries({ queryKey: ["system-status"] });
+              queryClient.invalidateQueries({ queryKey: ["adapters"] });
+              if (job.status === "completed") {
+                toast.success(translate("toastModelLoaded"), { description: shortName });
+              } else if (job.status === "failed") {
+                toast.danger(translate("toastErrorTitle"), {
+                  description: job.error_message || "Model activation failed",
+                  timeout: 8000,
+                });
+              }
+            }
           }
         } else if (job && PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
           const prodType = job.job_type as ProductionJobType;

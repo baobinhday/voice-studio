@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import psutil
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from .api.routes_adapters import router as adapters_router
@@ -52,6 +55,41 @@ def _parse_parent_pid() -> int | None:
         return None
     pid = int(raw)
     return pid if pid > 0 and pid != os.getpid() else None
+
+
+class _JsonErrorMiddleware:
+    """Convert unhandled HTTP exceptions into 500 JSON responses inside CORSMiddleware."""
+
+    def __init__(self, app: Any) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self._app(scope, receive, send)
+            return
+        response_started = False
+
+        async def _tracked_send(message: Any) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, _tracked_send)
+        except Exception as exc:
+            logging.getLogger("voice_studio.api").exception(
+                "Unhandled server error on %s %s",
+                scope.get("method", "?"),
+                scope.get("path", "?"),
+            )
+            if response_started:
+                raise
+            resp = JSONResponse(
+                status_code=500,
+                content={"detail": str(exc) or exc.__class__.__name__},
+            )
+            await resp(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -150,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Voice Studio Engine", version="1.0.2", lifespan=lifespan)
     app.add_middleware(SecurityMiddleware, settings=cfg)
+    app.add_middleware(_JsonErrorMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[

@@ -148,6 +148,7 @@ async def hf_install(payload: InstallRequest, request: Request) -> dict[str, obj
             hardware=state.hardware,
             queue=state.queue,
             hf_token=payload.hf_token,
+            provisioner=state.provisioner,
         )
         return {"job_id": job_id, "status": "queued"}
     except SecurityApprovalRequiredError as exc:
@@ -226,21 +227,19 @@ async def list_model_voices(model_id: str, request: Request) -> dict[str, object
     }
 
 
-@router.post("/models/{model_id}/load")
-async def load_model(model_id: str, request: Request) -> dict[str, object]:
-    """Provision driver uv venv (if needed) and warm-load model into pool slot."""
-    state = request.app.state
-    async with state.db.session_factory() as session:
-        record = await session.get(ModelRecord, model_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Model not found")
-
-    try:
-        driver = await resolve_effective_driver(state, record)
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+async def _activate_model_record(
+    state: Any,
+    record: ModelRecord,
+    driver: Any,
+    *,
+    job_id: str | None = None,
+) -> dict[str, object]:
+    """Ensure driver uv environment exists and warm-load the model worker into the pool."""
+    if job_id and not state.provisioner.is_env_ready(driver):
+        state.queue.update_progress(job_id, 0.15, {"stage": "provisioning"})
     python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+    if job_id:
+        state.queue.update_progress(job_id, 0.65, {"stage": "loading"})
     task_type: Literal["tts", "stt"] = "stt" if record.task_type == "stt" else "tts"
     await state.pool.acquire(
         model_id=record.id,
@@ -259,6 +258,63 @@ async def load_model(model_id: str, request: Request) -> dict[str, object]:
         extra_pythonpath=state.settings.sdk_dir / "src",
     )
     return {"loaded": True, "model_id": record.id, "pool": state.pool.status()}
+
+
+@router.post("/models/{model_id}/load")
+async def load_model(
+    model_id: str,
+    request: Request,
+    async_mode: bool = Query(default=False, alias="async"),
+) -> dict[str, object]:
+    """Provision driver uv venv (if needed) and warm-load model into pool slot."""
+    state = request.app.state
+    async with state.db.session_factory() as session:
+        record = await session.get(ModelRecord, model_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    try:
+        driver = await resolve_effective_driver(state, record)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not async_mode:
+        try:
+            return await _activate_model_record(state, record, driver)
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Model activation timed out: {exc}",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Model activation failed: {exc}",
+            ) from exc
+
+    initial_stage = "loading" if state.provisioner.is_env_ready(driver) else "provisioning"
+    job_ref: dict[str, str] = {}
+
+    async def _run_load() -> dict[str, object]:
+        return await _activate_model_record(state, record, driver, job_id=job_ref.get("id"))
+
+    job_state, _future = state.queue.submit_background(
+        "model_load",
+        _run_load,
+        meta={
+            "model_id": record.id,
+            "repo_id": record.hf_repo_id,
+            "stage": initial_stage,
+        },
+        dedupe_key=f"model_load:{record.id}",
+    )
+    job_ref["id"] = job_state.id
+    return {
+        "loaded": False,
+        "status": "loading",
+        "job_id": job_state.id,
+        "model_id": record.id,
+    }
 
 
 @router.post("/models/{model_id}/unload")

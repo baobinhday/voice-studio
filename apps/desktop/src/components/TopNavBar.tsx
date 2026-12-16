@@ -31,6 +31,7 @@ import {
   restartDesktopEngine,
   type SystemStatus,
   useDownloadStore,
+  useModelLoadStore,
 } from "../lib/api";
 import { checkLatestRelease } from "../lib/updateCheck";
 
@@ -67,6 +68,7 @@ export function TopNavBar() {
   const { setActiveTab, setSelectedTtsModelId } = useNavStore();
   const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
   const activeDownloads = useDownloadStore((s) => s.active);
+  const activeModelLoads = useModelLoadStore((s) => s.active);
   const queryClient = useQueryClient();
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -142,21 +144,38 @@ export function TopNavBar() {
   const switchModelMutation = useMutation({
     mutationFn: (model: InstalledModel) => {
       setSwitchingId(model.id);
-      return apiFetch(`/api/v1/models/${model.id}/load`, { method: "POST" });
+      return apiFetch<{ loaded?: boolean; status?: string }>(
+        `/api/v1/models/${model.id}/load?async=true`,
+        { method: "POST" },
+      );
     },
-    onSuccess: (_data, model) => {
+    onMutate: (model) => {
+      useModelLoadStore.getState().setLoading(model.id, {
+        jobId: "pending",
+        modelId: model.id,
+        repoId: model.hf_repo_id,
+        stage: "loading",
+      });
+    },
+    onSuccess: (data, model) => {
       if (model.task_type === "tts") {
         setSelectedTtsModelId(model.id);
       }
-      queryClient.invalidateQueries({ queryKey: ["models"] });
-      queryClient.invalidateQueries({ queryKey: ["system-status"] });
-      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
-      setModelMenuOpen(false);
-      toast.success(t("toastModelLoaded"), {
-        description: shortRepoName(model.hf_repo_id),
-      });
+      if (data?.loaded) {
+        useModelLoadStore.getState().clearLoading(model.id);
+        queryClient.invalidateQueries({ queryKey: ["models"] });
+        queryClient.invalidateQueries({ queryKey: ["system-status"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+        setModelMenuOpen(false);
+        toast.success(t("toastModelLoaded"), {
+          description: shortRepoName(model.hf_repo_id),
+        });
+      } else {
+        setModelMenuOpen(false);
+      }
     },
-    onError: (err: Error) => {
+    onError: (err: Error, model) => {
+      useModelLoadStore.getState().clearLoading(model.id);
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
     onSettled: () => setSwitchingId(null),
@@ -186,6 +205,8 @@ export function TopNavBar() {
   const primaryActive = loadedTts ?? loadedStt;
   const extraSlotCount = loadedTts && loadedStt ? 1 : 0;
 
+  const activeLoadItem = Object.values(activeModelLoads)[0];
+  const isModelLoading = switchModelMutation.isPending || Boolean(activeLoadItem);
   const downloadsList = Object.values(activeDownloads);
   const activeInstallJobs =
     sys?.jobs.filter(
@@ -289,7 +310,7 @@ export function TopNavBar() {
             aria-label={t("navBarModelSwitcherTitle")}
             className="flex h-8 max-w-[260px] cursor-pointer items-center gap-2 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
           >
-            {switchModelMutation.isPending ? (
+            {isModelLoading ? (
               <Spinner size="sm" />
             ) : (
               <Box
@@ -299,9 +320,13 @@ export function TopNavBar() {
               />
             )}
             <span className="truncate font-medium text-foreground">
-              {primaryActive
-                ? shortRepoName(primaryActive.hf_repo_id)
-                : t("navBarNoActiveModel")}
+              {activeLoadItem
+                ? activeLoadItem.stage === "provisioning"
+                  ? t("modelsProvisioningEnv")
+                  : t("modelsLoadingWeights")
+                : primaryActive
+                  ? shortRepoName(primaryActive.hf_repo_id)
+                  : t("navBarNoActiveModel")}
             </span>
             {extraSlotCount > 0 && (
               <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-soft-foreground">
@@ -332,8 +357,11 @@ export function TopNavBar() {
                       icon={<AudioLines className="h-3.5 w-3.5 text-accent" />}
                       models={ttsModels}
                       switchingId={switchingId}
+                      activeLoads={activeModelLoads}
                       loadedLabel={t("loaded")}
                       switchingLabel={t("navBarSwitching")}
+                      provisioningLabel={t("modelsProvisioningEnv")}
+                      loadingLabel={t("modelsLoadingWeights")}
                       onSelect={handleModelClick}
                     />
                   )}
@@ -344,8 +372,11 @@ export function TopNavBar() {
                       icon={<Mic className="h-3.5 w-3.5 text-accent" />}
                       models={sttModels}
                       switchingId={switchingId}
+                      activeLoads={activeModelLoads}
                       loadedLabel={t("loaded")}
                       switchingLabel={t("navBarSwitching")}
+                      provisioningLabel={t("modelsProvisioningEnv")}
+                      loadingLabel={t("modelsLoadingWeights")}
                       onSelect={handleModelClick}
                     />
                   )}
@@ -388,9 +419,11 @@ export function TopNavBar() {
             size="sm"
             variant="secondary"
             aria-label={
-              downloadsList[0].status === "finalizing"
-                ? t("modelsFinalizing")
-                : t("modelsDownloading")
+              downloadsList[0].status === "provisioning"
+                ? t("modelsProvisioningEnv")
+                : downloadsList[0].status === "finalizing"
+                  ? t("modelsFinalizing")
+                  : t("modelsDownloading")
             }
             onPress={() => setActiveTab("models")}
             className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-accent"
@@ -398,9 +431,11 @@ export function TopNavBar() {
             <Download className="h-3.5 w-3.5 animate-pulse" />
             <span className="max-w-28 truncate">{shortRepoName(downloadsList[0].repo_id)}</span>
             <span className="tabular-nums font-semibold">
-              {downloadsList[0].status === "finalizing"
-                ? t("modelsFinalizing")
-                : `${Math.round(downloadsList[0].progress * 100)}%`}
+              {downloadsList[0].status === "provisioning"
+                ? t("modelsProvisioningEnv")
+                : downloadsList[0].status === "finalizing"
+                  ? t("modelsFinalizing")
+                  : `${Math.round(downloadsList[0].progress * 100)}%`}
             </span>
           </Button>
         )}
@@ -598,18 +633,25 @@ function ModelSwitcherSection({
   icon,
   models,
   switchingId,
+  activeLoads,
   loadedLabel,
   switchingLabel,
+  provisioningLabel,
+  loadingLabel,
   onSelect,
 }: {
   title: string;
   icon: React.ReactNode;
   models: InstalledModel[];
   switchingId: string | null;
+  activeLoads: Record<string, { stage: "provisioning" | "loading" }>;
   loadedLabel: string;
   switchingLabel: string;
+  provisioningLabel: string;
+  loadingLabel: string;
   onSelect: (model: InstalledModel) => void;
 }) {
+  const anyLoading = switchingId !== null || Object.keys(activeLoads).length > 0;
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
@@ -618,12 +660,18 @@ function ModelSwitcherSection({
       </div>
       <div className="space-y-1">
         {models.map((m) => {
-          const isSwitching = switchingId === m.id;
+          const activeLoad = activeLoads[m.id];
+          const isSwitching = switchingId === m.id || Boolean(activeLoad);
+          const stageLabel = activeLoad
+            ? activeLoad.stage === "provisioning"
+              ? provisioningLabel
+              : loadingLabel
+            : switchingLabel;
           return (
             <button
               key={m.id}
               type="button"
-              disabled={switchingId !== null}
+              disabled={anyLoading}
               onClick={() => onSelect(m)}
               className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
                 m.loaded
@@ -641,7 +689,7 @@ function ModelSwitcherSection({
                 {isSwitching ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-accent">
                     <Spinner size="sm" />
-                    {switchingLabel}
+                    {stageLabel}
                   </span>
                 ) : m.loaded ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">

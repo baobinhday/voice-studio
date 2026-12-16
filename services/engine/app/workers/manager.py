@@ -132,6 +132,17 @@ class EnvProvisioner:
             self._locks[env_id] = asyncio.Lock()
         return self._locks[env_id]
 
+    def is_env_ready(self, driver: DriverSpec) -> bool:
+        """Return True if the isolated driver venv matches the declared manifest version."""
+        venv_dir = self._settings.envs_dir / driver.manifest.id
+        python_exe = _venv_python_path(venv_dir)
+        marker = venv_dir / ".provisioned"
+        return (
+            python_exe.exists()
+            and marker.exists()
+            and marker.read_text(encoding="utf-8").strip() == driver.manifest.version
+        )
+
     async def ensure_env(self, driver: DriverSpec, hardware: HardwareProfile) -> Path:
         """Return python executable inside an isolated uv venv, creating it if missing."""
         env_id = driver.manifest.id
@@ -166,10 +177,7 @@ class EnvProvisioner:
                 install_cmd.extend(["--extra-index-url", index_url])
 
             if self._settings.sdk_dir.exists():
-                if os.access(self._settings.sdk_dir, os.W_OK):
-                    install_cmd.extend(["-e", str(self._settings.sdk_dir)])
-                else:
-                    install_cmd.append(str(self._settings.sdk_dir))
+                install_cmd.append(str(self._settings.sdk_dir))
             install_cmd.extend(packages)
 
             await _run_cmd(install_cmd)
@@ -246,6 +254,8 @@ async def _run_cmd(cmd: list[str]) -> None:
     _, stderr = await proc.communicate()
     if proc.returncode != 0:
         err_text = stderr.decode("utf-8", errors="replace").strip()
+        if len(err_text) > 1200:
+            err_text = f"...{err_text[-1200:]}"
         raise RuntimeError(f"Command failed ({' '.join(cmd[:4])}): {err_text}")
 
 
@@ -291,7 +301,7 @@ class WorkerProcess:
             env=self._env,
             **subprocess_no_window_kwargs(),
         )
-        await self.call("ping", {}, timeout=10.0)
+        await self.call("ping", {}, timeout=30.0)
 
     async def call(
         self,

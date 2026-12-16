@@ -395,6 +395,8 @@ export const viDict: LocaleDict = {
   modelsInstalledBadge: "Đã cài",
   modelsDownloading: "Đang tải...",
   modelsFinalizing: "Đang xác minh & lưu...",
+  modelsProvisioningEnv: "Đang cài môi trường...",
+  modelsLoadingWeights: "Đang nạp mô hình...",
   modelsViewGrid: "Dạng lưới",
   modelsViewList: "Dạng danh sách",
   modelsOpenGitHub: "Mở trên GitHub",

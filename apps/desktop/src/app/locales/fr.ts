@@ -388,6 +388,8 @@ export const frDict: LocaleDict = {
   modelsInstalledBadge: "Installé",
   modelsDownloading: "Téléchargement...",
   modelsFinalizing: "Vérification et enregistrement...",
+  modelsProvisioningEnv: "Préparation du moteur...",
+  modelsLoadingWeights: "Chargement du modèle...",
   modelsViewGrid: "Vue grille",
   modelsViewList: "Vue liste",
   modelsOpenGitHub: "Ouvrir sur GitHub",

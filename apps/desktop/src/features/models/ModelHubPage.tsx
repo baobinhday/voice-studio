@@ -58,6 +58,7 @@ import {
   type HFSearchItem,
   type InstalledModel,
   useDownloadStore,
+  useModelLoadStore,
 } from "../../lib/api";
 
 interface CatalogResponse {
@@ -317,6 +318,7 @@ export function ModelHubPage() {
   const { locale, t } = useT();
   const queryClient = useQueryClient();
   const activeDownloads = useDownloadStore((s) => s.active);
+  const activeModelLoads = useModelLoadStore((s) => s.active);
 
   const [activeTab, setActiveTab] = useState<"discover" | "installed" | "runtime">("discover");
   const [taskFilter, setTaskFilter] = useState<"all" | "tts" | "stt">("all");
@@ -450,15 +452,31 @@ export function ModelHubPage() {
   const loadModel = useMutation({
     mutationFn: (id: string) => {
       setActivatingId(id);
-      return apiFetch(`/api/v1/models/${id}/load`, { method: "POST" });
+      return apiFetch<{ loaded?: boolean; status?: string; job_id?: string }>(
+        `/api/v1/models/${id}/load?async=true`,
+        { method: "POST" },
+      );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["models"] });
-      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
-      queryClient.invalidateQueries({ queryKey: ["system-status"] });
-      toast.success(t("toastModelLoaded"));
+    onMutate: (id) => {
+      const match = modelsQuery.data?.models.find((m) => m.id === id);
+      useModelLoadStore.getState().setLoading(id, {
+        jobId: "pending",
+        modelId: id,
+        repoId: match?.hf_repo_id ?? "",
+        stage: "loading",
+      });
     },
-    onError: (err: Error) => {
+    onSuccess: (data, id) => {
+      if (data?.loaded) {
+        useModelLoadStore.getState().clearLoading(id);
+        queryClient.invalidateQueries({ queryKey: ["models"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+        queryClient.invalidateQueries({ queryKey: ["system-status"] });
+        toast.success(t("toastModelLoaded"));
+      }
+    },
+    onError: (err: Error, id) => {
+      useModelLoadStore.getState().clearLoading(id);
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
     onSettled: () => setActivatingId(null),
@@ -966,6 +984,7 @@ export function ModelHubPage() {
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
                             activating={activatingId === installedMatch?.id}
+                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => openInstallModal({ repoId: item.repo_id })}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
@@ -1047,6 +1066,7 @@ export function ModelHubPage() {
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
                               activating={activatingId === installedMatch?.id}
+                              loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => openInstallModal({ repoId: item.repo_id })}
                               onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                               onUnload={() =>
@@ -1175,6 +1195,7 @@ export function ModelHubPage() {
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
                             activating={activatingId === installedMatch?.id}
+                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() =>
                               openInstallModal({
                                 repoId: item.repo_id,
@@ -1273,6 +1294,7 @@ export function ModelHubPage() {
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
                               activating={activatingId === installedMatch?.id}
+                              loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() =>
                                 openInstallModal({
                                   repoId: item.repo_id,
@@ -1318,7 +1340,11 @@ export function ModelHubPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <Label>
                           {shortRepoName(dl.repo_id)}
-                          {dl.status === "finalizing" ? ` · ${t("modelsFinalizing")}` : ""}
+                          {dl.status === "provisioning"
+                            ? ` · ${t("modelsProvisioningEnv")}`
+                            : dl.status === "finalizing"
+                              ? ` · ${t("modelsFinalizing")}`
+                              : ""}
                         </Label>
                         <span className="font-mono tabular-nums text-muted">
                           {pct}%{metrics ? ` · ${metrics}` : ""}
@@ -1390,11 +1416,15 @@ export function ModelHubPage() {
                             <Button
                               size="sm"
                               variant="primary"
-                              isPending={activatingId === m.id}
+                              isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
                               onPress={() => loadModel.mutate(m.id)}
                             >
-                              <Play className="h-3.5 w-3.5" />
-                              {t("loadModel")}
+                              {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
+                              {activeModelLoads[m.id]?.stage === "provisioning"
+                                ? t("modelsProvisioningEnv")
+                                : activeModelLoads[m.id]
+                                  ? t("modelsLoadingWeights")
+                                  : t("loadModel")}
                             </Button>
                           )}
                           <Button
@@ -1766,6 +1796,7 @@ function ModelCardFooter({
   isLoaded,
   downloadState,
   activating,
+  loadingStage,
   onInstall,
   onLoad,
   onUnload,
@@ -1775,6 +1806,7 @@ function ModelCardFooter({
   isLoaded: boolean;
   downloadState?: DownloadProgressItem;
   activating: boolean;
+  loadingStage?: "provisioning" | "loading";
   onInstall: () => void;
   onLoad: () => void;
   onUnload: () => void;
@@ -1795,9 +1827,11 @@ function ModelCardFooter({
         >
           <div className="flex items-center justify-between text-[11px]">
             <Label className="text-xs">
-              {downloadState.status === "finalizing"
-                ? t("modelsFinalizing")
-                : t("modelsDownloading")}
+              {downloadState.status === "provisioning"
+                ? t("modelsProvisioningEnv")
+                : downloadState.status === "finalizing"
+                  ? t("modelsFinalizing")
+                  : t("modelsDownloading")}
             </Label>
             <span className="font-mono font-medium tabular-nums text-foreground">{pct}%</span>
           </div>
@@ -1813,6 +1847,13 @@ function ModelCardFooter({
   }
 
   if (installedRecord) {
+    const isLoadingNow = activating || Boolean(loadingStage);
+    const loadLabel =
+      loadingStage === "provisioning"
+        ? t("modelsProvisioningEnv")
+        : loadingStage === "loading"
+          ? t("modelsLoadingWeights")
+          : t("loadModel");
     return (
       <div
         className={
@@ -1831,9 +1872,9 @@ function ModelCardFooter({
             {t("unloadModel")}
           </Button>
         ) : (
-          <Button size="sm" variant="secondary" isPending={activating} onPress={onLoad}>
-            <Play className="h-3 w-3" />
-            {t("loadModel")}
+          <Button size="sm" variant="secondary" isPending={isLoadingNow} onPress={onLoad}>
+            {!isLoadingNow && <Play className="h-3 w-3" />}
+            {loadLabel}
           </Button>
         )}
       </div>

@@ -384,6 +384,8 @@ export const enDict = {
   modelsInstalledBadge: "Installed",
   modelsDownloading: "Downloading...",
   modelsFinalizing: "Verifying & saving...",
+  modelsProvisioningEnv: "Preparing runtime...",
+  modelsLoadingWeights: "Loading model...",
   modelsViewGrid: "Grid view",
   modelsViewList: "List view",
   modelsOpenGitHub: "Open on GitHub",
