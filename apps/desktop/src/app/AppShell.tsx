@@ -104,8 +104,13 @@ export function AppShell({ children }: AppShellProps) {
   const slots = sys ? Object.values(sys.pool.slots) : [];
   const activeJobsCount =
     sys?.jobs.filter((j) => j.status === "running" || j.status === "queued").length ?? 0;
-  const hasModelActivity = Object.keys(activeDownloads).length > 0 || activeJobsCount > 0;
-  const isBrandActive = hasModelActivity || ttsActive || sttActive || prodActive;
+  const activeInstallJobsCount =
+    sys?.jobs.filter(
+      (j) => j.job_type === "hf_install" && (j.status === "running" || j.status === "queued"),
+    ).length ?? 0;
+  const hasModelActivity = Object.keys(activeDownloads).length > 0 || activeInstallJobsCount > 0;
+  const isBrandActive =
+    hasModelActivity || activeJobsCount > 0 || ttsActive || sttActive || prodActive;
 
   const primaryGroup: Array<{ id: NavTab; label: string; icon: typeof AudioWaveform }> = [
     { id: "studio", label: t("navStudio"), icon: AudioWaveform },

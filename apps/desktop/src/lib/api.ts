@@ -53,6 +53,9 @@ export interface SystemStatus {
     status: string;
     progress: number;
     error_message: string | null;
+    meta?: {
+      repo_id?: string;
+    };
   }>;
 }
 
@@ -373,6 +376,7 @@ export interface DownloadProgressItem {
   speed_bytes_per_sec?: number;
   files_done?: number;
   files_total?: number;
+  updated_at?: number;
 }
 
 interface DownloadProgressState {
@@ -384,6 +388,11 @@ interface DownloadProgressState {
     meta?: Partial<Omit<DownloadProgressItem, "repo_id" | "status" | "progress">>,
   ) => void;
   clearProgress: (repoId: string) => void;
+  pruneStale: (
+    activeInstallRepos: Set<string>,
+    hasAnyActiveInstallJob: boolean,
+    graceMs?: number,
+  ) => void;
 }
 
 export const useDownloadStore = create<DownloadProgressState>((set) => ({
@@ -400,15 +409,42 @@ export const useDownloadStore = create<DownloadProgressState>((set) => ({
             repo_id: repoId,
             status,
             progress,
+            updated_at: Date.now(),
           },
         },
       };
     }),
   clearProgress: (repoId) =>
     set((s) => {
-      const next = { ...s.active };
-      delete next[repoId];
-      return { active: next };
+      const targetLower = repoId.toLowerCase();
+      let changed = false;
+      const next: Record<string, DownloadProgressItem> = {};
+      for (const [key, item] of Object.entries(s.active)) {
+        if (key === repoId || key.toLowerCase() === targetLower) {
+          changed = true;
+          continue;
+        }
+        next[key] = item;
+      }
+      return changed ? { active: next } : s;
+    }),
+  pruneStale: (activeInstallRepos, hasAnyActiveInstallJob, graceMs = 3000) =>
+    set((s) => {
+      const now = Date.now();
+      let changed = false;
+      const next: Record<string, DownloadProgressItem> = {};
+      for (const [key, item] of Object.entries(s.active)) {
+        const ageMs = now - (item.updated_at ?? 0);
+        const repoMissing =
+          !hasAnyActiveInstallJob ||
+          (activeInstallRepos.size > 0 && !activeInstallRepos.has(key.toLowerCase()));
+        if (repoMissing && ageMs >= graceMs) {
+          changed = true;
+          continue;
+        }
+        next[key] = item;
+      }
+      return changed ? { active: next } : s;
     }),
 }));
 
@@ -942,6 +978,7 @@ export function useEngineEvents() {
             status: string;
             progress: number;
             meta?: {
+              repo_id?: string;
               chunk?: number;
               total_chunks?: number;
               sub_chunk?: number;
@@ -982,6 +1019,14 @@ export function useEngineEvents() {
             });
           } else {
             useSttProgressStore.getState().clear();
+          }
+        } else if (job?.job_type === "hf_install") {
+          if (job.status !== "running" && job.status !== "queued") {
+            if (job.meta?.repo_id) {
+              clearProgress(job.meta.repo_id);
+            }
+            queryClient.invalidateQueries({ queryKey: ["models"] });
+            queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
           }
         } else if (job && PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
           const prodType = job.job_type as ProductionJobType;

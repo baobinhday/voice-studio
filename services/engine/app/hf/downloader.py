@@ -82,14 +82,23 @@ class _DownloadProgressTracker:
         self._last_speed_ts = now
         self._last_speed_bytes = 0
         self._speed_bps = 0.0
+        self._closed = False
+
+    def close(self) -> None:
+        """Stop emitting further downloading progress events (guards late tqdm callbacks)."""
+        with self._lock:
+            self._closed = True
 
     def _emit(self, payload: dict[str, Any]) -> None:
+        if self._closed:
+            return
+
+        def _publish() -> None:
+            if not self._closed:
+                self._event_bus.publish("download.progress", payload)
+
         with contextlib.suppress(RuntimeError):
-            self._loop.call_soon_threadsafe(
-                self._event_bus.publish,
-                "download.progress",
-                payload,
-            )
+            self._loop.call_soon_threadsafe(_publish)
 
     def emit_initial(self) -> None:
         """Emit initial 0% event with estimated disk size."""
@@ -110,6 +119,8 @@ class _DownloadProgressTracker:
     def on_bar_update(self, bar_kind: str, n: float, total: float, *, force: bool = False) -> None:
         """Merge updates from snapshot_download progress bars and emit throttled SSE events."""
         with self._lock:
+            if self._closed:
+                return
             clean_n = max(0, int(n))
             clean_total = max(0, int(total))
 
@@ -281,6 +292,7 @@ async def install_hf_model_job(
                     "status": record.status,
                 }
 
+            tracker.close()
             event_bus.publish(
                 "download.progress",
                 {
@@ -296,6 +308,7 @@ async def install_hf_model_job(
             )
             return payload
         except Exception as exc:
+            tracker.close()
             event_bus.publish(
                 "download.progress",
                 {
@@ -307,8 +320,15 @@ async def install_hf_model_job(
                 },
             )
             raise
+        finally:
+            tracker.close()
 
-    job_state, future = queue.submit("hf_install", 2, _run_download)
+    job_state, future = queue.submit(
+        "hf_install",
+        2,
+        _run_download,
+        meta={"repo_id": inspect_res.repo_id},
+    )
     return job_state.id, future
 
 

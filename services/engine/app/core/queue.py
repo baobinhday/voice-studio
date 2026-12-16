@@ -94,11 +94,17 @@ class PriorityJobQueue:
         job_type: str,
         priority: JobPriority,
         coro_factory: Callable[[], Awaitable[dict[str, Any]]],
+        meta: dict[str, Any] | None = None,
     ) -> tuple[JobState, asyncio.Future[dict[str, Any]]]:
         """Enqueue a job and return its state and completion future."""
         loop = asyncio.get_running_loop()
         job_id = str(uuid4())
-        state = JobState(id=job_id, job_type=job_type, priority=priority)
+        state = JobState(
+            id=job_id,
+            job_type=job_type,
+            priority=priority,
+            meta=dict(meta or {}),
+        )
         self._jobs[job_id] = state
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
 

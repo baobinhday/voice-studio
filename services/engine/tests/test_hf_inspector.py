@@ -702,4 +702,103 @@ def test_f5_vivoice_catalog_and_inspector_routing() -> None:
     assert inspected.security.badge == "pickle_warning"
 
 
+@pytest.mark.asyncio
+async def test_download_progress_tracker_close_suppresses_late_callbacks() -> None:
+    import asyncio
+    import json
+
+    bus = EventBus()
+    received: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for raw in bus.subscribe():
+            if raw.startswith("event: download.progress"):
+                data_line = next(
+                    (ln for ln in raw.splitlines() if ln.startswith("data: ")),
+                    "",
+                )
+                received.append(json.loads(data_line[6:])["data"])
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0.02)
+
+    loop = asyncio.get_running_loop()
+    tracker = _DownloadProgressTracker(
+        repo_id="mock/late-callback",
+        revision_sha="main",
+        estimated_total_bytes=1000,
+        event_bus=bus,
+        loop=loop,
+    )
+    # Schedule an update and immediately close before the event loop runs the callback
+    tracker.on_bar_update("transfer", 500, 1000, force=True)
+    tracker.close()
+    tracker.on_bar_update("transfer", 900, 1000, force=True)
+    await asyncio.sleep(0.05)
+
+    collector.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await collector
+    assert received == []
+
+
+@pytest.mark.asyncio
+async def test_install_hf_model_job_attaches_repo_id_meta(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hw = _mac_hardware()
+    snap_dir = tmp_path / "hf_snap"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "model.safetensors").write_bytes(b"weights")
+
+    safe_res = inspect_repo_sync(
+        "mlx-community/Kokoro-82M-bf16",
+        hw,
+        api=_FakeHfApi(  # type: ignore[arg-type]
+            _FakeModelInfo(
+                id="mlx-community/Kokoro-82M-bf16",
+                sha="abc123",
+                pipeline_tag="text-to-speech",
+                tags=["mlx", "text-to-speech"],
+                siblings=[_FakeSibling("model.safetensors", 300_000_000)],
+            )
+        ),
+    )
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", lambda *args, **kwargs: safe_res)
+    monkeypatch.setattr(
+        "app.hf.downloader.snapshot_download",
+        lambda **_kwargs: str(snap_dir),
+    )
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    bus = EventBus()
+    queue = PriorityJobQueue(bus)
+    queue.start()
+
+    try:
+        job_id, future = await install_hf_model_job(
+            repo_id="mlx-community/Kokoro-82M-bf16",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+        )
+        job_state = queue.get_job(job_id)
+        assert job_state is not None
+        assert job_state.meta == {"repo_id": "mlx-community/Kokoro-82M-bf16"}
+        payload = await future
+        assert payload["hf_repo_id"] == "mlx-community/Kokoro-82M-bf16"
+    finally:
+        await queue.stop()
+        await db.close()
+
+
+
 

@@ -299,7 +299,7 @@ export function ModelHubPage() {
         }),
       });
     },
-    onSuccess: () => {
+    onMutate: () => {
       const startedRepo = inspected?.repo_id;
       if (startedRepo) {
         useDownloadStore.getState().setProgress(startedRepo, "queued", 0, {
@@ -308,6 +308,10 @@ export function ModelHubPage() {
           speed_bytes_per_sec: 0,
         });
       }
+      return { startedRepo };
+    },
+    onSuccess: (_data, _vars, ctx) => {
+      const startedRepo = ctx?.startedRepo;
       closeInstallModal();
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
@@ -315,7 +319,10 @@ export function ModelHubPage() {
         description: startedRepo ? shortRepoName(startedRepo) : undefined,
       });
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _vars, ctx) => {
+      if (ctx?.startedRepo) {
+        useDownloadStore.getState().clearProgress(ctx.startedRepo);
+      }
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });

@@ -188,8 +188,24 @@ export function TopNavBar() {
   const extraSlotCount = loadedTts && loadedStt ? 1 : 0;
 
   const downloadsList = Object.values(activeDownloads);
-  const activeJobsCount =
-    sys?.jobs.filter((j) => j.status === "running" || j.status === "queued").length ?? 0;
+  const activeInstallJobs =
+    sys?.jobs.filter(
+      (j) => j.job_type === "hf_install" && (j.status === "running" || j.status === "queued"),
+    ) ?? [];
+  const nonDownloadJobsCount =
+    sys?.jobs.filter(
+      (j) => j.job_type !== "hf_install" && (j.status === "running" || j.status === "queued"),
+    ).length ?? 0;
+
+  useEffect(() => {
+    if (!sys || downloadsList.length === 0) return;
+    const activeInstallRepos = new Set(
+      activeInstallJobs
+        .map((j) => j.meta?.repo_id?.toLowerCase())
+        .filter((r): r is string => Boolean(r)),
+    );
+    useDownloadStore.getState().pruneStale(activeInstallRepos, activeInstallJobs.length > 0);
+  }, [activeInstallJobs, downloadsList.length, sys]);
 
   const ramPercent = Math.round(sys?.memory.percent ?? 0);
   const cpuPercent = Math.round(sys?.cpu?.percent ?? 0);
@@ -367,8 +383,8 @@ export function TopNavBar() {
           </Popover.Content>
         </Popover>
 
-        {/* Active Downloads / Background Tasks Pill */}
-        {downloadsList.length > 0 ? (
+        {/* Active Downloads Pill & Background Tasks Chip */}
+        {downloadsList.length > 0 && (
           <Button
             size="sm"
             variant="secondary"
@@ -381,12 +397,13 @@ export function TopNavBar() {
               {Math.round(downloadsList[0].progress * 100)}%
             </span>
           </Button>
-        ) : activeJobsCount > 0 ? (
+        )}
+        {nonDownloadJobsCount > 0 && (
           <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
             <Activity className="h-3.5 w-3.5 animate-pulse" />
-            <span>{t("navBarTasksRunning").replace("{count}", String(activeJobsCount))}</span>
+            <span>{t("navBarTasksRunning").replace("{count}", String(nonDownloadJobsCount))}</span>
           </Chip>
-        ) : null}
+        )}
       </div>
 
       {/* Right Cluster: RAM & CPU Telemetry Popover + Language & Theme Toggles */}
