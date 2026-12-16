@@ -186,6 +186,30 @@
     box-shadow: none;
   }
 
+  .studio-editor-shell {
+    transition: border-color 150ms ease, outline-color 150ms ease, background-color 150ms ease;
+  }
+
+  .studio-editor-shell:hover {
+    border-color: var(--field-border-hover);
+  }
+
+  .studio-editor-shell:has(.studio-editor-textarea:is(:focus, [data-focused="true"], [data-focus="true"])) {
+    border-color: var(--field-border-focus);
+    outline: 2px solid var(--field-focus-outline);
+    outline-offset: 0px;
+  }
+
+  .model-card {
+    border: 1px solid var(--separator);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .model-card:hover {
+    border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+    box-shadow: 0 4px 16px -6px color-mix(in oklab, var(--accent) 24%, transparent);
+  }
+
   .tabs__list {
     border-radius: var(--radius-2xl);
   }

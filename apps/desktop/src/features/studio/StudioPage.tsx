@@ -358,7 +358,7 @@ export function StudioPage() {
             </Alert>
           )}
 
-          <div className="flex min-h-[240px] flex-1 flex-col rounded-2xl border border-separator bg-surface p-5 shadow-xs">
+          <div className="studio-editor-shell flex min-h-[240px] flex-1 flex-col rounded-2xl border border-separator bg-surface p-5 shadow-xs">
             <TextArea
               ref={textareaRef}
               aria-label={t("studioTitle")}

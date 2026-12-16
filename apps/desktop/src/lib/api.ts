@@ -105,6 +105,7 @@ export interface CatalogModelItem {
   estimated_disk_bytes: number;
   estimated_ram_bytes: number;
   featured: boolean;
+  github_url?: string | null;
   compatibility: ModelCompatibility;
   installed: boolean;
   installed_model_id: string | null;

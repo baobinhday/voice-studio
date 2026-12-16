@@ -28,6 +28,8 @@ import {
   Download,
   Globe,
   HardDrive,
+  LayoutGrid,
+  List,
   Mic,
   Play,
   Plug,
@@ -45,6 +47,7 @@ import { type Locale, useT } from "../../app/i18n";
 import {
   apiFetch,
   formatBytes,
+  openExternalUrl,
   type AdapterInfo,
   type CatalogModelItem,
   type CompatibilityReasonCode,
@@ -189,6 +192,112 @@ const CATALOG_LANGUAGE_OPTIONS: ReadonlyArray<{ id: Exclude<CatalogLanguageFilte
   { id: "DE", label: "Deutsch (DE)" },
 ];
 
+type ModelsViewMode = "grid" | "list";
+const VIEW_MODE_STORAGE_KEY = "vs_models_view_mode";
+
+function readSavedViewMode(): ModelsViewMode {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage.getItem(VIEW_MODE_STORAGE_KEY) === "list" ? "list" : "grid";
+    }
+  } catch {
+    // Ignore storage access failures in restricted environments.
+  }
+  return "grid";
+}
+
+function GitHubIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.31 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58v-2.04c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.82.58C20.57 22.3 24 17.81 24 12.5 24 5.87 18.63.5 12 .5Z" />
+    </svg>
+  );
+}
+
+function HuggingFaceIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M8.5 10.2v.6M15.5 10.2v.6" strokeWidth="2.1" />
+      <path d="M8.5 14.3a4.3 4.3 0 0 0 7 0" />
+    </svg>
+  );
+}
+
+function ModelExternalLinks({
+  repoId,
+  githubUrl,
+}: {
+  repoId: string;
+  githubUrl?: string | null;
+}) {
+  const { t } = useT();
+  const hfUrl = `https://huggingface.co/${repoId}`;
+
+  const handleOpen = (url: string) => {
+    openExternalUrl(url).catch((err) => {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : String(err),
+        timeout: 6000,
+      });
+    });
+  };
+
+  return (
+    <div className="inline-flex shrink-0 items-center gap-1">
+      <Tooltip delay={150}>
+        <button
+          type="button"
+          aria-label={t("modelsOpenHuggingFace")}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleOpen(hfUrl);
+          }}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-muted transition-colors hover:border-separator hover:bg-surface-secondary hover:text-foreground"
+        >
+          <HuggingFaceIcon className="h-3.5 w-3.5" />
+        </button>
+        <Tooltip.Content placement="top">
+          <p>{t("modelsOpenHuggingFace")}</p>
+        </Tooltip.Content>
+      </Tooltip>
+
+      {githubUrl && (
+        <Tooltip delay={150}>
+          <button
+            type="button"
+            aria-label={t("modelsOpenGitHub")}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpen(githubUrl);
+            }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-muted transition-colors hover:border-separator hover:bg-surface-secondary hover:text-foreground"
+          >
+            <GitHubIcon className="h-3.5 w-3.5" />
+          </button>
+          <Tooltip.Content placement="top">
+            <p>{t("modelsOpenGitHub")}</p>
+          </Tooltip.Content>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
 function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilter): boolean {
   if (filter === "all") return true;
   const target = filter.toUpperCase();
@@ -213,6 +322,17 @@ export function ModelHubPage() {
   const [taskFilter, setTaskFilter] = useState<"all" | "tts" | "stt">("all");
   const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
   const [smoothOnly, setSmoothOnly] = useState(true);
+  const [viewMode, setViewMode] = useState<ModelsViewMode>(readSavedViewMode);
+
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, viewMode);
+      }
+    } catch {
+      // Ignore storage access failures in restricted environments.
+    }
+  }, [viewMode]);
   const [searchInput, setSearchInput] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState<string | null>(null);
 
@@ -451,6 +571,7 @@ export function ModelHubPage() {
   const searchItems = searchQuery.data?.items ?? [];
 
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
+  const catalogByRepo = new Map(catalogItems.map((item) => [item.repo_id.toLowerCase(), item]));
 
   const installBlockedBySecurity =
     Boolean(inspected?.security.requires_trust_remote_code) && !remoteApproved;
@@ -646,28 +767,63 @@ export function ModelHubPage() {
               )}
             </div>
 
-            <Tooltip delay={150}>
-              <Switch
-                aria-label={t("modelsSmoothOnlyToggle")}
-                isSelected={smoothOnly}
-                onChange={setSmoothOnly}
-              >
-                <Switch.Content className="gap-1.5">
-                  <Zap
-                    className={`h-3.5 w-3.5 transition-colors ${
-                      smoothOnly ? "text-accent" : "text-muted"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <Switch.Control>
-                    <Switch.Thumb />
-                  </Switch.Control>
-                </Switch.Content>
-              </Switch>
-              <Tooltip.Content placement="top">
-                <p>{t("modelsSmoothOnlyToggle")}</p>
-              </Tooltip.Content>
-            </Tooltip>
+            <div className="flex items-center gap-2.5">
+              <Tooltip delay={150}>
+                <Switch
+                  aria-label={t("modelsSmoothOnlyToggle")}
+                  isSelected={smoothOnly}
+                  onChange={setSmoothOnly}
+                >
+                  <Switch.Content className="gap-1.5">
+                    <Zap
+                      className={`h-3.5 w-3.5 transition-colors ${
+                        smoothOnly ? "text-accent" : "text-muted"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch.Content>
+                </Switch>
+                <Tooltip.Content placement="top">
+                  <p>{t("modelsSmoothOnlyToggle")}</p>
+                </Tooltip.Content>
+              </Tooltip>
+
+              <div className="inline-flex items-center gap-0.5 rounded-lg border border-separator bg-surface-secondary/70 p-0.5">
+                <Tooltip delay={150}>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant={viewMode === "grid" ? "primary" : "ghost"}
+                    aria-label={t("modelsViewGrid")}
+                    onPress={() => setViewMode("grid")}
+                    className="h-7 w-7 min-w-7"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </Button>
+                  <Tooltip.Content placement="top">
+                    <p>{t("modelsViewGrid")}</p>
+                  </Tooltip.Content>
+                </Tooltip>
+                <Tooltip delay={150}>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant={viewMode === "list" ? "primary" : "ghost"}
+                    aria-label={t("modelsViewList")}
+                    onPress={() => setViewMode("list")}
+                    className="h-7 w-7 min-w-7"
+                  >
+                    <List className="h-3.5 w-3.5" />
+                  </Button>
+                  <Tooltip.Content placement="top">
+                    <p>{t("modelsViewList")}</p>
+                  </Tooltip.Content>
+                </Tooltip>
+              </div>
+            </div>
           </div>
 
           {submittedSearch !== null ? (
@@ -741,10 +897,11 @@ export function ModelHubPage() {
                     )}
                   </Card.Content>
                 </Card>
-              ) : (
+              ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {searchItems.map((item) => {
                     const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
+                    const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
                     const dl = activeDownloads[item.repo_id];
                     const compat = item.compatibility ?? undefined;
                     const taskBadge =
@@ -752,7 +909,7 @@ export function ModelHubPage() {
                     return (
                       <Card
                         key={item.repo_id}
-                        className="flex flex-col justify-between transition-colors hover:border-accent/40"
+                        className="model-card flex flex-col justify-between"
                       >
                         <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
                           <div className="space-y-2.5">
@@ -792,11 +949,19 @@ export function ModelHubPage() {
                               </span>
                             </div>
 
-                            {compat && compatReasonKey(compat.reason_code) && (
-                              <p className="text-xs text-muted">
-                                {t(compatReasonKey(compat.reason_code)!)}
-                              </p>
-                            )}
+                            <div className="flex items-center justify-between gap-2">
+                              {compat && compatReasonKey(compat.reason_code) ? (
+                                <p className="min-w-0 flex-1 text-xs text-muted">
+                                  {t(compatReasonKey(compat.reason_code)!)}
+                                </p>
+                              ) : (
+                                <span />
+                              )}
+                              <ModelExternalLinks
+                                repoId={item.repo_id}
+                                githubUrl={catalogMatch?.github_url}
+                              />
+                            </div>
                           </div>
 
                           <ModelCardFooter
@@ -808,6 +973,90 @@ export function ModelHubPage() {
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
                           />
+                        </Card.Content>
+                      </Card>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {searchItems.map((item) => {
+                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
+                    const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
+                    const dl = activeDownloads[item.repo_id];
+                    const compat = item.compatibility ?? undefined;
+                    const taskBadge =
+                      item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts");
+                    return (
+                      <Card key={item.repo_id} className="model-card">
+                        <Card.Content className="flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:justify-between">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-sm font-semibold text-foreground">
+                                {shortRepoName(item.repo_id)}
+                              </h3>
+                              <span className="truncate text-xs text-muted">{item.repo_id}</span>
+                              {compat && (
+                                <Chip
+                                  size="sm"
+                                  variant="soft"
+                                  color={compatChipColor(compat.tier)}
+                                  className="shrink-0"
+                                >
+                                  {t(compatLabelKey(compat.tier))}
+                                </Chip>
+                              )}
+                              <ModelExternalLinks
+                                repoId={item.repo_id}
+                                githubUrl={catalogMatch?.github_url}
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <Chip size="sm" variant="soft" color="default">
+                                {taskBadge}
+                              </Chip>
+                              <Chip size="sm" variant="soft" color="default">
+                                <Cpu className="h-3 w-3" />
+                                {t("modelsDriverLabel")}: {item.recommended_driver}
+                              </Chip>
+                              {item.estimated_ram_bytes ? (
+                                <Chip size="sm" variant="soft" color="default">
+                                  RAM ~{formatBytes(item.estimated_ram_bytes)}
+                                </Chip>
+                              ) : null}
+                              <Chip size="sm" variant="soft" color="default">
+                                <Download className="h-3 w-3" />
+                                {formatCompactCount(item.downloads)}
+                              </Chip>
+                              {item.tags.slice(0, 6).map((tag) => (
+                                <Chip key={tag} size="sm" variant="soft" color="default">
+                                  {tag}
+                                </Chip>
+                              ))}
+                            </div>
+
+                            {compat && compatReasonKey(compat.reason_code) && (
+                              <p className="text-xs text-muted">
+                                {t(compatReasonKey(compat.reason_code)!)}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="w-full shrink-0 md:w-48">
+                            <ModelCardFooter
+                              layout="list"
+                              installedRecord={installedMatch}
+                              isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                              downloadState={dl}
+                              activating={activatingId === installedMatch?.id}
+                              onInstall={() => openInstallModal({ repoId: item.repo_id })}
+                              onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                              onUnload={() =>
+                                installedMatch && unloadModel.mutate(installedMatch.id)
+                              }
+                            />
+                          </div>
                         </Card.Content>
                       </Card>
                     );
@@ -849,7 +1098,7 @@ export function ModelHubPage() {
                     </Button>
                   </Card.Content>
                 </Card>
-              ) : (
+              ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {filteredCatalogItems.map((item) => {
                     const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
@@ -858,7 +1107,7 @@ export function ModelHubPage() {
                     return (
                       <Card
                         key={item.repo_id}
-                        className="flex flex-col justify-between transition-colors hover:border-accent/40"
+                        className="model-card flex flex-col justify-between"
                       >
                         <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
                           <div className="space-y-2.5">
@@ -908,13 +1157,19 @@ export function ModelHubPage() {
                               })}
                             </div>
 
-                            <div className="flex items-center gap-3 text-[11px] text-muted">
-                              <span className="inline-flex items-center gap-1">
-                                <HardDrive className="h-3 w-3" />~
-                                {formatBytes(item.estimated_disk_bytes)}
-                              </span>
-                              <span>·</span>
-                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                              <div className="flex items-center gap-2.5">
+                                <span className="inline-flex items-center gap-1">
+                                  <HardDrive className="h-3 w-3" />~
+                                  {formatBytes(item.estimated_disk_bytes)}
+                                </span>
+                                <span>·</span>
+                                <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                              </div>
+                              <ModelExternalLinks
+                                repoId={item.repo_id}
+                                githubUrl={item.github_url}
+                              />
                             </div>
                           </div>
 
@@ -933,6 +1188,107 @@ export function ModelHubPage() {
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
                           />
+                        </Card.Content>
+                      </Card>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {filteredCatalogItems.map((item) => {
+                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
+                    const dl = activeDownloads[item.repo_id];
+                    const description = locale === "vi" ? item.summary_vi : item.summary_en;
+                    const reasonKey = compatReasonKey(item.compatibility.reason_code);
+                    return (
+                      <Card key={item.repo_id} className="model-card">
+                        <Card.Content className="flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:justify-between">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <h3 className="text-sm font-semibold text-foreground">
+                                  {item.name}
+                                </h3>
+                                {item.featured && (
+                                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                                )}
+                              </div>
+                              <span className="truncate text-xs text-muted">{item.repo_id}</span>
+                              <Chip
+                                size="sm"
+                                variant="soft"
+                                color={compatChipColor(item.compatibility.tier)}
+                                className="shrink-0"
+                              >
+                                {t(compatLabelKey(item.compatibility.tier))}
+                              </Chip>
+                              <ModelExternalLinks
+                                repoId={item.repo_id}
+                                githubUrl={item.github_url}
+                              />
+                            </div>
+
+                            <p className="text-xs leading-relaxed text-muted">{description}</p>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Chip size="sm" variant="soft" color="default">
+                                {item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                              </Chip>
+                              <Chip size="sm" variant="soft" color="default">
+                                {item.languages
+                                  .map((lang) => formatCatalogLang(lang, locale))
+                                  .join(" · ")}
+                              </Chip>
+                              <Chip size="sm" variant="soft" color="default">
+                                <Cpu className="h-3 w-3" />
+                                {t("modelsDriverLabel")}: {item.recommended_driver}
+                              </Chip>
+                              {item.capabilities.map((cap) => {
+                                const key = capLabelKey(cap);
+                                return key ? (
+                                  <Chip key={cap} size="sm" variant="soft" color="accent">
+                                    {t(key)}
+                                  </Chip>
+                                ) : null;
+                              })}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-muted">
+                              <span className="inline-flex items-center gap-1">
+                                <HardDrive className="h-3 w-3" />~
+                                {formatBytes(item.estimated_disk_bytes)}
+                              </span>
+                              <span>·</span>
+                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                              {reasonKey && (
+                                <>
+                                  <span>·</span>
+                                  <span>{t(reasonKey)}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="w-full shrink-0 md:w-48">
+                            <ModelCardFooter
+                              layout="list"
+                              installedRecord={installedMatch}
+                              isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                              downloadState={dl}
+                              activating={activatingId === installedMatch?.id}
+                              onInstall={() =>
+                                openInstallModal({
+                                  repoId: item.repo_id,
+                                  displayName: item.name,
+                                  description,
+                                })
+                              }
+                              onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                              onUnload={() =>
+                                installedMatch && unloadModel.mutate(installedMatch.id)
+                              }
+                            />
+                          </div>
                         </Card.Content>
                       </Card>
                     );
@@ -987,66 +1343,77 @@ export function ModelHubPage() {
             </Card.Header>
             <Card.Content>
               {installedModels.length > 0 ? (
-                <div className="divide-y divide-separator">
-                  {installedModels.map((m) => (
-                    <div
-                      key={m.id}
-                      className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-foreground">
-                            {shortRepoName(m.hf_repo_id)}
-                          </span>
-                          <Chip size="sm" variant="soft" color="default" className="uppercase">
-                            {m.task_type}
-                          </Chip>
-                          {m.loaded && (
-                            <Chip size="sm" variant="soft" color="success">
-                              {t("loaded")}
+                <div className="space-y-2.5">
+                  {installedModels.map((m) => {
+                    const catalogMatch = catalogByRepo.get(m.hf_repo_id.toLowerCase());
+                    return (
+                      <div
+                        key={m.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator px-4 py-3 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/35"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-foreground">
+                              {shortRepoName(m.hf_repo_id)}
+                            </span>
+                            <Chip size="sm" variant="soft" color="default" className="uppercase">
+                              {m.task_type}
                             </Chip>
-                          )}
+                            <Chip size="sm" variant="soft" color="default">
+                              <Cpu className="h-3 w-3" />
+                              {m.driver_id}
+                            </Chip>
+                            {m.loaded && (
+                              <Chip size="sm" variant="soft" color="success">
+                                {t("loaded")}
+                              </Chip>
+                            )}
+                            <ModelExternalLinks
+                              repoId={m.hf_repo_id}
+                              githubUrl={catalogMatch?.github_url}
+                            />
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted">
+                            {m.hf_repo_id} · {formatBytes(m.size_bytes)}
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-xs text-muted">
-                          {m.hf_repo_id} · {formatBytes(m.size_bytes)}
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-2">
-                        {m.loaded ? (
+                        <div className="flex items-center gap-2">
+                          {m.loaded ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              isPending={activatingId === m.id}
+                              onPress={() => unloadModel.mutate(m.id)}
+                            >
+                              <Square className="h-3.5 w-3.5" />
+                              {t("unloadModel")}
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              isPending={activatingId === m.id}
+                              onPress={() => loadModel.mutate(m.id)}
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              {t("loadModel")}
+                            </Button>
+                          )}
                           <Button
+                            isIconOnly
                             size="sm"
-                            variant="secondary"
-                            isPending={activatingId === m.id}
-                            onPress={() => unloadModel.mutate(m.id)}
+                            variant="ghost"
+                            aria-label={t("deleteBtn")}
+                            onPress={() => deleteModel.mutate(m.id)}
+                            className="text-danger"
                           >
-                            <Square className="h-3.5 w-3.5" />
-                            {t("unloadModel")}
+                            <Trash2 className="h-4 w-4" />
                           </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            isPending={activatingId === m.id}
-                            onPress={() => loadModel.mutate(m.id)}
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            {t("loadModel")}
-                          </Button>
-                        )}
-                        <Button
-                          isIconOnly
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t("deleteBtn")}
-                          onPress={() => deleteModel.mutate(m.id)}
-                          className="text-danger"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="py-4 text-sm text-muted">{t("noModels")}</p>
@@ -1397,6 +1764,7 @@ export function ModelHubPage() {
 }
 
 function ModelCardFooter({
+  layout = "grid",
   installedRecord,
   isLoaded,
   downloadState,
@@ -1405,6 +1773,7 @@ function ModelCardFooter({
   onLoad,
   onUnload,
 }: {
+  layout?: "grid" | "list";
   installedRecord?: InstalledModel;
   isLoaded: boolean;
   downloadState?: DownloadProgressItem;
@@ -1414,6 +1783,7 @@ function ModelCardFooter({
   onUnload: () => void;
 }) {
   const { t } = useT();
+  const isList = layout === "list";
 
   if (downloadState) {
     const pct = Math.round(downloadState.progress * 100);
@@ -1447,7 +1817,13 @@ function ModelCardFooter({
 
   if (installedRecord) {
     return (
-      <div className="flex items-center justify-between gap-2 border-t border-separator/60 pt-2.5">
+      <div
+        className={
+          isList
+            ? "flex flex-row items-center justify-between gap-2 md:flex-col md:items-end md:gap-2"
+            : "flex items-center justify-between gap-2 border-t border-separator/60 pt-2.5"
+        }
+      >
         <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
           <CheckCircle2 className="h-3.5 w-3.5" />
           {t("modelsInstalledBadge")}
@@ -1468,7 +1844,13 @@ function ModelCardFooter({
   }
 
   return (
-    <div className="flex items-center justify-end border-t border-separator/60 pt-2.5">
+    <div
+      className={
+        isList
+          ? "flex items-center justify-end"
+          : "flex items-center justify-end border-t border-separator/60 pt-2.5"
+      }
+    >
       <Button size="sm" variant="primary" onPress={onInstall}>
         <Download className="h-3.5 w-3.5" />
         {t("modelsInstallBtn")}

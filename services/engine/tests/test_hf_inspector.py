@@ -231,6 +231,11 @@ def _low_ram_cpu_hardware() -> HardwareProfile:
 
 def test_catalog_filters_by_os_gpu_and_memory() -> None:
     mac_items = get_compatible_catalog(_mac_hardware())
+    assert all(
+        isinstance(item.get("github_url"), str)
+        and str(item["github_url"]).startswith("https://github.com/")
+        for item in mac_items
+    )
     mac_repos = {item["repo_id"] for item in mac_items}
     assert "mlx-community/Kokoro-82M-bf16" in mac_repos
     assert "mlx-community/whisper-large-v3-turbo" in mac_repos

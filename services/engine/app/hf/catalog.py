@@ -80,6 +80,7 @@ class CatalogModelEntry:
     hide_if_accelerators: list[str] = field(default_factory=list)
     excluded_os: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    github_url: str | None = None
 
 
 CURATED_CATALOG: list[CatalogModelEntry] = [
@@ -96,6 +97,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(1.8 * GIB),
         featured=True,
         tags=["text-to-speech", "gguf"],
+        github_url="https://github.com/pnnbao97/VieNeu-TTS",
     ),
     CatalogModelEntry(
         repo_id="pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
@@ -110,6 +112,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=950 * MIB,
         featured=True,
         tags=["text-to-speech", "gguf"],
+        github_url="https://github.com/pnnbao97/VieNeu-TTS",
     ),
     CatalogModelEntry(
         repo_id="pnnbao-ump/VieNeu-TTS",
@@ -123,6 +126,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(1.5 * GIB),
         estimated_ram_bytes=int(3.2 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/pnnbao97/VieNeu-TTS",
     ),
     CatalogModelEntry(
         repo_id="zeroweight-ai/ZeroTTS",
@@ -137,6 +141,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(1.6 * GIB),
         featured=True,
         tags=["text-to-speech", "onnx", "vietnamese"],
+        github_url="https://github.com/zeroweight-ai/ZeroTTS",
     ),
     CatalogModelEntry(
         repo_id="hynt/F5-TTS-Vietnamese-ViVoice",
@@ -151,6 +156,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(2.8 * GIB),
         featured=True,
         tags=["text-to-speech", "vietnamese", "f5-tts"],
+        github_url="https://github.com/SWivid/F5-TTS",
     ),
     CatalogModelEntry(
         repo_id="capleaf/viXTTS",
@@ -165,6 +171,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(3.2 * GIB),
         featured=True,
         tags=["text-to-speech", "xtts", "vietnamese"],
+        github_url="https://github.com/thinhlpg/vixtts-demo",
     ),
     CatalogModelEntry(
         repo_id="coqui/XTTS-v2",
@@ -179,6 +186,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(3.2 * GIB),
         featured=True,
         tags=["text-to-speech", "xtts", "multilingual"],
+        github_url="https://github.com/idiap/coqui-ai-TTS",
     ),
     CatalogModelEntry(
         repo_id="mlx-community/OmniVoice-8bit",
@@ -194,6 +202,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         required_accelerators=["mlx"],
         tags=["text-to-speech", "mlx"],
+        github_url="https://github.com/k2-fsa/OmniVoice",
     ),
     CatalogModelEntry(
         repo_id="k2-fsa/OmniVoice",
@@ -209,6 +218,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         hide_if_accelerators=["mlx"],
         tags=["text-to-speech"],
+        github_url="https://github.com/k2-fsa/OmniVoice",
     ),
     CatalogModelEntry(
         repo_id="mlx-community/VoxCPM2-4bit",
@@ -224,6 +234,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         required_accelerators=["mlx"],
         tags=["text-to-speech", "mlx"],
+        github_url="https://github.com/OpenBMB/VoxCPM",
     ),
     CatalogModelEntry(
         repo_id="openbmb/VoxCPM2",
@@ -239,6 +250,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         hide_if_accelerators=["mlx"],
         tags=["text-to-speech"],
+        github_url="https://github.com/OpenBMB/VoxCPM",
     ),
     CatalogModelEntry(
         repo_id="mlx-community/Kokoro-82M-bf16",
@@ -254,6 +266,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         required_accelerators=["mlx"],
         tags=["text-to-speech", "mlx"],
+        github_url="https://github.com/hexgrad/kokoro",
     ),
     CatalogModelEntry(
         repo_id="hexgrad/Kokoro-82M",
@@ -269,6 +282,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         hide_if_accelerators=["mlx"],
         tags=["text-to-speech"],
+        github_url="https://github.com/hexgrad/kokoro",
     ),
     CatalogModelEntry(
         repo_id="ResembleAI/chatterbox",
@@ -282,6 +296,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(2.1 * GIB),
         estimated_ram_bytes=int(4.8 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/resemble-ai/chatterbox",
     ),
     CatalogModelEntry(
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
@@ -295,6 +310,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(3.5 * GIB),
         estimated_ram_bytes=int(6.5 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/QwenLM/Qwen3-TTS",
     ),
     CatalogModelEntry(
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
@@ -308,6 +324,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(3.5 * GIB),
         estimated_ram_bytes=int(6.5 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/QwenLM/Qwen3-TTS",
     ),
     CatalogModelEntry(
         repo_id="SWivid/F5-TTS",
@@ -321,6 +338,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(1.4 * GIB),
         estimated_ram_bytes=int(2.8 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/SWivid/F5-TTS",
     ),
     CatalogModelEntry(
         repo_id="fishaudio/openaudio-s1-mini",
@@ -334,6 +352,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(1.8 * GIB),
         estimated_ram_bytes=int(3.4 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/fishaudio/fish-speech",
     ),
     CatalogModelEntry(
         repo_id="FunAudioLLM/CosyVoice2-0.5B",
@@ -347,6 +366,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=int(1.6 * GIB),
         estimated_ram_bytes=int(3.0 * GIB),
         tags=["text-to-speech"],
+        github_url="https://github.com/FunAudioLLM/CosyVoice",
     ),
     CatalogModelEntry(
         repo_id="mlx-community/whisper-large-v3-turbo",
@@ -362,6 +382,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         featured=True,
         required_accelerators=["mlx"],
         tags=["automatic-speech-recognition", "mlx"],
+        github_url="https://github.com/Blaizzy/mlx-audio",
     ),
     CatalogModelEntry(
         repo_id="Systran/faster-whisper-large-v3",
@@ -376,6 +397,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(4.8 * GIB),
         featured=True,
         tags=["automatic-speech-recognition"],
+        github_url="https://github.com/SYSTRAN/faster-whisper",
     ),
     CatalogModelEntry(
         repo_id="Systran/faster-whisper-small",
@@ -389,6 +411,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=500 * MIB,
         estimated_ram_bytes=int(1.2 * GIB),
         tags=["automatic-speech-recognition"],
+        github_url="https://github.com/SYSTRAN/faster-whisper",
     ),
     CatalogModelEntry(
         repo_id="openai/whisper-large-v3-turbo",
@@ -403,6 +426,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(3.8 * GIB),
         hide_if_accelerators=["mlx"],
         tags=["automatic-speech-recognition"],
+        github_url="https://github.com/openai/whisper",
     ),
 ]
 
@@ -646,6 +670,7 @@ def get_compatible_catalog(
                 "estimated_disk_bytes": entry.estimated_disk_bytes,
                 "estimated_ram_bytes": entry.estimated_ram_bytes,
                 "featured": entry.featured,
+                "github_url": entry.github_url,
                 "compatibility": compat.model_dump(),
             }
         )
