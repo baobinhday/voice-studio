@@ -1,5 +1,15 @@
+import { type ReactNode } from "react";
 import { Button, Chip, Spinner } from "@heroui/react";
-import { Archive, Download, FileText, FolderDown, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Archive,
+  ChevronRight,
+  Download,
+  FileText,
+  Film,
+  FolderDown,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 
 import { useT } from "../../app/i18n";
 import {
@@ -41,13 +51,14 @@ export interface DubQueueItem {
 
 interface DubQueuePanelProps {
   items: DubQueueItem[];
-  activeItemId: string;
+  expandedItemId: string | null;
   isQueueRunning: boolean;
   activeRunningItemId: string | null;
   dubProgress?: ProductionJobProgress;
   isBundlingZip: boolean;
   isSavingFolder: boolean;
-  onSelectItem: (id: string) => void;
+  onToggleExpand: (id: string) => void;
+  renderExpandedContent: (item: DubQueueItem) => ReactNode;
   onDownloadItem: (item: DubQueueItem) => void;
   onRetryItem: (itemId: string) => void;
   onRemoveItem: (itemId: string) => void;
@@ -66,13 +77,14 @@ function formatDurationShort(sec: number): string {
 
 export function DubQueuePanel({
   items,
-  activeItemId,
+  expandedItemId,
   isQueueRunning,
   activeRunningItemId,
   dubProgress,
   isBundlingZip,
   isSavingFolder,
-  onSelectItem,
+  onToggleExpand,
+  renderExpandedContent,
   onDownloadItem,
   onRetryItem,
   onRemoveItem,
@@ -86,8 +98,9 @@ export function DubQueuePanel({
   const errorCount = items.filter((item) => item.status === "error").length;
 
   return (
-    <div className="rounded-xl border border-separator bg-surface-secondary/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator px-3.5 py-2.5">
+    <div className="space-y-3">
+      {/* Queue Summary & Batch Export Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/50 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-foreground">
             {t("dubQueueTitle")} ({doneCount}/{items.length})
@@ -147,9 +160,10 @@ export function DubQueuePanel({
         </div>
       </div>
 
-      <div className="max-h-56 divide-y divide-separator overflow-y-auto p-1.5">
+      {/* Single-Open Accordion SRT Cards */}
+      <div className="space-y-2.5">
         {items.map((item, idx) => {
-          const isActive = item.id === activeItemId;
+          const isExpanded = item.id === expandedItemId;
           const isRunning = item.status === "running";
           const isQueued = item.status === "queued";
           const isDone = item.status === "done" && Boolean(item.result);
@@ -166,107 +180,140 @@ export function DubQueuePanel({
           return (
             <div
               key={item.id}
-              className={`flex items-center gap-2 rounded-lg px-2.5 py-2 transition-colors ${
-                isActive ? "bg-accent/10" : "hover:bg-surface-secondary"
+              className={`overflow-hidden rounded-xl border transition-colors ${
+                isExpanded
+                  ? "border-accent/55 bg-surface shadow-xs"
+                  : "border-separator bg-surface hover:border-field-border-hover"
               }`}
             >
-              <button
-                type="button"
-                onClick={() => onSelectItem(item.id)}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none"
+              <div
+                className={`flex items-center gap-2 px-3 py-2.5 ${
+                  isExpanded ? "bg-accent/[0.04]" : ""
+                }`}
               >
-                <span className="w-5 shrink-0 font-mono text-[11px] font-semibold text-muted tabular-nums">
-                  #{idx + 1}
-                </span>
-                <FileText
-                  className={`h-4 w-4 shrink-0 ${isActive ? "text-accent" : "text-muted"}`}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`truncate text-xs ${
-                        isActive ? "font-semibold text-accent" : "font-medium text-foreground"
-                      }`}
-                    >
-                      {item.name}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-muted tabular-nums">
-                      ({item.cues.length})
-                    </span>
-                  </div>
-                  {isError && item.error && (
-                    <p className="truncate text-[11px] text-danger">{item.error}</p>
-                  )}
-                </div>
-              </button>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                {isRunning ? (
-                  <Chip size="sm" variant="soft" color="accent">
-                    <span className="inline-flex items-center gap-1">
-                      <Spinner size="sm" className="h-3 w-3" />
-                      {runningDetail
-                        ? `${t("dubQueueStatusRunning")} ${runningDetail}`
-                        : t("dubQueueStatusRunning")}
-                    </span>
-                  </Chip>
-                ) : isQueued ? (
-                  <Chip size="sm" variant="soft" color="default">
-                    {t("dubQueueStatusQueued")}
-                  </Chip>
-                ) : isDone && item.result ? (
-                  <Chip size="sm" variant="soft" color="success">
-                    {t("dubQueueStatusDone")} · {formatDurationShort(item.result.duration_sec)}
-                  </Chip>
-                ) : isError ? (
-                  <Chip size="sm" variant="soft" color="danger">
-                    {t("dubQueueStatusError")}
-                  </Chip>
-                ) : (
-                  <Chip size="sm" variant="soft" color="default">
-                    {t("dubQueueStatusIdle")}
-                  </Chip>
-                )}
-
-                {isDone && (
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
-                    aria-label={t("downloadAudio")}
-                    onPress={() => onDownloadItem(item)}
-                    className="h-7 w-7 min-w-7 text-accent"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-
-                {(isDone || isError) && (
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
-                    aria-label={t("dubQueueRetryBtn")}
-                    isDisabled={isQueueRunning}
-                    onPress={() => onRetryItem(item.id)}
-                    className="h-7 w-7 min-w-7 text-muted hover:text-foreground"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t("deleteBtn")}
-                  isDisabled={isRunning}
-                  onPress={() => onRemoveItem(item.id)}
-                  className="h-7 w-7 min-w-7 text-muted hover:text-danger"
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  onClick={() => onToggleExpand(item.id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+                  <ChevronRight
+                    className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
+                      isExpanded ? "rotate-90 text-accent" : ""
+                    }`}
+                  />
+                  <Chip
+                    size="sm"
+                    variant="soft"
+                    color={isExpanded ? "accent" : "default"}
+                    className="shrink-0 font-mono"
+                  >
+                    #{idx + 1}
+                  </Chip>
+                  <FileText
+                    className={`h-4 w-4 shrink-0 ${isExpanded ? "text-accent" : "text-muted"}`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`truncate text-sm ${
+                          isExpanded ? "font-semibold text-accent" : "font-medium text-foreground"
+                        }`}
+                      >
+                        {item.name}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted tabular-nums">
+                        ({item.cues.length})
+                      </span>
+                      {item.video && (
+                        <Chip size="sm" variant="soft" color="accent">
+                          <span className="inline-flex items-center gap-1">
+                            <Film className="h-3 w-3" />
+                            {item.video.name}
+                          </span>
+                        </Chip>
+                      )}
+                    </div>
+                    {isError && item.error && (
+                      <p className="truncate text-[11px] text-danger">{item.error}</p>
+                    )}
+                  </div>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {isRunning ? (
+                    <Chip size="sm" variant="soft" color="accent">
+                      <span className="inline-flex items-center gap-1">
+                        <Spinner size="sm" className="h-3 w-3" />
+                        {runningDetail
+                          ? `${t("dubQueueStatusRunning")} ${runningDetail}`
+                          : t("dubQueueStatusRunning")}
+                      </span>
+                    </Chip>
+                  ) : isQueued ? (
+                    <Chip size="sm" variant="soft" color="default">
+                      {t("dubQueueStatusQueued")}
+                    </Chip>
+                  ) : isDone && item.result ? (
+                    <Chip size="sm" variant="soft" color="success">
+                      {t("dubQueueStatusDone")} · {formatDurationShort(item.result.duration_sec)}
+                    </Chip>
+                  ) : isError ? (
+                    <Chip size="sm" variant="soft" color="danger">
+                      {t("dubQueueStatusError")}
+                    </Chip>
+                  ) : (
+                    <Chip size="sm" variant="soft" color="default">
+                      {t("dubQueueStatusIdle")}
+                    </Chip>
+                  )}
+
+                  {isDone && (
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("downloadAudio")}
+                      onPress={() => onDownloadItem(item)}
+                      className="h-7 w-7 min-w-7 text-accent"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+
+                  {(isDone || isError) && (
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("dubQueueRetryBtn")}
+                      isDisabled={isQueueRunning}
+                      onPress={() => onRetryItem(item.id)}
+                      className="h-7 w-7 min-w-7 text-muted hover:text-foreground"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t("deleteBtn")}
+                    isDisabled={isRunning}
+                    onPress={() => onRemoveItem(item.id)}
+                    className="h-7 w-7 min-w-7 text-muted hover:text-danger"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
+
+              {isExpanded && (
+                <div className="space-y-3 border-t border-separator bg-surface-secondary/25 p-3.5">
+                  {renderExpandedContent(item)}
+                </div>
+              )}
             </div>
           );
         })}

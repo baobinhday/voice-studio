@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -308,6 +308,7 @@ export function DubbingPage() {
     createSampleQueueItem(locale),
   ]);
   const [activeItemId, setActiveItemId] = useState<string>(() => "");
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(() => null);
   const queueItemsRef = useRef<DubQueueItem[]>(queueItems);
   queueItemsRef.current = queueItems;
 
@@ -338,7 +339,6 @@ export function DubbingPage() {
   const rawSrtText = activeItem?.rawSrtText ?? "";
   const cues = activeItem?.cues ?? [];
   const selectedVideo = activeItem?.video ?? null;
-  const dubResult = activeItem?.result ?? null;
 
   const updateQueueItem = (
     itemId: string,
@@ -475,6 +475,7 @@ export function DubbingPage() {
           return onlySample ? [nextItem] : [...prev, nextItem];
         });
         setActiveItemId(targetId);
+        setExpandedItemId(targetId);
         setViewMode("cues");
         setVisibleCount(CUE_PAGE_SIZE);
       })
@@ -516,6 +517,7 @@ export function DubbingPage() {
         return onlyUntouchedSample ? parsedItems : [...prev, ...parsedItems];
       });
       setActiveItemId(firstId);
+      setExpandedItemId(firstId);
       setVisibleCount(CUE_PAGE_SIZE);
       setTimingFilter("all");
       setViewMode("cues");
@@ -636,7 +638,6 @@ export function DubbingPage() {
       if (!currentItem) continue;
 
       setActiveRunningItemId(itemId);
-      setActiveItemId(itemId);
       updateQueueItem(itemId, (item) => ({
         ...item,
         status: "running",
@@ -835,39 +836,19 @@ export function DubbingPage() {
     }
   };
 
-  const timingMap = useMemo(() => {
-    const map = new Map<number, DubTimingReportItem>();
-    for (const item of dubResult?.timing_report ?? []) {
-      map.set(item.index, item);
-    }
-    return map;
-  }, [dubResult]);
-
-  const timingSummary = useMemo(() => {
-    let onTime = 0;
-    let spedUp = 0;
-    let drifted = 0;
-    for (const item of dubResult?.timing_report ?? []) {
-      if (item.drift_sec > 0.1) drifted += 1;
-      else onTime += 1;
-      if (item.tempo > 1.02) spedUp += 1;
-    }
-    return { onTime, spedUp, drifted };
-  }, [dubResult]);
-
-  const filteredCues = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return cues.filter((cue) => {
-      if (q && !cue.text.toLowerCase().includes(q)) return false;
-      const report = timingMap.get(cue.index);
-      if (timingFilter === "spedUp") return Boolean(report && report.tempo > 1.02);
-      if (timingFilter === "drifted") return Boolean(report && report.drift_sec > 0.1);
-      return true;
-    });
-  }, [cues, searchQuery, timingFilter, timingMap]);
-
-  const displayedCues = filteredCues.slice(0, visibleCount);
-  const hasMoreCues = filteredCues.length > visibleCount;
+function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
+  const byIndex = new Map<number, DubTimingReportItem>();
+  let onTime = 0;
+  let spedUp = 0;
+  let drifted = 0;
+  for (const rep of reportList ?? []) {
+    byIndex.set(rep.index, rep);
+    if (rep.drift_sec > 0.1) drifted += 1;
+    else onTime += 1;
+    if (rep.tempo > 1.02) spedUp += 1;
+  }
+  return { byIndex, onTime, spedUp, drifted };
+}
 
   const defaultVoiceName = (() => {
     if (!defaultVoiceId) return null;
@@ -916,6 +897,369 @@ export function DubbingPage() {
     queueItems.length > 1
       ? queueItems.some((item) => item.cues.length > 0 || item.rawSrtText.trim().length > 0)
       : cues.length > 0 || rawSrtText.trim().length > 0;
+
+  const renderItemOutput = (item: DubQueueItem) => {
+    const res = item.result;
+    if (!res) return null;
+
+    const { onTime: itemOnTime, spedUp: itemSpedUp, drifted: itemDrifted } =
+      summarizeTimingReport(res.timing_report);
+
+    return (
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Chip size="sm" variant="soft" color="success">
+              {t("dubSummaryOnTime").replace("{count}", String(itemOnTime))}
+            </Chip>
+            {itemSpedUp > 0 && (
+              <Chip size="sm" variant="soft" color="warning">
+                {t("dubSummarySpedUp").replace("{count}", String(itemSpedUp))}
+              </Chip>
+            )}
+            {itemDrifted > 0 && (
+              <Chip size="sm" variant="soft" color="danger">
+                {t("dubSummaryDrifted").replace("{count}", String(itemDrifted))}
+              </Chip>
+            )}
+          </div>
+
+          {res.is_video && (
+            <Button
+              variant="primary"
+              size="sm"
+              onPress={() =>
+                downloadEngineFile(
+                  `${baseUrl}${res.video_url || res.audio_url}`,
+                  res.download_filename || res.filename || "dubbed.mp4",
+                ).catch((err) => {
+                  toast.danger(t("toastErrorTitle"), {
+                    description: err instanceof Error ? err.message : String(err),
+                    timeout: 6000,
+                  });
+                })
+              }
+            >
+              <Download className="h-4 w-4" />
+              {t("dubDownloadVideoBtn")}
+            </Button>
+          )}
+        </div>
+
+        {res.is_video ? (
+          <video
+            controls
+            src={`${baseUrl}${res.video_url || res.audio_url}`}
+            className="max-h-52 w-full rounded-xl bg-black"
+          />
+        ) : (
+          <AudioPlayerBar
+            variant="docked"
+            src={`${baseUrl}${res.audio_url}`}
+            title={!item.isSample ? item.name : t("navDubbing")}
+            subtitle={`${res.duration_sec.toFixed(1)}s`}
+            downloadName={res.download_filename || res.filename}
+          />
+        )}
+      </div>
+    );
+  };
+
+  const renderItemWorkbench = (item: DubQueueItem, boundedScroll: boolean) => {
+    const { byIndex: itemTimingMap, spedUp: itemSpedUp, drifted: itemDrifted } =
+      summarizeTimingReport(item.result?.timing_report);
+    const q = searchQuery.trim().toLowerCase();
+    const itemFilteredCues = item.cues.filter((cue) => {
+      if (q && !cue.text.toLowerCase().includes(q)) return false;
+      const rep = itemTimingMap.get(cue.index);
+      if (timingFilter === "spedUp") return Boolean(rep && rep.tempo > 1.02);
+      if (timingFilter === "drifted") return Boolean(rep && rep.drift_sec > 0.1);
+      return true;
+    });
+    const itemDisplayedCues = itemFilteredCues.slice(0, visibleCount);
+    const itemHasMoreCues = itemFilteredCues.length > visibleCount;
+
+    return (
+      <div className="space-y-3">
+        {item.video && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/50 px-3.5 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Film className="h-4 w-4 shrink-0 text-accent" />
+              <span className="truncate font-medium text-foreground">{item.video.name}</span>
+              <Chip size="sm" variant="soft" color="default">
+                {formatBytes(item.video.size)}
+              </Chip>
+              <Chip size="sm" variant="soft" color="accent">
+                {t("sttDirectLocalBadge")}
+              </Chip>
+            </div>
+            <Button
+              isIconOnly
+              variant="ghost"
+              aria-label={t("dubRemoveVideoBtn")}
+              onPress={() => {
+                updateQueueItem(item.id, (prev) => ({
+                  ...prev,
+                  video: null,
+                  result: null,
+                }));
+                if (outputFormat === "mp4") setOutputFormat("wav");
+              }}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
+
+        {viewMode === "raw" ? (
+          <div className="flex flex-col gap-3">
+            <TextArea
+              rows={boundedScroll ? 8 : 12}
+              fullWidth
+              variant="secondary"
+              aria-label="SRT subtitle text"
+              value={item.rawSrtText}
+              onChange={(e) =>
+                updateQueueItem(item.id, (prev) => ({
+                  ...prev,
+                  rawSrtText: e.target.value,
+                }))
+              }
+              className="flex-1 font-mono text-xs leading-relaxed"
+            />
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                isPending={parseSrtMut.isPending}
+                onPress={() => parseSrtTextIntoItem(item.id, item.rawSrtText, true)}
+              >
+                {t("parseSrtBtn")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="relative min-w-52 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted" />
+                <Input
+                  fullWidth
+                  variant="secondary"
+                  aria-label={t("dubSearchCuesPlaceholder")}
+                  placeholder={t("dubSearchCuesPlaceholder")}
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setVisibleCount(CUE_PAGE_SIZE);
+                  }}
+                  className="pl-9"
+                />
+              </div>
+
+              {itemTimingMap.size > 0 && (
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: "all", label: t("dubFilterAll") },
+                      { id: "spedUp", label: `${t("dubFilterSpedUp")} (${itemSpedUp})` },
+                      { id: "drifted", label: `${t("dubFilterDrifted")} (${itemDrifted})` },
+                    ] as const
+                  ).map((f) => (
+                    <Button
+                      key={f.id}
+                      variant={timingFilter === f.id ? "primary" : "secondary"}
+                      onPress={() => {
+                        setTimingFilter(f.id);
+                        setVisibleCount(CUE_PAGE_SIZE);
+                      }}
+                    >
+                      {f.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
+
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  const lastEnd = item.cues.length > 0 ? item.cues[item.cues.length - 1].end_sec : 0;
+                  const nextIdx = item.cues.length > 0 ? item.cues[item.cues.length - 1].index + 1 : 1;
+                  updateQueueItem(item.id, (prev) => ({
+                    ...prev,
+                    cues: [
+                      ...prev.cues,
+                      {
+                        index: nextIdx,
+                        start_sec: Number((lastEnd + 0.3).toFixed(2)),
+                        end_sec: Number((lastEnd + 2.8).toFixed(2)),
+                        text: "",
+                        voice_id: null,
+                        speed: 1.0,
+                      },
+                    ],
+                  }));
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                {t("dubAddCueBtn")}
+              </Button>
+            </div>
+
+            {item.cues.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-separator py-10 text-center text-xs text-muted">
+                {t("dubEmptyCues")}
+              </div>
+            ) : (
+              <div
+                className={
+                  boundedScroll ? "max-h-[44vh] space-y-2 overflow-y-auto pr-1" : "space-y-2"
+                }
+              >
+                {itemDisplayedCues.map((entry) => {
+                  const cuePos = item.cues.findIndex((c) => c.index === entry.index);
+                  const report = itemTimingMap.get(entry.index);
+                  const isPlayingThis = previewingCueIndex === entry.index;
+                  return (
+                    <div
+                      key={entry.index}
+                      className="space-y-2 rounded-xl border border-separator bg-surface p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-muted">
+                          <span className="font-semibold text-foreground">#{entry.index}</span>
+                          <span>
+                            {formatCueTimestamp(entry.start_sec)} →{" "}
+                            {formatCueTimestamp(entry.end_sec)}
+                          </span>
+                          <span>({(entry.end_sec - entry.start_sec).toFixed(1)}s)</span>
+                          {report && report.tempo > 1.02 && (
+                            <Chip size="sm" variant="soft" color="warning">
+                              {report.tempo}x
+                            </Chip>
+                          )}
+                          {report && report.drift_sec > 0.1 && (
+                            <Chip size="sm" variant="soft" color="danger">
+                              +{report.drift_sec}s
+                            </Chip>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <VoiceProfilePicker
+                            variant="compact"
+                            surface="secondary"
+                            className="w-48"
+                            label={t("selectVoice")}
+                            value={entry.voice_id ?? "__inherit__"}
+                            defaultOptionValue="__inherit__"
+                            defaultOptionLabel={inheritVoiceLabel}
+                            inheritedVoiceValue={defaultVoiceId}
+                            onChange={(val) => {
+                              if (cuePos === -1) return;
+                              updateQueueItem(item.id, (prev) => {
+                                const next = [...prev.cues];
+                                next[cuePos] = {
+                                  ...entry,
+                                  voice_id: val === "__inherit__" || !val ? null : val,
+                                };
+                                return { ...prev, cues: next };
+                              });
+                            }}
+                            modelId={activeModelId}
+                            presetVoices={presetVoices}
+                            savedVoices={voices}
+                          />
+
+                          <Button
+                            isIconOnly
+                            variant="secondary"
+                            aria-label={t("dubPreviewCue")}
+                            isDisabled={!activeModelId || !entry.text.trim()}
+                            isPending={previewCueMut.isPending && isPlayingThis}
+                            onPress={() => {
+                              if (isPlayingThis && previewAudioRef.current && !previewAudioRef.current.paused) {
+                                previewAudioRef.current.pause();
+                                setPreviewingCueIndex(null);
+                                return;
+                              }
+                              previewCueMut.mutate(entry);
+                            }}
+                          >
+                            {isPlayingThis && !previewCueMut.isPending ? (
+                              <Pause className="h-4 w-4" />
+                            ) : (
+                              <Play className="h-4 w-4" />
+                            )}
+                          </Button>
+
+                          <Button
+                            isIconOnly
+                            variant="ghost"
+                            aria-label={t("deleteBtn")}
+                            onPress={() =>
+                              updateQueueItem(item.id, (prev) => ({
+                                ...prev,
+                                cues: prev.cues.filter((c) => c.index !== entry.index),
+                              }))
+                            }
+                            className="text-danger"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <Input
+                        fullWidth
+                        variant="secondary"
+                        value={entry.text}
+                        onChange={(e) => {
+                          if (cuePos === -1) return;
+                          updateQueueItem(item.id, (prev) => {
+                            const next = [...prev.cues];
+                            next[cuePos] = { ...entry, text: e.target.value };
+                            return { ...prev, cues: next };
+                          });
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+
+                {itemHasMoreCues && (
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    onPress={() =>
+                      setVisibleCount((prev) =>
+                        Math.min(prev + CUE_PAGE_SIZE, itemFilteredCues.length),
+                      )
+                    }
+                  >
+                    {t("sttShowMoreSegments")
+                      .replace(
+                        "{step}",
+                        String(Math.min(CUE_PAGE_SIZE, itemFilteredCues.length - visibleCount)),
+                      )
+                      .replace("{shown}", String(itemDisplayedCues.length))
+                      .replace("{total}", String(itemFilteredCues.length))}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {boundedScroll && item.result && (
+          <div className="rounded-xl border border-separator bg-surface p-3">
+            {renderItemOutput(item)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const activeRunningItem = queueItems.find((item) => item.id === activeRunningItemId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -1010,20 +1354,24 @@ export function DubbingPage() {
 
         {/* Workspace Scroll Content */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
-          {queueItems.length > 1 && (
+          {queueItems.length > 1 ? (
             <DubQueuePanel
               items={queueItems}
-              activeItemId={resolvedActiveId}
+              expandedItemId={expandedItemId}
               isQueueRunning={isQueueRunning}
               activeRunningItemId={activeRunningItemId}
               dubProgress={dubProgress}
               isBundlingZip={downloadAllZipMut.isPending}
               isSavingFolder={saveAllFolderMut.isPending}
-              onSelectItem={(id) => {
-                setActiveItemId(id);
-                setTimingFilter("all");
-                setVisibleCount(CUE_PAGE_SIZE);
+              onToggleExpand={(id) => {
+                setExpandedItemId((prev) => (prev === id ? null : id));
+                if (resolvedActiveId !== id) {
+                  setActiveItemId(id);
+                  setTimingFilter("all");
+                  setVisibleCount(CUE_PAGE_SIZE);
+                }
               }}
+              renderExpandedContent={(item) => renderItemWorkbench(item, true)}
               onDownloadItem={(item) => {
                 if (!item.result) return;
                 const url = `${baseUrl}${item.result.video_url || item.result.audio_url}`;
@@ -1043,11 +1391,13 @@ export function DubbingPage() {
                   if (next.length === 0) {
                     const fresh = createSampleQueueItem(locale);
                     setActiveItemId(fresh.id);
+                    setExpandedItemId(null);
                     return [fresh];
                   }
                   if (itemId === resolvedActiveId) {
                     setActiveItemId(next[0].id);
                   }
+                  setExpandedItemId((curr) => (curr === itemId ? next[0].id : curr));
                   return next;
                 });
               }}
@@ -1057,319 +1407,19 @@ export function DubbingPage() {
                 const fresh = createSampleQueueItem(locale);
                 setQueueItems([fresh]);
                 setActiveItemId(fresh.id);
+                setExpandedItemId(null);
                 setTimingFilter("all");
               }}
             />
-          )}
-
-          {selectedVideo && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/50 px-3.5 py-2.5 text-xs">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Film className="h-4 w-4 shrink-0 text-accent" />
-                <span className="truncate font-medium text-foreground">{selectedVideo.name}</span>
-                <Chip size="sm" variant="soft" color="default">
-                  {formatBytes(selectedVideo.size)}
-                </Chip>
-                <Chip size="sm" variant="soft" color="accent">
-                  {t("sttDirectLocalBadge")}
-                </Chip>
-              </div>
-              <Button
-                isIconOnly
-                variant="ghost"
-                aria-label={t("dubRemoveVideoBtn")}
-                onPress={() => {
-                  setActiveVideo(null);
-                  if (outputFormat === "mp4") setOutputFormat("wav");
-                }}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          )}
-
-          {viewMode === "raw" ? (
-            <div className="flex flex-1 flex-col gap-3">
-              <TextArea
-                rows={12}
-                fullWidth
-                variant="secondary"
-                aria-label="SRT subtitle text"
-                value={rawSrtText}
-                onChange={(e) => setActiveRawSrt(e.target.value)}
-                className="flex-1 font-mono text-xs leading-relaxed"
-              />
-              <div className="flex justify-end">
-                <Button
-                  variant="secondary"
-                  isPending={parseSrtMut.isPending}
-                  onPress={() => parseSrtMut.mutate()}
-                >
-                  {t("parseSrtBtn")}
-                </Button>
-              </div>
-            </div>
           ) : (
-            <div className="space-y-3">
-              {/* Search + Timing Filters + Add Cue */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative min-w-52 flex-1">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <Input
-                    fullWidth
-                    variant="secondary"
-                    aria-label={t("dubSearchCuesPlaceholder")}
-                    placeholder={t("dubSearchCuesPlaceholder")}
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      setVisibleCount(CUE_PAGE_SIZE);
-                    }}
-                    className="pl-9"
-                  />
-                </div>
-
-                {timingMap.size > 0 && (
-                  <div className="flex items-center gap-1">
-                    {(
-                      [
-                        { id: "all", label: t("dubFilterAll") },
-                        { id: "spedUp", label: `${t("dubFilterSpedUp")} (${timingSummary.spedUp})` },
-                        { id: "drifted", label: `${t("dubFilterDrifted")} (${timingSummary.drifted})` },
-                      ] as const
-                    ).map((f) => (
-                      <Button
-                        key={f.id}
-                        variant={timingFilter === f.id ? "primary" : "secondary"}
-                        onPress={() => {
-                          setTimingFilter(f.id);
-                          setVisibleCount(CUE_PAGE_SIZE);
-                        }}
-                      >
-                        {f.label}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-
-                <Button
-                  variant="secondary"
-                  onPress={() => {
-                    const lastEnd = cues.length > 0 ? cues[cues.length - 1].end_sec : 0;
-                    const nextIdx = cues.length > 0 ? cues[cues.length - 1].index + 1 : 1;
-                    setActiveCues([
-                      ...cues,
-                      {
-                        index: nextIdx,
-                        start_sec: Number((lastEnd + 0.3).toFixed(2)),
-                        end_sec: Number((lastEnd + 2.8).toFixed(2)),
-                        text: "",
-                        voice_id: null,
-                        speed: 1.0,
-                      },
-                    ]);
-                  }}
-                >
-                  <Plus className="h-4 w-4" />
-                  {t("dubAddCueBtn")}
-                </Button>
-              </div>
-
-              {cues.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-separator py-12 text-center text-xs text-muted">
-                  {t("dubEmptyCues")}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {displayedCues.map((entry) => {
-                    const cuePos = cues.findIndex((c) => c.index === entry.index);
-                    const report = timingMap.get(entry.index);
-                    const isPlayingThis = previewingCueIndex === entry.index;
-                    return (
-                      <div
-                        key={entry.index}
-                        className="space-y-2 rounded-xl border border-separator bg-surface p-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-muted">
-                            <span className="font-semibold text-foreground">#{entry.index}</span>
-                            <span>
-                              {formatCueTimestamp(entry.start_sec)} →{" "}
-                              {formatCueTimestamp(entry.end_sec)}
-                            </span>
-                            <span>({(entry.end_sec - entry.start_sec).toFixed(1)}s)</span>
-                            {report && report.tempo > 1.02 && (
-                              <Chip size="sm" variant="soft" color="warning">
-                                {report.tempo}x
-                              </Chip>
-                            )}
-                            {report && report.drift_sec > 0.1 && (
-                              <Chip size="sm" variant="soft" color="danger">
-                                +{report.drift_sec}s
-                              </Chip>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <VoiceProfilePicker
-                              variant="compact"
-                              surface="secondary"
-                              className="w-48"
-                              label={t("selectVoice")}
-                              value={entry.voice_id ?? "__inherit__"}
-                              defaultOptionValue="__inherit__"
-                              defaultOptionLabel={inheritVoiceLabel}
-                              inheritedVoiceValue={defaultVoiceId}
-                              onChange={(val) => {
-                                if (cuePos === -1) return;
-                                const next = [...cues];
-                                next[cuePos] = {
-                                  ...entry,
-                                  voice_id: val === "__inherit__" || !val ? null : val,
-                                };
-                                setActiveCues(next);
-                              }}
-                              modelId={activeModelId}
-                              presetVoices={presetVoices}
-                              savedVoices={voices}
-                            />
-
-                            <Button
-                              isIconOnly
-                              variant="secondary"
-                              aria-label={t("dubPreviewCue")}
-                              isDisabled={!activeModelId || !entry.text.trim()}
-                              isPending={previewCueMut.isPending && isPlayingThis}
-                              onPress={() => {
-                                if (isPlayingThis && previewAudioRef.current && !previewAudioRef.current.paused) {
-                                  previewAudioRef.current.pause();
-                                  setPreviewingCueIndex(null);
-                                  return;
-                                }
-                                previewCueMut.mutate(entry);
-                              }}
-                            >
-                              {isPlayingThis && !previewCueMut.isPending ? (
-                                <Pause className="h-4 w-4" />
-                              ) : (
-                                <Play className="h-4 w-4" />
-                              )}
-                            </Button>
-
-                            <Button
-                              isIconOnly
-                              variant="ghost"
-                              aria-label={t("deleteBtn")}
-                              onPress={() =>
-                                setActiveCues(cues.filter((c) => c.index !== entry.index))
-                              }
-                              className="text-danger"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </div>
-
-                        <Input
-                          fullWidth
-                          variant="secondary"
-                          value={entry.text}
-                          onChange={(e) => {
-                            if (cuePos === -1) return;
-                            const next = [...cues];
-                            next[cuePos] = { ...entry, text: e.target.value };
-                            setActiveCues(next);
-                          }}
-                        />
-                      </div>
-                    );
-                  })}
-
-                  {hasMoreCues && (
-                    <Button
-                      variant="secondary"
-                      fullWidth
-                      onPress={() =>
-                        setVisibleCount((prev) =>
-                          Math.min(prev + CUE_PAGE_SIZE, filteredCues.length),
-                        )
-                      }
-                    >
-                      {t("sttShowMoreSegments")
-                        .replace(
-                          "{step}",
-                          String(Math.min(CUE_PAGE_SIZE, filteredCues.length - visibleCount)),
-                        )
-                        .replace("{shown}", String(displayedCues.length))
-                        .replace("{total}", String(filteredCues.length))}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
+            activeItem && renderItemWorkbench(activeItem, false)
           )}
         </div>
 
-        {/* Docked Output Strip */}
-        {dubResult && (
-          <div className="shrink-0 space-y-2.5 border-t border-separator bg-surface px-6 py-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Chip size="sm" variant="soft" color="success">
-                  {t("dubSummaryOnTime").replace("{count}", String(timingSummary.onTime))}
-                </Chip>
-                {timingSummary.spedUp > 0 && (
-                  <Chip size="sm" variant="soft" color="warning">
-                    {t("dubSummarySpedUp").replace("{count}", String(timingSummary.spedUp))}
-                  </Chip>
-                )}
-                {timingSummary.drifted > 0 && (
-                  <Chip size="sm" variant="soft" color="danger">
-                    {t("dubSummaryDrifted").replace("{count}", String(timingSummary.drifted))}
-                  </Chip>
-                )}
-              </div>
-
-              {dubResult.is_video && (
-                <Button
-                  variant="primary"
-                  onPress={() =>
-                    downloadEngineFile(
-                      `${baseUrl}${dubResult.video_url || dubResult.audio_url}`,
-                      dubResult.download_filename || dubResult.filename || "dubbed.mp4",
-                    ).catch((err) => {
-                      toast.danger(t("toastErrorTitle"), {
-                        description: err instanceof Error ? err.message : String(err),
-                        timeout: 6000,
-                      });
-                    })
-                  }
-                >
-                  <Download className="h-4 w-4" />
-                  {t("dubDownloadVideoBtn")}
-                </Button>
-              )}
-            </div>
-
-            {dubResult.is_video ? (
-              <video
-                controls
-                src={`${baseUrl}${dubResult.video_url || dubResult.audio_url}`}
-                className="max-h-52 w-full rounded-xl bg-black"
-              />
-            ) : (
-              <AudioPlayerBar
-                variant="docked"
-                src={`${baseUrl}${dubResult.audio_url}`}
-                title={
-                  activeItem && !activeItem.isSample
-                    ? activeItem.name
-                    : t("navDubbing")
-                }
-                subtitle={`${dubResult.duration_sec.toFixed(1)}s`}
-                downloadName={dubResult.download_filename || dubResult.filename}
-              />
-            )}
+        {/* Docked Output Strip (Single-file mode; multi-file renders output inside each expanded card) */}
+        {queueItems.length === 1 && activeItem?.result && (
+          <div className="shrink-0 border-t border-separator bg-surface px-6 py-3.5">
+            {renderItemOutput(activeItem)}
           </div>
         )}
       </section>
@@ -1596,8 +1646,8 @@ export function DubbingPage() {
               </div>
               <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
                 <span>
-                  {queueItems.length > 1 && activeItem
-                    ? `${activeItem.name} · ${dubPendingLabel}`
+                  {queueItems.length > 1 && activeRunningItem
+                    ? `${activeRunningItem.name} · ${dubPendingLabel}`
                     : dubPendingLabel}
                 </span>
                 <span>{Math.round(dubProgress.progress * 100)}%</span>
