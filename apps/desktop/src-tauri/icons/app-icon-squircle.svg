@@ -5,7 +5,7 @@
       d="M444.5,92.9 Q512,54 579.5,92.9 L838.5,242.1 Q906,281 906,359 L906,665 Q906,743 838.5,781.9 L579.5,931.1 Q512,970 444.5,931.1 L185.5,781.9 Q118,743 118,665 L118,359 Q118,281 185.5,242.1 Z"
     />
 
-    <linearGradient id="squircleBg" x1="512" y1="56" x2="512" y2="968" gradientUnits="userSpaceOnUse">
+    <linearGradient id="squircleBg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" />
       <stop offset="100%" stop-color="#EAEEF5" />
     </linearGradient>
@@ -16,20 +16,20 @@
     </linearGradient>
   </defs>
 
-  <!-- Apple-style rounded squircle container -->
+  <!-- Apple HIG 824x824 rounded squircle container (80.5% of 1024 canvas) -->
   <rect
-    x="56"
-    y="56"
-    width="912"
-    height="912"
-    rx="205"
+    x="100"
+    y="100"
+    width="824"
+    height="824"
+    rx="185.4"
     fill="url(#squircleBg)"
     stroke="rgba(15, 23, 42, 0.08)"
-    stroke-width="4"
+    stroke-width="3"
   />
 
-  <!-- Scaled Voice Studio Indigo Hexagon (~82% of squircle height) -->
-  <g transform="translate(512 512) scale(0.82) translate(-512 -512)">
+  <!-- Scaled Voice Studio Indigo Hexagon (~88.3% of squircle height) -->
+  <g transform="translate(512 512) scale(0.83) translate(-512 -512)">
     <use href="#hexShape" fill="url(#accentIndigo)" />
     <g fill="#FFFFFF">
       <rect x="200" y="399" width="67" height="196" rx="33.5" />
