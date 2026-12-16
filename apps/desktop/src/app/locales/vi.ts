@@ -394,6 +394,7 @@ export const viDict: LocaleDict = {
   modelsInstallBtn: "Cài đặt",
   modelsInstalledBadge: "Đã cài",
   modelsDownloading: "Đang tải...",
+  modelsFinalizing: "Đang xác minh & lưu...",
   modelsEmptySearchTitle: "Không tìm thấy mô hình chạy mượt phù hợp",
   modelsEmptySearchHint: "Thử từ khóa ngắn gọn hơn hoặc tắt bộ lọc chạy mượt để xem thêm mô hình dung lượng lớn.",
   modelsShowHeavyBtn: "Hiện cả mô hình nặng",

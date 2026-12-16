@@ -963,7 +963,10 @@ export function ModelHubPage() {
                       size="sm"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <Label>{shortRepoName(dl.repo_id)}</Label>
+                        <Label>
+                          {shortRepoName(dl.repo_id)}
+                          {dl.status === "finalizing" ? ` · ${t("modelsFinalizing")}` : ""}
+                        </Label>
                         <span className="font-mono tabular-nums text-muted">
                           {pct}%{metrics ? ` · ${metrics}` : ""}
                         </span>
@@ -1424,7 +1427,11 @@ function ModelCardFooter({
           size="sm"
         >
           <div className="flex items-center justify-between text-[11px]">
-            <Label className="text-xs">{t("modelsDownloading")}</Label>
+            <Label className="text-xs">
+              {downloadState.status === "finalizing"
+                ? t("modelsFinalizing")
+                : t("modelsDownloading")}
+            </Label>
             <span className="font-mono font-medium tabular-nums text-foreground">{pct}%</span>
           </div>
           <ProgressBar.Track>

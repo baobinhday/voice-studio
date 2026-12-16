@@ -387,6 +387,7 @@ export const esDict: LocaleDict = {
   modelsInstallBtn: "Instalar",
   modelsInstalledBadge: "Instalado",
   modelsDownloading: "Descargando...",
+  modelsFinalizing: "Verificando y guardando...",
   modelsEmptySearchTitle: "No hay modelos fluidos que coincidan",
   modelsEmptySearchHint: "Prueba una palabra clave más corta o desactiva el filtro fluido para ver modelos pesados.",
   modelsShowHeavyBtn: "Incluir modelos pesados",

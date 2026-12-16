@@ -65,6 +65,8 @@ class PriorityJobQueue:
         self._active_task: asyncio.Task[dict[str, Any]] | None = None
         self._active_job_id: str | None = None
         self._runner_task: asyncio.Task[None] | None = None
+        self._bg_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        self._dedupe_index: dict[str, tuple[JobState, asyncio.Future[dict[str, Any]]]] = {}
 
     def start(self) -> None:
         """Start the background queue worker loop."""
@@ -81,6 +83,11 @@ class PriorityJobQueue:
             self._runner_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._runner_task
+        for bg_task in list(self._bg_tasks.values()):
+            if not bg_task.done():
+                bg_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await bg_task
 
     def list_jobs(self) -> list[dict[str, Any]]:
         """Return recent jobs sorted newest first."""
@@ -119,6 +126,71 @@ class PriorityJobQueue:
         self._event_bus.publish("job.status", state.to_dict())
         return state, future
 
+    def submit_background(
+        self,
+        job_type: str,
+        coro_factory: Callable[[], Awaitable[dict[str, Any]]],
+        *,
+        meta: dict[str, Any] | None = None,
+        dedupe_key: str | None = None,
+    ) -> tuple[JobState, asyncio.Future[dict[str, Any]]]:
+        """Run a background job concurrently outside the single inference queue worker."""
+        if dedupe_key and dedupe_key in self._dedupe_index:
+            existing_state, existing_future = self._dedupe_index[dedupe_key]
+            if existing_state.status in {"queued", "running"} and not existing_future.done():
+                return existing_state, existing_future
+
+        loop = asyncio.get_running_loop()
+        job_id = str(uuid4())
+        state = JobState(
+            id=job_id,
+            job_type=job_type,
+            priority=2,
+            status="running",
+            meta=dict(meta or {}),
+        )
+        self._jobs[job_id] = state
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        # Prevent "Future exception was never retrieved" when HTTP handlers don't await future.
+        future.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+        if dedupe_key:
+            self._dedupe_index[dedupe_key] = (state, future)
+        self._event_bus.publish("job.status", state.to_dict())
+
+        async def _run_bg() -> dict[str, Any]:
+            try:
+                if job_id in self._cancelled:
+                    state.status = "cancelled"
+                    if not future.done():
+                        future.cancel()
+                    return {}
+                result = await coro_factory()
+                state.status = "completed"
+                state.progress = 1.0
+                state.result = result
+                if not future.done():
+                    future.set_result(result)
+                return result
+            except asyncio.CancelledError:
+                state.status = "cancelled"
+                if not future.done():
+                    future.cancel()
+                raise
+            except Exception as exc:  # noqa: BLE001 - capture arbitrary job failure into JobState
+                state.status = "failed"
+                state.error_message = str(exc)
+                if not future.done():
+                    future.set_exception(exc)
+                return {}
+            finally:
+                self._bg_tasks.pop(job_id, None)
+                if dedupe_key and self._dedupe_index.get(dedupe_key, (None, None))[0] is state:
+                    self._dedupe_index.pop(dedupe_key, None)
+                self._event_bus.publish("job.status", state.to_dict())
+
+        self._bg_tasks[job_id] = asyncio.create_task(_run_bg(), name=f"bg-job-{job_type}-{job_id[:8]}")
+        return state, future
+
     def is_cancelled(self, job_id: str) -> bool:
         return job_id in self._cancelled
 
@@ -143,7 +215,10 @@ class PriorityJobQueue:
             return False
 
         self._cancelled.add(job_id)
-        if self._active_job_id == job_id and self._active_task and not self._active_task.done():
+        bg_task = self._bg_tasks.get(job_id)
+        if bg_task and not bg_task.done():
+            bg_task.cancel()
+        elif self._active_job_id == job_id and self._active_task and not self._active_task.done():
             self._active_task.cancel()
         else:
             state.status = "cancelled"

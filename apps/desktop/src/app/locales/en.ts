@@ -383,6 +383,7 @@ export const enDict = {
   modelsInstallBtn: "Install",
   modelsInstalledBadge: "Installed",
   modelsDownloading: "Downloading...",
+  modelsFinalizing: "Verifying & saving...",
   modelsEmptySearchTitle: "No smooth compatible models matched",
   modelsEmptySearchHint: "Try a shorter keyword or turn off the smooth filter to include heavier models.",
   modelsShowHeavyBtn: "Include heavy models",

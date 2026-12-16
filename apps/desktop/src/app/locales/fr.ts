@@ -387,6 +387,7 @@ export const frDict: LocaleDict = {
   modelsInstallBtn: "Installer",
   modelsInstalledBadge: "Installé",
   modelsDownloading: "Téléchargement...",
+  modelsFinalizing: "Vérification et enregistrement...",
   modelsEmptySearchTitle: "Aucun modèle fluide correspondant",
   modelsEmptySearchHint: "Essayez un mot-clé plus court ou désactivez le filtre fluide pour afficher les modèles lourds.",
   modelsShowHeavyBtn: "Inclure les modèles lourds",

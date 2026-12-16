@@ -388,13 +388,20 @@ export function TopNavBar() {
           <Button
             size="sm"
             variant="secondary"
+            aria-label={
+              downloadsList[0].status === "finalizing"
+                ? t("modelsFinalizing")
+                : t("modelsDownloading")
+            }
             onPress={() => setActiveTab("models")}
             className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-accent"
           >
             <Download className="h-3.5 w-3.5 animate-pulse" />
             <span className="max-w-28 truncate">{shortRepoName(downloadsList[0].repo_id)}</span>
             <span className="tabular-nums font-semibold">
-              {Math.round(downloadsList[0].progress * 100)}%
+              {downloadsList[0].status === "finalizing"
+                ? t("modelsFinalizing")
+                : `${Math.round(downloadsList[0].progress * 100)}%`}
             </span>
           </Button>
         )}

@@ -800,5 +800,264 @@ async def test_install_hf_model_job_attaches_repo_id_meta(
         await db.close()
 
 
+@pytest.mark.asyncio
+async def test_download_tracker_multi_file_http_sums_bars_without_premature_99() -> None:
+    import asyncio
+    import json
+
+    bus = EventBus()
+    received: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for raw in bus.subscribe():
+            if raw.startswith("event: download.progress"):
+                data_line = next(
+                    (ln for ln in raw.splitlines() if ln.startswith("data: ")),
+                    "",
+                )
+                received.append(json.loads(data_line[6:])["data"])
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0.02)
+
+    loop = asyncio.get_running_loop()
+    tracker = _DownloadProgressTracker(
+        repo_id="mock/http-multi",
+        revision_sha="main",
+        estimated_total_bytes=0,
+        event_bus=bus,
+        loop=loop,
+    )
+    tqdm_cls = _make_progress_tqdm_class(tracker)
+    files_bar = tqdm_cls(desc="Fetching 2 files", total=2, unit="it")
+    bar1 = tqdm_cls(desc="model-1.safetensors", total=500, unit="B")
+    bar2 = tqdm_cls(desc="model-2.safetensors", total=500, unit="B")
+
+    # Complete bar 1 while bar 2 hasn't finished yet -> must stay <= 0.95 & "downloading"
+    bar1.update(500)
+    files_bar.update(1)
+    await asyncio.sleep(0.04)
+    assert received
+    assert float(received[-1]["progress"]) <= 0.95
+    assert received[-1]["status"] == "downloading"
+
+    # Now finish bar 2 -> transitions cleanly to finalizing
+    bar2.update(500)
+    files_bar.update(1)
+    await asyncio.sleep(0.04)
+    assert float(received[-1]["progress"]) >= 0.95
+    assert received[-1]["status"] == "finalizing"
+
+    collector.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await collector
+
+
+@pytest.mark.asyncio
+async def test_download_tracker_xet_stages_and_finalizing() -> None:
+    import asyncio
+    import json
+
+    bus = EventBus()
+    received: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for raw in bus.subscribe():
+            if raw.startswith("event: download.progress"):
+                data_line = next(
+                    (ln for ln in raw.splitlines() if ln.startswith("data: ")),
+                    "",
+                )
+                received.append(json.loads(data_line[6:])["data"])
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0.02)
+
+    loop = asyncio.get_running_loop()
+    tracker = _DownloadProgressTracker(
+        repo_id="mock/xet-repo",
+        revision_sha="main",
+        estimated_total_bytes=1000,
+        event_bus=bus,
+        loop=loop,
+    )
+    tqdm_cls = _make_progress_tqdm_class(tracker)
+    transfer_bar = tqdm_cls(desc="Downloading bytes", total=1000, unit="B")
+    reconstruct_bar = tqdm_cls(desc="Reconstructing files", total=1000, unit="B")
+
+    transfer_bar.update(1000)
+    await asyncio.sleep(0.04)
+    assert float(received[-1]["progress"]) == pytest.approx(0.90, abs=1e-4)
+    assert received[-1]["status"] == "finalizing"
+
+    reconstruct_bar.update(1000)
+    await asyncio.sleep(0.04)
+    assert float(received[-1]["progress"]) == pytest.approx(0.99, abs=1e-4)
+    assert received[-1]["status"] == "finalizing"
+
+    collector.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await collector
+
+
+@pytest.mark.asyncio
+async def test_install_hf_model_job_falls_back_to_http_when_xet_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from huggingface_hub import constants as hf_constants
+
+    hw = _mac_hardware()
+    snap_dir = tmp_path / "hf_snap"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "model.safetensors").write_bytes(b"weights")
+
+    safe_res = inspect_repo_sync(
+        "mlx-community/Kokoro-82M-bf16",
+        hw,
+        api=_FakeHfApi(  # type: ignore[arg-type]
+            _FakeModelInfo(
+                id="mlx-community/Kokoro-82M-bf16",
+                sha="abc123",
+                pipeline_tag="text-to-speech",
+                tags=["mlx", "text-to-speech"],
+                siblings=[_FakeSibling("model.safetensors", 300_000_000)],
+            )
+        ),
+    )
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", lambda *args, **kwargs: safe_res)
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising=False)
+    monkeypatch.setattr(hf_constants, "HF_HUB_DISABLE_XET", False)
+
+    xet_flags_seen: list[bool] = []
+
+    def _flaky_snapshot(**_kwargs: object) -> str:
+        xet_flags_seen.append(bool(hf_constants.HF_HUB_DISABLE_XET))
+        if len(xet_flags_seen) == 1:
+            raise RuntimeError("xet chunk timeout")
+        return str(snap_dir)
+
+    monkeypatch.setattr("app.hf.downloader.snapshot_download", _flaky_snapshot)
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    bus = EventBus()
+    queue = PriorityJobQueue(bus)
+    queue.start()
+
+    try:
+        _job_id, future = await install_hf_model_job(
+            repo_id="mlx-community/Kokoro-82M-bf16",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+        )
+        payload = await future
+        assert payload["hf_repo_id"] == "mlx-community/Kokoro-82M-bf16"
+        assert xet_flags_seen == [False, True]
+        assert hf_constants.HF_HUB_DISABLE_XET is False
+    finally:
+        await queue.stop()
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_install_hf_model_job_background_does_not_block_tts_and_dedupes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+
+    hw = _mac_hardware()
+    snap_dir = tmp_path / "hf_snap"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "model.safetensors").write_bytes(b"weights")
+
+    safe_res = inspect_repo_sync(
+        "mlx-community/Kokoro-82M-bf16",
+        hw,
+        api=_FakeHfApi(  # type: ignore[arg-type]
+            _FakeModelInfo(
+                id="mlx-community/Kokoro-82M-bf16",
+                sha="abc123",
+                pipeline_tag="text-to-speech",
+                tags=["mlx", "text-to-speech"],
+                siblings=[_FakeSibling("model.safetensors", 300_000_000)],
+            )
+        ),
+    )
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", lambda *args, **kwargs: safe_res)
+
+    started_evt = threading.Event()
+    release_evt = threading.Event()
+
+    def _blocking_snapshot(**_kwargs: object) -> str:
+        started_evt.set()
+        release_evt.wait(timeout=5.0)
+        return str(snap_dir)
+
+    monkeypatch.setattr("app.hf.downloader.snapshot_download", _blocking_snapshot)
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    bus = EventBus()
+    queue = PriorityJobQueue(bus)
+    queue.start()
+
+    try:
+        job_id1, future1 = await install_hf_model_job(
+            repo_id="mlx-community/Kokoro-82M-bf16",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+        )
+        await asyncio.to_thread(started_evt.wait, 2.0)
+
+        # Duplicate request for same repo returns same job ID instead of double-downloading
+        job_id2, future2 = await install_hf_model_job(
+            repo_id="mlx-community/Kokoro-82M-bf16",
+            driver_override=None,
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            hardware=hw,
+            queue=queue,
+        )
+        assert job_id2 == job_id1
+        assert future2 is future1
+
+        # TTS inference job completes immediately without waiting for download to finish
+        async def _fast_tts() -> dict[str, object]:
+            return {"ok": True}
+
+        _tts_id, tts_future = queue.submit("tts_generate", 1, _fast_tts)
+        tts_result = await asyncio.wait_for(tts_future, timeout=1.0)
+        assert tts_result == {"ok": True}
+        assert not future1.done()
+
+        release_evt.set()
+        payload = await asyncio.wait_for(future1, timeout=2.0)
+        assert payload["hf_repo_id"] == "mlx-community/Kokoro-82M-bf16"
+    finally:
+        release_evt.set()
+        await queue.stop()
+        await db.close()
+
+
+
 
 

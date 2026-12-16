@@ -379,6 +379,7 @@ export const zhDict: LocaleDict = {
   modelsInstallBtn: "安装",
   modelsInstalledBadge: "已安装",
   modelsDownloading: "正在下载...",
+  modelsFinalizing: "正在校验并保存...",
   modelsEmptySearchTitle: "未找到流畅兼容的模型",
   modelsEmptySearchHint: "请尝试更简短的关键词，或关闭“仅显示流畅运行模型”开关。",
   modelsShowHeavyBtn: "显示高占用模型",

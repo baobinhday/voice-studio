@@ -379,6 +379,7 @@ export const jaDict: LocaleDict = {
   modelsInstallBtn: "インストール",
   modelsInstalledBadge: "導入済み",
   modelsDownloading: "ダウンロード中...",
+  modelsFinalizing: "検証して保存中...",
   modelsEmptySearchTitle: "快適に動作する一致モデルがありません",
   modelsEmptySearchHint: "別のキーワードを試すか、快適動作フィルターをオフにして重いモデルも表示してください。",
   modelsShowHeavyBtn: "高負荷モデルも表示",

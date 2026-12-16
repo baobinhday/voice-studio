@@ -379,6 +379,7 @@ export const koDict: LocaleDict = {
   modelsInstallBtn: "설치",
   modelsInstalledBadge: "설치됨",
   modelsDownloading: "다운로드 중...",
+  modelsFinalizing: "검증 및 저장 중...",
   modelsEmptySearchTitle: "원활한 호환 모델을 찾지 못했습니다",
   modelsEmptySearchHint: "검색어를 줄이거나 원활 실행 필터를 꺼서 고용량 모델도 확인하세요.",
   modelsShowHeavyBtn: "고용량 모델 포함",
