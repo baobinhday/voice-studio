@@ -10,11 +10,11 @@ import {
   Cpu,
   Download,
   Info,
+  MemoryStick,
   Mic,
   Moon,
   Plus,
   Sun,
-  Trash2,
 } from "lucide-react";
 
 import { SUPPORTED_LOCALES, useT } from "../app/i18n";
@@ -242,7 +242,7 @@ export function TopNavBar() {
               <span className="h-2 w-2 rounded-full bg-rose-500" />
               <span className="font-medium text-foreground">{t("statusError")}</span>
             </Popover.Trigger>
-            <Popover.Content placement="bottom start" offset={8} className="w-80">
+            <Popover.Content placement="bottom start" offset={8} className="w-[400px] max-w-[calc(100vw-2rem)]">
               <Popover.Dialog className="space-y-3 p-3.5">
                 <Popover.Heading className="text-sm font-semibold text-rose-500">
                   {t("statusError")}
@@ -312,7 +312,7 @@ export function TopNavBar() {
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
           </Popover.Trigger>
 
-          <Popover.Content placement="bottom start" offset={8} className="w-80">
+          <Popover.Content placement="bottom start" offset={8} className="w-[400px] max-w-[calc(100vw-2rem)]">
             <Popover.Dialog className="space-y-3 p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <Popover.Heading className="text-sm font-semibold">
@@ -353,7 +353,7 @@ export function TopNavBar() {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 border-t border-separator pt-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2.5">
                 {loadedSlots.length > 0 ? (
                   <Button
                     size="sm"
@@ -361,7 +361,7 @@ export function TopNavBar() {
                     isPending={unloadAll.isPending}
                     onPress={() => unloadAll.mutate()}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <MemoryStick className="h-3.5 w-3.5" />
                     {t("unloadAll")}
                   </Button>
                 ) : (
@@ -499,7 +499,7 @@ export function TopNavBar() {
                   isPending={unloadAll.isPending}
                   onPress={() => unloadAll.mutate()}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <MemoryStick className="h-3.5 w-3.5" />
                   {t("unloadAll")} ({loadedSlots.length})
                 </Button>
               ) : (

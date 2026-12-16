@@ -8,6 +8,7 @@ import {
   Captions,
   Film,
   Languages,
+  MemoryStick,
   MessageSquare,
   Mic,
   Monitor,
@@ -19,7 +20,6 @@ import {
   Settings as SettingsIcon,
   Sliders,
   Sun,
-  Trash2,
 } from "lucide-react";
 
 import {
@@ -343,7 +343,7 @@ export function AppShell({ children }: AppShellProps) {
                         onPress={() => unloadAll.mutate()}
                         className="mt-1"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <MemoryStick className="h-3.5 w-3.5" />
                         {t("unloadAll")} ({slots.length})
                       </Button>
                     )}
