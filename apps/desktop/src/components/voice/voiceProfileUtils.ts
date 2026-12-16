@@ -27,6 +27,8 @@ export interface UnifiedVoiceOption {
   previewUrl: string | null;
   previewCached: boolean;
   isDefaultPreset: boolean;
+  favorite: boolean;
+  isCustomized: boolean;
 }
 
 const GENDER_LABEL_LOOKUP: Record<string, DictKey> = Object.fromEntries(
@@ -42,13 +44,17 @@ const STYLE_LABEL_LOOKUP: Record<string, DictKey> = Object.fromEntries(
   STYLE_OPTIONS.map((o) => [o.value, o.labelKey]),
 );
 
-const ACCENT_LABEL_LOOKUP: Record<string, DictKey> = {
-  north: "voiceAccentNorth",
-  central: "voiceAccentCentral",
-  south: "voiceAccentSouth",
-  us: "voiceAccentUs",
-  uk: "voiceAccentUk",
-};
+export const ACCENT_OPTIONS: ReadonlyArray<{ value: string; labelKey: DictKey }> = [
+  { value: "north", labelKey: "voiceAccentNorth" },
+  { value: "central", labelKey: "voiceAccentCentral" },
+  { value: "south", labelKey: "voiceAccentSouth" },
+  { value: "us", labelKey: "voiceAccentUs" },
+  { value: "uk", labelKey: "voiceAccentUk" },
+];
+
+const ACCENT_LABEL_LOOKUP: Record<string, DictKey> = Object.fromEntries(
+  ACCENT_OPTIONS.map((o) => [o.value, o.labelKey]),
+);
 
 const MALE_GRADIENTS = [
   "from-indigo-500 to-blue-600",
@@ -146,6 +152,8 @@ export function toUnifiedPresetVoice(pv: ModelPresetVoice): UnifiedVoiceOption {
     previewUrl: pv.preview_audio_url ?? null,
     previewCached: Boolean(pv.preview_cached),
     isDefaultPreset: Boolean(pv.is_default),
+    favorite: Boolean(pv.favorite),
+    isCustomized: Boolean(pv.is_customized),
   };
 }
 
@@ -163,6 +171,7 @@ export function toUnifiedSavedVoice(v: VoiceProfile): UnifiedVoiceOption {
   }
   const isDesigned =
     Boolean(v.design_prompt) || (v.tags ?? []).some((tag) => tag.trim() === "designed");
+  const isFavorite = (v.tags ?? []).some((tag) => tag.trim() === "favorite");
   const firstSampleUrl = v.samples?.[0]?.audio_url ?? null;
   const displayName = v.name.trim() || v.id;
 
@@ -182,6 +191,8 @@ export function toUnifiedSavedVoice(v: VoiceProfile): UnifiedVoiceOption {
     previewUrl: firstSampleUrl,
     previewCached: Boolean(firstSampleUrl),
     isDefaultPreset: false,
+    favorite: isFavorite,
+    isCustomized: false,
   };
 }
 
@@ -202,5 +213,7 @@ export function buildDefaultVoiceOption(label: string): UnifiedVoiceOption {
     previewUrl: null,
     previewCached: false,
     isDefaultPreset: true,
+    favorite: false,
+    isCustomized: false,
   };
 }

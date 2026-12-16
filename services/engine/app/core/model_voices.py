@@ -822,7 +822,54 @@ def normalize_model_voice(
         "is_default": bool(raw.get("is_default", False)),
         "preview_audio_url": preview_audio_url,
         "preview_cached": preview_cached,
+        "favorite": False,
+        "is_customized": False,
     }
+
+
+VOICE_PRESET_OVERRIDES_SETTING_KEY = "voice_preset_overrides"
+CUSTOMIZABLE_VOICE_META_FIELDS: tuple[str, ...] = (
+    "name",
+    "gender",
+    "age",
+    "accent",
+    "style",
+    "language",
+    "description",
+)
+
+
+def preset_override_key(hf_repo_id: str, voice_id: str) -> str:
+    """Return canonical SQLite override map key for a model preset voice."""
+    return f"{hf_repo_id.strip().lower()}::{voice_id.strip()}"
+
+
+def apply_voice_override(
+    voice: dict[str, Any],
+    override: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Merge user metadata overrides and favorite status onto a normalized preset voice."""
+    merged = dict(voice)
+    if not isinstance(override, dict) or not override:
+        merged["favorite"] = False
+        merged["is_customized"] = False
+        return merged
+
+    merged["favorite"] = bool(override.get("favorite", False))
+    is_customized = False
+    for field in CUSTOMIZABLE_VOICE_META_FIELDS:
+        if field not in override or override[field] is None:
+            continue
+        val = str(override[field]).strip()
+        if field == "name":
+            if val:
+                merged["name"] = val
+                is_customized = True
+        else:
+            merged[field] = val
+            is_customized = True
+    merged["is_customized"] = is_customized
+    return merged
 
 
 async def discover_model_voices(

@@ -676,6 +676,25 @@ export const enDict = {
   voiceAccentSouth: "Southern VN",
   voiceAccentUs: "US English",
   voiceAccentUk: "UK English",
+
+  voiceEditModalTitle: "Edit Model Voice Profile",
+  voiceEditNameLabel: "Display name",
+  voiceEditGenderLabel: "Gender",
+  voiceEditAgeLabel: "Age",
+  voiceEditAccentLabel: "Accent / Region",
+  voiceEditStyleLabel: "Speaking style",
+  voiceEditDescLabel: "Short note",
+  voiceEditNoneOption: "Unspecified",
+  voiceEditResetBtn: "Reset to default",
+  voiceEditSaveBtn: "Save changes",
+  voiceEditSavedToast: "Voice profile updated",
+  voiceEditResetToast: "Restored default voice profile",
+  voiceFavoriteAdd: "Add to favorites",
+  voiceFavoriteRemove: "Remove from favorites",
+  voiceEditBtn: "Edit voice details",
+  voicePickerFavoritesFilter: "Favorites",
+  aboutUpdateToastDesc: "Click to view release details and download the update.",
+  aboutUpdateToastAction: "View",
 } as const;
 
 export type DictKey = keyof typeof enDict;

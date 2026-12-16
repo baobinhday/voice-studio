@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -11,17 +12,21 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
+    CUSTOMIZABLE_VOICE_META_FIELDS,
+    VOICE_PRESET_OVERRIDES_SETTING_KEY,
+    apply_voice_override,
     discover_model_voices,
     find_bundled_voice_sample,
+    preset_override_key,
     voice_preview_cache_dir,
     voice_preview_cache_key,
 )
-from ..db.models import ModelRecord
+from ..db.models import ModelRecord, SettingRecord
 from ..hf.catalog import get_compatible_catalog, summarize_hardware
 from ..hf.downloader import SecurityApprovalRequiredError, install_hf_model_job
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
@@ -248,23 +253,193 @@ async def serve_model_voice_preview(cache_key: str, request: Request) -> FileRes
     return FileResponse(target, media_type="audio/wav")
 
 
+_ALLOWED_VOICE_GENDERS = frozenset({"", "male", "female"})
+_ALLOWED_VOICE_AGES = frozenset({"", "child", "teen", "young", "adult", "mature", "senior"})
+_ALLOWED_VOICE_ACCENTS = frozenset({"", "north", "central", "south", "us", "uk"})
+_ALLOWED_VOICE_STYLES = frozenset(
+    {
+        "",
+        "story",
+        "conversational",
+        "news",
+        "promo",
+        "documentary",
+        "podcast",
+        "educational",
+        "dramatic",
+        "playful",
+        "calm",
+    }
+)
+
+
+class ModelVoiceMetaPatchRequest(BaseModel):
+    voice_id: str = Field(min_length=1, max_length=255)
+    name: str | None = Field(default=None, max_length=128)
+    gender: str | None = None
+    age: str | None = None
+    accent: str | None = None
+    style: str | None = None
+    language: str | None = Field(default=None, max_length=32)
+    description: str | None = Field(default=None, max_length=500)
+    favorite: bool | None = None
+    reset_meta: bool = False
+
+
+async def _load_preset_overrides(session: Any) -> dict[str, dict[str, Any]]:
+    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
+    if row is None or not row.value_json:
+        return {}
+    try:
+        parsed = json.loads(row.value_json)
+        if isinstance(parsed, dict):
+            return {str(k): dict(v) for k, v in parsed.items() if isinstance(v, dict)}
+    except ValueError:
+        pass
+    return {}
+
+
+async def _save_preset_overrides(
+    session: Any,
+    overrides: dict[str, dict[str, Any]],
+) -> None:
+    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
+    payload_json = json.dumps(overrides, ensure_ascii=False)
+    if row is None:
+        session.add(SettingRecord(key=VOICE_PRESET_OVERRIDES_SETTING_KEY, value_json=payload_json))
+    else:
+        row.value_json = payload_json
+    await session.commit()
+
+
+def _merge_voice_overrides(
+    voices: list[dict[str, Any]],
+    hf_repo_id: str,
+    overrides: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        apply_voice_override(
+            v,
+            overrides.get(preset_override_key(hf_repo_id, str(v.get("id") or ""))),
+        )
+        for v in voices
+    ]
+
+
 @router.get("/models/{model_id}/voices")
 async def list_model_voices(model_id: str, request: Request) -> dict[str, object]:
     """Return built-in preset voices associated with an installed model."""
     state = request.app.state
     async with state.db.session_factory() as session:
         record = await session.get(ModelRecord, model_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Model not found")
+        if record is None:
+            raise HTTPException(status_code=404, detail="Model not found")
+        overrides = await _load_preset_overrides(session)
 
     source, voices = await discover_model_voices(record, state.settings, state.pool)
+    merged = _merge_voice_overrides(voices, record.hf_repo_id, overrides)
     return {
         "model_id": record.id,
         "hf_repo_id": record.hf_repo_id,
         "driver_id": record.driver_id,
         "source": source,
-        "voices": voices,
+        "voices": merged,
     }
+
+
+@router.patch("/models/{model_id}/voices/meta")
+async def patch_model_voice_meta(
+    model_id: str,
+    payload: ModelVoiceMetaPatchRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Customize metadata or toggle favorite status for a model preset voice without mutating HF cache."""
+    state = request.app.state
+    raw_vid = payload.voice_id.strip()
+    if not raw_vid:
+        raise HTTPException(status_code=400, detail="voice_id cannot be empty")
+
+    validated: dict[str, str] = {}
+    if payload.gender is not None:
+        g = payload.gender.strip().lower()
+        if g not in _ALLOWED_VOICE_GENDERS:
+            raise HTTPException(status_code=400, detail=f"Invalid gender '{payload.gender}'")
+        validated["gender"] = g
+    if payload.age is not None:
+        a = payload.age.strip().lower()
+        if a not in _ALLOWED_VOICE_AGES:
+            raise HTTPException(status_code=400, detail=f"Invalid age '{payload.age}'")
+        validated["age"] = a
+    if payload.accent is not None:
+        ac = payload.accent.strip().lower()
+        if ac not in _ALLOWED_VOICE_ACCENTS:
+            raise HTTPException(status_code=400, detail=f"Invalid accent '{payload.accent}'")
+        validated["accent"] = ac
+    if payload.style is not None:
+        st = payload.style.strip().lower()
+        if st not in _ALLOWED_VOICE_STYLES:
+            raise HTTPException(status_code=400, detail=f"Invalid style '{payload.style}'")
+        validated["style"] = st
+    if payload.language is not None:
+        validated["language"] = payload.language.strip().lower()
+    if payload.description is not None:
+        validated["description"] = payload.description.strip()
+    if payload.name is not None:
+        validated["name"] = payload.name.strip()
+
+    async with state.db.session_factory() as session:
+        record = await session.get(ModelRecord, model_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Model not found")
+
+        overrides = await _load_preset_overrides(session)
+        key = preset_override_key(record.hf_repo_id, raw_vid)
+        entry = dict(overrides.get(key) or {})
+
+        if payload.reset_meta:
+            for field in CUSTOMIZABLE_VOICE_META_FIELDS:
+                entry.pop(field, None)
+        else:
+            for field, val in validated.items():
+                if field == "name" and not val:
+                    entry.pop("name", None)
+                else:
+                    entry[field] = val
+
+        if payload.favorite is not None:
+            if payload.favorite:
+                entry["favorite"] = True
+            else:
+                entry.pop("favorite", None)
+
+        if entry:
+            overrides[key] = entry
+        else:
+            overrides.pop(key, None)
+
+        await _save_preset_overrides(session, overrides)
+
+    _, voices = await discover_model_voices(record, state.settings, state.pool)
+    merged = _merge_voice_overrides(voices, record.hf_repo_id, overrides)
+    target = next((v for v in merged if v.get("id") == raw_vid), None)
+    if target is None:
+        target = apply_voice_override(
+            {
+                "id": raw_vid,
+                "name": raw_vid,
+                "description": "",
+                "language": "",
+                "gender": "",
+                "age": "",
+                "accent": "",
+                "style": "",
+                "is_default": False,
+                "preview_audio_url": None,
+                "preview_cached": False,
+            },
+            entry or None,
+        )
+    return {"voice": target}
 
 
 @router.get("/models/{model_id}/voices/bundled")

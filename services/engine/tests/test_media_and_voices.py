@@ -785,3 +785,87 @@ async def test_model_preset_voice_preview_bundled_and_persistent_cache(
 
         hist_res = await client.get("/api/v1/generations")
         assert hist_res.json()["generations"] == []
+
+
+@pytest.mark.asyncio
+async def test_model_preset_voice_meta_override_favorite_and_reset(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    kokoro_dir = tmp_path / "kokoro_meta"
+    (kokoro_dir / "voices").mkdir(parents=True)
+    (kokoro_dir / "voices" / "af_heart.safetensors").write_bytes(b"pt")
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    id="m_kokoro_meta",
+                    hf_repo_id="mlx-community/Kokoro-82M-bf16",
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="mlx-audio",
+                    local_path=str(kokoro_dir),
+                    size_bytes=256,
+                    trust_remote_code_approved=False,
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        # 1. Invalid gender attribute rejected with HTTP 400
+        bad_res = await client.patch(
+            "/api/v1/models/m_kokoro_meta/voices/meta",
+            json={"voice_id": "af_heart", "gender": "robot"},
+        )
+        assert bad_res.status_code == 400
+
+        # 2. Customize name, attributes, and favorite flag
+        patch_res = await client.patch(
+            "/api/v1/models/m_kokoro_meta/voices/meta",
+            json={
+                "voice_id": "af_heart",
+                "name": "Minh Tâm",
+                "gender": "female",
+                "age": "young",
+                "accent": "north",
+                "style": "story",
+                "language": "vi",
+                "description": "Custom storyteller override",
+                "favorite": True,
+            },
+        )
+        assert patch_res.status_code == 200
+        updated = patch_res.json()["voice"]
+        assert updated["id"] == "af_heart"
+        assert updated["name"] == "Minh Tâm"
+        assert updated["age"] == "young"
+        assert updated["accent"] == "north"
+        assert updated["style"] == "story"
+        assert updated["language"] == "vi"
+        assert updated["favorite"] is True
+        assert updated["is_customized"] is True
+
+        # 3. GET /voices merges customized override & favorite status cleanly
+        list_res = await client.get("/api/v1/models/m_kokoro_meta/voices")
+        assert list_res.status_code == 200
+        voice = list_res.json()["voices"][0]
+        assert voice["id"] == "af_heart"
+        assert voice["name"] == "Minh Tâm"
+        assert voice["favorite"] is True
+        assert voice["is_customized"] is True
+
+        # 4. reset_meta=True restores default name/attributes while keeping favorite=True
+        reset_res = await client.patch(
+            "/api/v1/models/m_kokoro_meta/voices/meta",
+            json={"voice_id": "af_heart", "reset_meta": True},
+        )
+        assert reset_res.status_code == 200
+        restored = reset_res.json()["voice"]
+        assert restored["name"] == "Heart"
+        assert restored["accent"] == "us"
+        assert restored["is_customized"] is False
+        assert restored["favorite"] is True

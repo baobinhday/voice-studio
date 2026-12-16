@@ -432,11 +432,16 @@
     filter: drop-shadow(0 0 7px rgba(102, 117, 255, 0.38));
   }
 
+  .navbar-update-btn {
+    animation: navbar-update-glow 2.4s ease-in-out infinite;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .brand-prism-lockup:hover .brand-prism-text,
     .brand-prism-lockup[data-active="true"] .brand-prism-text,
     .brand-prism-lockup:hover .brand-prism-badge::after,
-    .brand-prism-lockup[data-active="true"] .brand-prism-badge::after {
+    .brand-prism-lockup[data-active="true"] .brand-prism-badge::after,
+    .navbar-update-btn {
       animation: none;
     }
 
@@ -463,5 +468,15 @@
   55%,
   100% {
     transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes navbar-update-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent);
   }
 }

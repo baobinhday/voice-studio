@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Dropdown, Label, Popover, Spinner, Tooltip, toast } from "@heroui/react";
 import {
@@ -17,7 +17,7 @@ import {
   Sun,
 } from "lucide-react";
 
-import { type Locale, SUPPORTED_LOCALES, useT } from "../app/i18n";
+import { type Locale, SUPPORTED_LOCALES, translate, useT } from "../app/i18n";
 import { useNavStore } from "../app/nav";
 import { useThemeStore } from "../app/theme";
 import { AboutModal } from "./AboutModal";
@@ -75,6 +75,7 @@ export function TopNavBar() {
   const [metricsOpen, setMetricsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const notifiedUpdateRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -140,6 +141,38 @@ export function TopNavBar() {
     retry: false,
     refetchOnWindowFocus: false,
   });
+
+  useEffect(() => {
+    const update = updateQuery.data;
+    if (!update || notifiedUpdateRef.current === update.version) return;
+    notifiedUpdateRef.current = update.version;
+    const toastId = toast.info(
+      translate("aboutUpdateAvailable").replace("{version}", update.version),
+      {
+        timeout: 12000,
+        description: (
+          <button
+            type="button"
+            onClick={() => {
+              setAboutOpen(true);
+              toast.close(toastId);
+            }}
+            className="text-left underline decoration-accent/50 underline-offset-2 hover:text-accent"
+          >
+            {translate("aboutUpdateToastDesc")}
+          </button>
+        ),
+        actionProps: {
+          children: translate("aboutUpdateToastAction"),
+          variant: "primary",
+          onPress: () => {
+            setAboutOpen(true);
+            toast.close(toastId);
+          },
+        },
+      },
+    );
+  }, [updateQuery.data]);
 
   const switchModelMutation = useMutation({
     mutationFn: (model: InstalledModel) => {
@@ -601,14 +634,18 @@ export function TopNavBar() {
             variant="ghost"
             aria-label={t("navBarAbout")}
             onPress={() => setAboutOpen(true)}
-            className="relative h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+            className={`relative h-8 w-8 rounded-lg border transition-colors ${
+              updateQuery.data
+                ? "navbar-update-btn border-accent/50 bg-accent/10 text-accent hover:bg-accent/15"
+                : "border-separator bg-surface-secondary/70 text-foreground hover:bg-surface-secondary"
+            }`}
           >
             <Info className="h-4 w-4" />
             {updateQuery.data && (
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface"
-              />
+              <span aria-hidden="true" className="absolute right-1.5 top-1.5 flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-accent ring-2 ring-surface" />
+              </span>
             )}
           </Button>
           <Tooltip.Content>

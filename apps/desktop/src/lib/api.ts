@@ -172,6 +172,21 @@ export interface ModelPresetVoice {
   is_default?: boolean;
   preview_audio_url?: string | null;
   preview_cached?: boolean;
+  favorite?: boolean;
+  is_customized?: boolean;
+}
+
+export interface ModelVoiceMetaPatchPayload {
+  voice_id: string;
+  name?: string;
+  gender?: string;
+  age?: string;
+  accent?: string;
+  style?: string;
+  language?: string;
+  description?: string;
+  favorite?: boolean;
+  reset_meta?: boolean;
 }
 
 export interface ModelVoicePreviewResponse {
@@ -184,13 +199,35 @@ export function previewModelPresetVoice(
   modelId: string,
   payload: { voice_id?: string; language?: string | null },
 ): Promise<ModelVoicePreviewResponse> {
-  return postJsonWithRestartHint<ModelVoicePreviewResponse>(
+  return requestJsonWithRestartHint<ModelVoicePreviewResponse>(
     `/api/v1/models/${modelId}/voices/preview`,
+    "POST",
     {
       voice_id: payload.voice_id || "__default__",
       language: payload.language || null,
     },
   );
+}
+
+export function updateModelPresetVoiceMeta(
+  modelId: string,
+  payload: ModelVoiceMetaPatchPayload,
+): Promise<{ voice: ModelPresetVoice }> {
+  return requestJsonWithRestartHint<{ voice: ModelPresetVoice }>(
+    `/api/v1/models/${modelId}/voices/meta`,
+    "PATCH",
+    payload,
+  );
+}
+
+export function updateSavedVoiceTags(
+  voiceId: string,
+  tags: string[],
+): Promise<VoiceProfile> {
+  return apiFetch<VoiceProfile>(`/api/v1/voices/${voiceId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ tags }),
+  });
 }
 
 export interface ModelVoicesResponse {
@@ -805,10 +842,14 @@ export interface VoiceDesignPreviewResponse {
   preview_text: string;
 }
 
-async function postJsonWithRestartHint<T>(path: string, body: unknown): Promise<T> {
+async function requestJsonWithRestartHint<T>(
+  path: string,
+  method: "POST" | "PATCH",
+  body: unknown,
+): Promise<T> {
   const baseUrl = await getEngineBaseUrl();
   const res = await fetch(`${baseUrl}${path}`, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -836,7 +877,11 @@ export function previewVoiceDesign(payload: {
   language: string;
   speed?: number;
 }): Promise<VoiceDesignPreviewResponse> {
-  return postJsonWithRestartHint<VoiceDesignPreviewResponse>("/api/v1/voices/design/preview", payload);
+  return requestJsonWithRestartHint<VoiceDesignPreviewResponse>(
+    "/api/v1/voices/design/preview",
+    "POST",
+    payload,
+  );
 }
 
 export function saveDesignedVoice(payload: {
@@ -850,7 +895,7 @@ export function saveDesignedVoice(payload: {
   clean_audio?: boolean;
   tags?: string[];
 }): Promise<VoiceProfile> {
-  return postJsonWithRestartHint<VoiceProfile>("/api/v1/voices/design/save", payload);
+  return requestJsonWithRestartHint<VoiceProfile>("/api/v1/voices/design/save", "POST", payload);
 }
 
 export async function transcribeAudioFile(
