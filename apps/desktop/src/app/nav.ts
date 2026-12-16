@@ -6,12 +6,20 @@ export type NavTab =
   | "dubbing"
   | "dialogue"
   | "audiobook"
+  | "music"
   | "voices"
   | "timeline"
   | "models"
   | "integrations"
   | "settings";
 export type IntegrationsSubTab = "api" | "mcp";
+
+export interface PendingTimelineAsset {
+  label: string;
+  audio_path: string;
+  audio_url: string;
+  duration_sec: number;
+}
 
 interface NavState {
   activeTab: NavTab;
@@ -20,6 +28,7 @@ interface NavState {
   pendingStudioVoiceId: string | null;
   pendingOpenCloneCreator: boolean;
   pendingSrtText: string | null;
+  pendingTimelineAsset: PendingTimelineAsset | null;
   setActiveTab: (tab: NavTab) => void;
   openIntegrationsTab: (sub: IntegrationsSubTab) => void;
   setSelectedTtsModelId: (modelId: string) => void;
@@ -29,6 +38,8 @@ interface NavState {
   consumeOpenCloneCreator: () => boolean;
   sendSrtToDubbing: (srt: string) => void;
   consumePendingSrt: () => string | null;
+  sendAudioToTimeline: (asset: PendingTimelineAsset) => void;
+  consumePendingTimelineAsset: () => PendingTimelineAsset | null;
 }
 
 export const useNavStore = create<NavState>((set, get) => ({
@@ -38,6 +49,7 @@ export const useNavStore = create<NavState>((set, get) => ({
   pendingStudioVoiceId: null,
   pendingOpenCloneCreator: false,
   pendingSrtText: null,
+  pendingTimelineAsset: null,
   setActiveTab: (activeTab) => set({ activeTab }),
   openIntegrationsTab: (integrationsTab) =>
     set({ activeTab: "integrations", integrationsTab }),
@@ -62,5 +74,12 @@ export const useNavStore = create<NavState>((set, get) => ({
     const srt = get().pendingSrtText;
     if (srt !== null) set({ pendingSrtText: null });
     return srt;
+  },
+  sendAudioToTimeline: (asset) =>
+    set({ activeTab: "timeline", pendingTimelineAsset: asset }),
+  consumePendingTimelineAsset: () => {
+    const asset = get().pendingTimelineAsset;
+    if (asset !== null) set({ pendingTimelineAsset: null });
+    return asset;
   },
 }));

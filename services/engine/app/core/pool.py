@@ -16,15 +16,16 @@ from ..workers.manager import WorkerProcess, build_sanitized_env
 from .events import EventBus
 
 SlotMode = Literal["dual", "single"]
+SlotTaskType = Literal["tts", "stt", "music", "stem", "svc"]
 
 
 @dataclass
 class LoadedSlot:
-    """Represents a warm model worker occupying a TTS or STT slot."""
+    """Represents a warm model worker occupying a pool slot."""
 
     model_id: str
     hf_repo_id: str
-    task_type: Literal["tts", "stt"]
+    task_type: SlotTaskType
     driver_id: str
     worker: WorkerProcess
     loaded_at: float = field(default_factory=time.monotonic)
@@ -96,7 +97,7 @@ class ModelPool:
         *,
         model_id: str,
         hf_repo_id: str,
-        task_type: Literal["tts", "stt"],
+        task_type: SlotTaskType,
         driver_id: str,
         model_dir: str,
         device: str,
@@ -104,8 +105,10 @@ class ModelPool:
         adapter_path: Path,
         config: dict[str, Any] | None = None,
         extra_pythonpath: Path | None = None,
+        exclusive: bool = False,
     ) -> WorkerProcess:
-        """Acquire a loaded worker for the requested model, evicting LRU slots if needed."""
+        """Acquire a loaded worker for the requested model, evicting LRU or exclusive slots."""
+        is_exclusive = exclusive or task_type == "music"
         slot_key = "shared" if self._slot_mode == "single" else task_type
         async with self._lock:
             existing = self._slots.get(slot_key)
@@ -114,6 +117,12 @@ class ModelPool:
                     existing.last_used_at = time.monotonic()
                     return existing.worker
                 await self._evict_slot_unlocked(slot_key)
+
+            if is_exclusive:
+                for other_key in list(self._slots.keys()):
+                    await self._evict_slot_unlocked(other_key)
+            elif "music" in self._slots and slot_key != "music":
+                await self._evict_slot_unlocked("music")
 
             worker = WorkerProcess(
                 python_exe=python_exe,

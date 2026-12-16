@@ -1,0 +1,25 @@
+id: demucs
+name: HTDemucs v4 (Stem Separation)
+version: "1.0.0"
+task: stem
+python: "3.12"
+capabilities:
+  stem_2: true
+  stem_4: true
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "demucs"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns:
+    - "adefossez/HTDemucs*"
+    - "*htdemucs*"
+    - "*demucs*"

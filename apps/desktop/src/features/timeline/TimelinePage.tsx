@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { useT } from "../../app/i18n";
+import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import {
   apiFetch,
@@ -42,6 +43,8 @@ export function TimelinePage() {
   const { t } = useT();
   const queryClient = useQueryClient();
   const playerRef = useRef<WebAudioTimelinePlayer | null>(null);
+  const consumePendingTimelineAsset = useNavStore((s) => s.consumePendingTimelineAsset);
+  const pendingTimelineAsset = useNavStore((s) => s.pendingTimelineAsset);
 
   const [newProjectName, setNewProjectName] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -87,6 +90,72 @@ export function TimelinePage() {
       if (!selectedProjectId) setSelectedProjectId(activeProject.id);
     }
   }, [activeProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!pendingTimelineAsset || projectsQuery.isLoading) return;
+    const asset = consumePendingTimelineAsset();
+    if (!asset) return;
+
+    const attachToProject = async () => {
+      try {
+        let project = activeProject;
+        if (!project) {
+          project = await apiFetch<TimelineProject>("/api/v1/projects", {
+            method: "POST",
+            body: JSON.stringify({ name: "Music Mix" }),
+          });
+          setSelectedProjectId(project.id);
+        }
+        const existingTracks = project.tracks;
+        const bgmTrack =
+          existingTracks.find((tr) => tr.track_type === "bgm") ?? existingTracks[0];
+        const newClip: TimelineClip = {
+          id: crypto.randomUUID(),
+          generation_id: null,
+          label: asset.label,
+          audio_path: asset.audio_path,
+          audio_url: asset.audio_url,
+          start_sec: 0,
+          offset_sec: 0,
+          duration_sec: Math.max(0.5, asset.duration_sec || 30),
+          fade_in_sec: 0,
+          fade_out_sec: 0,
+          gain_db: 0,
+        };
+        const nextTracks: TimelineTrack[] = bgmTrack
+          ? existingTracks.map((tr) =>
+              tr.id === bgmTrack.id ? { ...tr, clips: [...tr.clips, newClip] } : tr,
+            )
+          : [
+              ...existingTracks,
+              {
+                id: crypto.randomUUID(),
+                name: "Music",
+                track_type: "bgm",
+                order_index: existingTracks.length,
+                gain_db: 0,
+                pan: 0,
+                muted: false,
+                solo: false,
+                clips: [newClip],
+              },
+            ];
+        const saved = await apiFetch<TimelineProject>(`/api/v1/projects/${project.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: project.name, tracks: nextTracks }),
+        });
+        setTracks(saved.tracks);
+        queryClient.invalidateQueries({ queryKey: ["projects"] });
+        toast.success(t("musicSentToTimelineToast"), { description: asset.label });
+      } catch (err) {
+        toast.danger(t("toastErrorTitle"), {
+          description: err instanceof Error ? err.message : "Failed to add to timeline",
+          timeout: 6000,
+        });
+      }
+    };
+    void attachToProject();
+  }, [activeProject, consumePendingTimelineAsset, pendingTimelineAsset, projectsQuery.isLoading, queryClient, t]);
 
   const createProjectMut = useMutation({
     mutationFn: () =>

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from ..core.hardware import HardwareProfile
 
 CompatibilityTier = Literal["optimal", "compatible", "heavy", "incompatible"]
+ModelTaskType = Literal["tts", "stt", "music", "stem", "svc"]
 ReasonCode = Literal[
     "mlx_apple_silicon",
     "gpu_accelerated",
@@ -26,11 +27,23 @@ ReasonCode = Literal[
 AUDIO_PIPELINE_TAGS = {
     "text-to-speech",
     "text-to-audio",
+    "text-to-music",
+    "music-generation",
     "automatic-speech-recognition",
     "audio-to-audio",
+    "source-separation",
+    "voice-conversion",
 }
 CUDA_ONLY_KEYWORDS = ("tensorrt", "trt-llm", "exl2", "awq", "gptq", "vllm", "flash-attn", "cuda-only")
-CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro", "zerotts", "coqui-tts"}
+CPU_OFFLOADABLE_DRIVERS = {
+    "vieneu-tts",
+    "onnx-gguf",
+    "faster-whisper",
+    "kokoro",
+    "zerotts",
+    "coqui-tts",
+    "demucs",
+}
 GPU_ACCEL_DRIVERS = {
     "transformers",
     "faster-whisper",
@@ -44,6 +57,9 @@ GPU_ACCEL_DRIVERS = {
     "fish-speech",
     "cosyvoice",
     "coqui-tts",
+    "ace-step",
+    "demucs",
+    "seed-vc",
 }
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?)\s*([bm])(?:[-_/]|$)", re.IGNORECASE)
 GIB = 1024**3
@@ -63,11 +79,11 @@ class ModelCompatibility(BaseModel):
 
 @dataclass(frozen=True)
 class CatalogModelEntry:
-    """Static metadata descriptor for a curated popular TTS/STT model."""
+    """Static metadata descriptor for a curated popular AI audio/music model."""
 
     repo_id: str
     name: str
-    task_type: Literal["tts", "stt"]
+    task_type: ModelTaskType
     recommended_driver: str
     summary_vi: str
     summary_en: str
@@ -76,6 +92,7 @@ class CatalogModelEntry:
     estimated_disk_bytes: int
     estimated_ram_bytes: int
     featured: bool = False
+    requires_tasks: list[str] = field(default_factory=list)
     required_accelerators: list[str] = field(default_factory=list)
     hide_if_accelerators: list[str] = field(default_factory=list)
     excluded_os: list[str] = field(default_factory=list)
@@ -428,6 +445,52 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         tags=["automatic-speech-recognition"],
         github_url="https://github.com/openai/whisper",
     ),
+    CatalogModelEntry(
+        repo_id="ACE-Step/Ace-Step1.5",
+        name="ACE-Step 1.5 (Music Studio)",
+        task_type="music",
+        recommended_driver="ace-step",
+        summary_vi="Tạo bài hát hoàn chỉnh kiểu Suno (50+ ngôn ngữ gồm tiếng Việt), viết lời tự động, không lời BGM, Cover/Remix và Repaint sửa từng đoạn (MIT).",
+        summary_en="Full Suno-style song generation across 50+ languages (incl. Vietnamese) with auto-lyrics, instrumental BGM, Cover/Remix, and section Repaint (MIT).",
+        languages=["VI", "EN", "ZH", "JA", "KO", "50+ languages"],
+        capabilities=["vocals", "instrumental", "music_cover", "music_repaint", "fast"],
+        estimated_disk_bytes=int(4.8 * GIB),
+        estimated_ram_bytes=int(7.2 * GIB),
+        featured=True,
+        tags=["text-to-audio", "music", "ace-step"],
+        github_url="https://github.com/ACE-Step/ACE-Step-1.5",
+    ),
+    CatalogModelEntry(
+        repo_id="adefossez/HTDemucs",
+        name="HTDemucs v4 (Stem Separator)",
+        task_type="stem",
+        recommended_driver="demucs",
+        summary_vi="Tách Vocal, Instrumental (nhạc nền), Drums, Bass và Other chuẩn xác cho bài hát và video dubbing (MIT).",
+        summary_en="Studio-grade 2-stem & 4-stem separation (Vocals, Drums, Bass, Other) for Music Studio & Dubbing (MIT).",
+        languages=["Multilingual"],
+        capabilities=["stem_2", "stem_4", "fast"],
+        estimated_disk_bytes=180 * MIB,
+        estimated_ram_bytes=int(1.2 * GIB),
+        featured=True,
+        tags=["audio-to-audio", "source-separation", "demucs"],
+        github_url="https://github.com/facebookresearch/demucs",
+    ),
+    CatalogModelEntry(
+        repo_id="Plachta/Seed-VC",
+        name="Seed-VC (Singing Voice Swap)",
+        task_type="svc",
+        recommended_driver="seed-vc",
+        summary_vi="Đổi giọng hát zero-shot từ thư viện Voices mà vẫn giữ chuẩn cao độ nốt nhạc & độ rung, hỗ trợ chỉnh Pitch Shift ±12 bán cung.",
+        summary_en="Zero-shot singing voice conversion using your saved Voices while preserving melody pitch contours & vibrato, with ±12 semitone shift.",
+        languages=["Multilingual"],
+        capabilities=["voice_cloning", "pitch_shift"],
+        requires_tasks=["stem"],
+        estimated_disk_bytes=int(1.8 * GIB),
+        estimated_ram_bytes=int(3.6 * GIB),
+        featured=True,
+        tags=["audio-to-audio", "voice-conversion", "seed-vc"],
+        github_url="https://github.com/Plachtaa/seed-vc",
+    ),
 ]
 
 
@@ -550,7 +613,7 @@ def _incompatible(
 def evaluate_compatibility(
     *,
     repo_id: str,
-    task_type: Literal["tts", "stt", "unknown"],
+    task_type: ModelTaskType | Literal["unknown"],
     pipeline_tag: str | None,
     tags: list[str],
     driver: str,
@@ -622,9 +685,19 @@ def evaluate_compatibility(
     )
 
 
+def _pipeline_tag_for_task(task: ModelTaskType) -> str:
+    if task == "tts":
+        return "text-to-speech"
+    if task == "stt":
+        return "automatic-speech-recognition"
+    if task == "music":
+        return "text-to-audio"
+    return "audio-to-audio"
+
+
 def get_compatible_catalog(
     hardware: HardwareProfile,
-    task: Literal["tts", "stt"] | None = None,
+    task: ModelTaskType | None = None,
     smooth_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Return curated popular models filtered and ranked for the host hardware."""
@@ -640,7 +713,7 @@ def get_compatible_catalog(
         ):
             continue
 
-        pipeline_tag = "text-to-speech" if entry.task_type == "tts" else "automatic-speech-recognition"
+        pipeline_tag = _pipeline_tag_for_task(entry.task_type)
         compat = evaluate_compatibility(
             repo_id=entry.repo_id,
             task_type=entry.task_type,
@@ -666,6 +739,7 @@ def get_compatible_catalog(
                 "summary_en": entry.summary_en,
                 "languages": entry.languages,
                 "capabilities": entry.capabilities,
+                "requires_tasks": entry.requires_tasks,
                 "recommended_driver": entry.recommended_driver,
                 "estimated_disk_bytes": entry.estimated_disk_bytes,
                 "estimated_ram_bytes": entry.estimated_ram_bytes,
@@ -683,3 +757,372 @@ def get_compatible_catalog(
         )
     )
     return items
+
+
+@dataclass(frozen=True)
+class FeatureRequirement:
+    """Single role + capability predicate satisfied by any matching installed model."""
+
+    task: ModelTaskType
+    required_capabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FeatureBundleSpec:
+    """Declarative capability bundle for multi-model features (Music Pro, Voice Swap, etc.)."""
+
+    id: str
+    name_en: str
+    name_vi: str
+    requirements: tuple[FeatureRequirement, ...]
+
+
+FEATURE_BUNDLES: dict[str, FeatureBundleSpec] = {
+    "music_core": FeatureBundleSpec(
+        id="music_core",
+        name_en="Music Studio Core",
+        name_vi="Tạo nhạc cơ bản (Create)",
+        requirements=(FeatureRequirement("music"),),
+    ),
+    "music_cover": FeatureBundleSpec(
+        id="music_cover",
+        name_en="Music Cover & Remix",
+        name_vi="Cover & Remix bài hát",
+        requirements=(FeatureRequirement("music", ("music_cover",)),),
+    ),
+    "music_repaint": FeatureBundleSpec(
+        id="music_repaint",
+        name_en="Music Section Repaint",
+        name_vi="Sửa từng đoạn (Repaint)",
+        requirements=(FeatureRequirement("music", ("music_repaint",)),),
+    ),
+    "music_stems": FeatureBundleSpec(
+        id="music_stems",
+        name_en="Stem Separation",
+        name_vi="Tách Stems (Vocal / Beat)",
+        requirements=(FeatureRequirement("stem"),),
+    ),
+    "music_voice_swap": FeatureBundleSpec(
+        id="music_voice_swap",
+        name_en="Singing Voice Swap",
+        name_vi="Đổi giọng hát (Voice Swap)",
+        requirements=(FeatureRequirement("stem"), FeatureRequirement("svc")),
+    ),
+    "music_pro_all": FeatureBundleSpec(
+        id="music_pro_all",
+        name_en="Full Music Pro Pack",
+        name_vi="Trọn bộ Music Pro (3 gói)",
+        requirements=(
+            FeatureRequirement("music", ("vocals", "music_cover", "music_repaint")),
+            FeatureRequirement("stem"),
+            FeatureRequirement("svc"),
+        ),
+    ),
+}
+
+_CATALOG_BY_REPO: dict[str, CatalogModelEntry] = {
+    entry.repo_id.lower(): entry for entry in CURATED_CATALOG
+}
+_BOOLEAN_CAPABILITY_KEYS = (
+    "voice_cloning",
+    "voice_design",
+    "streaming",
+    "vocals",
+    "instrumental",
+    "music_cover",
+    "music_repaint",
+    "stem_2",
+    "stem_4",
+    "pitch_shift",
+)
+
+
+def find_catalog_entry(repo_id: str) -> CatalogModelEntry | None:
+    """Return curated catalog entry by case-insensitive repo ID if present."""
+    return _CATALOG_BY_REPO.get(repo_id.strip().lower())
+
+
+def get_model_capabilities(
+    *,
+    repo_id: str,
+    driver_id: str,
+    metadata_json: str = "{}",
+    driver_registry: dict[str, Any] | None = None,
+) -> set[str]:
+    """Collect union of capability flags from catalog, driver manifest, and DB metadata."""
+    import json
+
+    caps: set[str] = set()
+    entry = find_catalog_entry(repo_id)
+    if entry is not None:
+        caps.update(entry.capabilities)
+
+    if driver_registry and driver_id in driver_registry:
+        manifest_caps = driver_registry[driver_id].manifest.capabilities
+        for key in _BOOLEAN_CAPABILITY_KEYS:
+            if bool(getattr(manifest_caps, key, False)):
+                caps.add(key)
+
+    if metadata_json:
+        try:
+            meta = json.loads(metadata_json)
+            raw_caps = meta.get("capabilities")
+            if isinstance(raw_caps, dict):
+                for key, enabled in raw_caps.items():
+                    if enabled:
+                        caps.add(str(key))
+            elif isinstance(raw_caps, list):
+                caps.update(str(item) for item in raw_caps)
+        except (ValueError, TypeError):
+            pass
+
+    return caps
+
+
+def get_model_requires_tasks(
+    *,
+    repo_id: str,
+    driver_id: str,
+    driver_registry: dict[str, Any] | None = None,
+) -> list[str]:
+    """Return ordered list of required companion tasks for a model or driver."""
+    tasks: list[str] = []
+    entry = find_catalog_entry(repo_id)
+    if entry is not None:
+        for t in entry.requires_tasks:
+            if t not in tasks:
+                tasks.append(t)
+
+    if driver_registry and driver_id in driver_registry:
+        manifest_reqs = getattr(driver_registry[driver_id].manifest.capabilities, "requires_tasks", [])
+        for t in manifest_reqs or []:
+            if t not in tasks:
+                tasks.append(str(t))
+
+    return tasks
+
+
+def _model_satisfies(
+    model: Any,
+    task: str,
+    required_capabilities: tuple[str, ...],
+    driver_registry: dict[str, Any] | None,
+) -> bool:
+    if getattr(model, "task_type", "") != task:
+        return False
+    if not required_capabilities:
+        return True
+    caps = get_model_capabilities(
+        repo_id=getattr(model, "hf_repo_id", ""),
+        driver_id=getattr(model, "driver_id", ""),
+        metadata_json=getattr(model, "metadata_json", "{}") or "{}",
+        driver_registry=driver_registry,
+    )
+    return set(required_capabilities).issubset(caps)
+
+
+def _catalog_candidates_for_requirement(
+    hardware: HardwareProfile,
+    req: FeatureRequirement,
+) -> list[dict[str, Any]]:
+    candidates = get_compatible_catalog(hardware, task=req.task)
+    req_caps = set(req.required_capabilities)
+    if not req_caps:
+        return candidates
+    matching = [item for item in candidates if req_caps.issubset(set(item.get("capabilities") or []))]
+    return matching or candidates
+
+
+def resolve_feature_readiness(
+    hardware: HardwareProfile,
+    installed_models: list[Any],
+    driver_registry: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Evaluate readiness of each capability bundle against installed models."""
+    readiness: dict[str, dict[str, Any]] = {}
+    for bundle_id, spec in FEATURE_BUNDLES.items():
+        missing_reqs: list[dict[str, Any]] = []
+        seen_default_repos: set[str] = set()
+        total_missing_bytes = 0
+
+        for req in spec.requirements:
+            satisfied_by = [
+                getattr(m, "id", "")
+                for m in installed_models
+                if _model_satisfies(m, req.task, req.required_capabilities, driver_registry)
+            ]
+            if satisfied_by:
+                continue
+
+            candidates = _catalog_candidates_for_requirement(hardware, req)
+            default_item = candidates[0] if candidates else None
+            default_repo = str(default_item["repo_id"]) if default_item else None
+            if default_item and default_repo and default_repo.lower() not in seen_default_repos:
+                seen_default_repos.add(default_repo.lower())
+                total_missing_bytes += int(default_item.get("estimated_disk_bytes") or 0)
+
+            missing_reqs.append(
+                {
+                    "task": req.task,
+                    "required_capabilities": list(req.required_capabilities),
+                    "default_repo_id": default_repo,
+                    "candidates": [
+                        {
+                            "repo_id": c["repo_id"],
+                            "name": c["name"],
+                            "estimated_disk_bytes": c["estimated_disk_bytes"],
+                            "estimated_ram_bytes": c["estimated_ram_bytes"],
+                            "capabilities": c["capabilities"],
+                            "tier": c["compatibility"]["tier"],
+                        }
+                        for c in candidates
+                    ],
+                }
+            )
+
+        readiness[bundle_id] = {
+            "id": spec.id,
+            "name_en": spec.name_en,
+            "name_vi": spec.name_vi,
+            "ready": len(missing_reqs) == 0,
+            "missing_requirements": missing_reqs,
+            "total_missing_bytes": total_missing_bytes,
+        }
+    return readiness
+
+
+def resolve_install_plan(
+    hardware: HardwareProfile,
+    installed_models: list[Any],
+    driver_registry: dict[str, Any] | None = None,
+    *,
+    bundle_id: str | None = None,
+    repo_ids: list[str] | None = None,
+    overrides: dict[str, str] | None = None,
+    include_dependencies: bool = True,
+) -> list[dict[str, Any]]:
+    """Build dependency-first deduplicated repo download plan excluding already-installed models."""
+    installed_repos = {getattr(m, "hf_repo_id", "").lower() for m in installed_models}
+    override_map = {str(k): str(v).strip() for k, v in (overrides or {}).items() if v}
+
+    seeds: list[str] = []
+    if bundle_id:
+        spec = FEATURE_BUNDLES.get(bundle_id)
+        if spec is None:
+            raise ValueError(f"Unknown feature bundle: {bundle_id}")
+        for req in spec.requirements:
+            if any(
+                _model_satisfies(m, req.task, req.required_capabilities, driver_registry)
+                for m in installed_models
+            ):
+                continue
+            chosen = override_map.get(req.task)
+            if not chosen:
+                candidates = _catalog_candidates_for_requirement(hardware, req)
+                if not candidates:
+                    raise ValueError(f"No compatible catalog model found for task '{req.task}'")
+                chosen = str(candidates[0]["repo_id"])
+            seeds.append(chosen)
+
+    for raw_repo in repo_ids or []:
+        cleaned = raw_repo.strip()
+        if cleaned:
+            seeds.append(cleaned)
+
+    ordered_plan: list[dict[str, Any]] = []
+    visited: set[str] = set()
+
+    def _visit(repo_id: str, stack: set[str]) -> None:
+        key = repo_id.lower()
+        if key in visited or key in stack:
+            return
+        entry = find_catalog_entry(repo_id)
+        if include_dependencies and entry is not None:
+            next_stack = stack | {key}
+            req_tasks = get_model_requires_tasks(
+                repo_id=entry.repo_id,
+                driver_id=entry.recommended_driver,
+                driver_registry=driver_registry,
+            )
+            for req_task in req_tasks:
+                already_has_task = any(
+                    _model_satisfies(m, req_task, (), driver_registry)
+                    for m in installed_models
+                )
+                if already_has_task:
+                    continue
+                dep_repo = override_map.get(req_task)
+                if not dep_repo:
+                    dep_candidates = get_compatible_catalog(hardware, task=req_task)  # type: ignore[arg-type]
+                    if dep_candidates:
+                        dep_repo = str(dep_candidates[0]["repo_id"])
+                if dep_repo:
+                    _visit(dep_repo, next_stack)
+
+        visited.add(key)
+        if key in installed_repos:
+            return
+        ordered_plan.append(
+            {
+                "repo_id": entry.repo_id if entry is not None else repo_id,
+                "name": entry.name if entry is not None else repo_id.split("/")[-1],
+                "task_type": entry.task_type if entry is not None else "unknown",
+                "estimated_disk_bytes": entry.estimated_disk_bytes if entry is not None else 0,
+            }
+        )
+
+    for seed_repo in seeds:
+        _visit(seed_repo, set())
+
+    return ordered_plan
+
+
+def compute_model_dependents(
+    target_model: Any,
+    all_installed_models: list[Any],
+    driver_registry: dict[str, Any] | None = None,
+) -> dict[str, list[str]]:
+    """Compute installed models and feature bundles that would break if target_model is deleted."""
+    target_id = getattr(target_model, "id", None)
+    remaining = [m for m in all_installed_models if getattr(m, "id", None) != target_id]
+
+    dependent_models: list[str] = []
+    for m in remaining:
+        req_tasks = get_model_requires_tasks(
+            repo_id=getattr(m, "hf_repo_id", ""),
+            driver_id=getattr(m, "driver_id", ""),
+            driver_registry=driver_registry,
+        )
+        for req_task in req_tasks:
+            was_satisfied = any(
+                _model_satisfies(x, req_task, (), driver_registry) for x in all_installed_models
+            )
+            still_satisfied = any(
+                _model_satisfies(x, req_task, (), driver_registry) for x in remaining
+            )
+            if was_satisfied and not still_satisfied:
+                dependent_models.append(getattr(m, "hf_repo_id", ""))
+                break
+
+    dependent_features: list[str] = []
+    for bundle_id, spec in FEATURE_BUNDLES.items():
+        if bundle_id == "music_pro_all":
+            continue
+        was_ready = all(
+            any(
+                _model_satisfies(x, req.task, req.required_capabilities, driver_registry)
+                for x in all_installed_models
+            )
+            for req in spec.requirements
+        )
+        still_ready = all(
+            any(
+                _model_satisfies(x, req.task, req.required_capabilities, driver_registry)
+                for x in remaining
+            )
+            for req in spec.requirements
+        )
+        if was_ready and not still_ready:
+            dependent_features.append(bundle_id)
+
+    return {"models": dependent_models, "features": dependent_features}

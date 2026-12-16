@@ -1,24 +1,45 @@
 """Public exports for voice_studio_sdk."""
 
-from .base import BaseSTTAdapter, BaseTTSAdapter
+from .base import (
+    BaseMusicAdapter,
+    BaseStemAdapter,
+    BaseSTTAdapter,
+    BaseSVCAdapter,
+    BaseTTSAdapter,
+)
 from .schemas import (
     AdapterCapabilities,
     AdapterManifest,
+    MusicGenerationRequest,
+    MusicGenerationResult,
+    StemSeparationRequest,
+    StemSeparationResult,
     SynthesisRequest,
     SynthesisResult,
     TaskType,
     TranscriptionRequest,
     TranscriptionResult,
+    VoiceConversionRequest,
+    VoiceConversionResult,
 )
 
 __all__ = [
     "AdapterCapabilities",
     "AdapterManifest",
+    "BaseMusicAdapter",
     "BaseSTTAdapter",
+    "BaseSVCAdapter",
+    "BaseStemAdapter",
     "BaseTTSAdapter",
+    "MusicGenerationRequest",
+    "MusicGenerationResult",
+    "StemSeparationRequest",
+    "StemSeparationResult",
     "SynthesisRequest",
     "SynthesisResult",
     "TaskType",
     "TranscriptionRequest",
     "TranscriptionResult",
+    "VoiceConversionRequest",
+    "VoiceConversionResult",
 ]

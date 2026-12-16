@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -27,8 +27,22 @@ from ..core.model_voices import (
     voice_preview_cache_key,
 )
 from ..db.models import ModelRecord, SettingRecord
-from ..hf.catalog import get_compatible_catalog, summarize_hardware
-from ..hf.downloader import SecurityApprovalRequiredError, install_hf_model_job
+from ..hf.catalog import (
+    FEATURE_BUNDLES,
+    ModelTaskType,
+    compute_model_dependents,
+    get_compatible_catalog,
+    get_model_capabilities,
+    get_model_requires_tasks,
+    resolve_feature_readiness,
+    resolve_install_plan,
+    summarize_hardware,
+)
+from ..hf.downloader import (
+    SecurityApprovalRequiredError,
+    install_bundle_job,
+    install_hf_model_job,
+)
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
 from ..media.audio_ops import get_wav_duration_sec
 from ..workers.manager import load_driver_registry
@@ -79,15 +93,25 @@ class InstallRequest(BaseModel):
     driver_override: str | None = None
     trust_remote_code_approved: bool = False
     hf_token: str | None = None
+    include_dependencies: bool = True
+
+
+class InstallBundleRequest(BaseModel):
+    bundle_id: str | None = None
+    repo_ids: list[str] = Field(default_factory=list)
+    overrides: dict[str, str] = Field(default_factory=dict)
+    include_dependencies: bool = True
+    trust_remote_code_approved: bool = False
+    hf_token: str | None = None
 
 
 @router.get("/hf/catalog")
 async def hf_catalog(
     request: Request,
-    task: Literal["tts", "stt"] | None = Query(default=None),
+    task: Annotated[ModelTaskType | None, Query()] = None,
     smooth_only: bool = Query(default=False),
 ) -> dict[str, object]:
-    """Return popular curated TTS/STT models compatible with host hardware."""
+    """Return popular curated models compatible with host hardware."""
     state = request.app.state
     items = get_compatible_catalog(state.hardware, task=task, smooth_only=smooth_only)
     installed_map = await _installed_repo_map(request)
@@ -97,11 +121,25 @@ async def hf_catalog(
     }
 
 
+@router.get("/hf/bundles")
+async def hf_bundles(request: Request) -> dict[str, object]:
+    """Return capability readiness & missing dependencies for multi-model features."""
+    state = request.app.state
+    registry = load_driver_registry(state.settings)
+    async with state.db.session_factory() as session:
+        installed = (await session.execute(select(ModelRecord))).scalars().all()
+    readiness = resolve_feature_readiness(state.hardware, list(installed), registry)
+    return {
+        "hardware": summarize_hardware(state.hardware),
+        "bundles": readiness,
+    }
+
+
 @router.get("/hf/search")
 async def hf_search(
     request: Request,
     q: str = Query(default=""),
-    task: Literal["tts", "stt"] | None = Query(default=None),
+    task: Annotated[ModelTaskType | None, Query()] = None,
     limit: int = Query(default=12, ge=1, le=30),
     compatible_only: bool = Query(default=True),
     smooth_only: bool = Query(default=False),
@@ -150,9 +188,36 @@ async def hf_inspect(payload: InspectRequest, request: Request) -> dict[str, obj
 
 @router.post("/hf/install")
 async def hf_install(payload: InstallRequest, request: Request) -> dict[str, object]:
-    """Enqueue resumable model download after enforcing trust_remote_code approval."""
+    """Enqueue resumable model download (plus required task dependencies if enabled)."""
     state = request.app.state
     try:
+        if payload.include_dependencies and not payload.driver_override:
+            registry = load_driver_registry(state.settings)
+            async with state.db.session_factory() as session:
+                installed = list((await session.execute(select(ModelRecord))).scalars().all())
+            plan = resolve_install_plan(
+                state.hardware,
+                installed,
+                registry,
+                repo_ids=[payload.repo_id],
+                include_dependencies=True,
+            )
+            if len(plan) > 1:
+                job_id, _future = await install_bundle_job(
+                    plan=plan,
+                    bundle_id=f"deps:{payload.repo_id}",
+                    bundle_name=payload.repo_id.split("/")[-1],
+                    trust_remote_code_approved=payload.trust_remote_code_approved,
+                    settings=state.settings,
+                    db=state.db,
+                    event_bus=state.event_bus,
+                    hardware=state.hardware,
+                    queue=state.queue,
+                    hf_token=payload.hf_token,
+                    provisioner=state.provisioner,
+                )
+                return {"job_id": job_id, "status": "queued", "plan": plan}
+
         job_id, _future = await install_hf_model_job(
             repo_id=payload.repo_id,
             driver_override=payload.driver_override,
@@ -172,6 +237,54 @@ async def hf_install(payload: InstallRequest, request: Request) -> dict[str, obj
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"HF install failed: {exc}") from exc
+
+
+@router.post("/hf/install-bundle")
+async def hf_install_bundle(payload: InstallBundleRequest, request: Request) -> dict[str, object]:
+    """Install a capability bundle or custom repo list together with missing dependencies."""
+    state = request.app.state
+    if not payload.bundle_id and not payload.repo_ids:
+        raise HTTPException(status_code=400, detail="bundle_id or repo_ids is required")
+
+    registry = load_driver_registry(state.settings)
+    async with state.db.session_factory() as session:
+        installed = list((await session.execute(select(ModelRecord))).scalars().all())
+
+    try:
+        plan = resolve_install_plan(
+            state.hardware,
+            installed,
+            registry,
+            bundle_id=payload.bundle_id,
+            repo_ids=payload.repo_ids,
+            overrides=payload.overrides,
+            include_dependencies=payload.include_dependencies,
+        )
+        if not plan:
+            return {"job_id": None, "status": "already_satisfied", "plan": [], "already_satisfied": True}
+
+        spec = FEATURE_BUNDLES.get(payload.bundle_id or "")
+        bundle_name = spec.name_en if spec else (payload.bundle_id or "Custom Bundle")
+        job_id, _future = await install_bundle_job(
+            plan=plan,
+            bundle_id=payload.bundle_id or "custom",
+            bundle_name=bundle_name,
+            trust_remote_code_approved=payload.trust_remote_code_approved,
+            settings=state.settings,
+            db=state.db,
+            event_bus=state.event_bus,
+            hardware=state.hardware,
+            queue=state.queue,
+            hf_token=payload.hf_token,
+            provisioner=state.provisioner,
+        )
+        return {"job_id": job_id, "status": "queued", "plan": plan, "already_satisfied": False}
+    except SecurityApprovalRequiredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"HF bundle install failed: {exc}") from exc
 
 
 @router.get("/drivers")
@@ -195,14 +308,17 @@ async def list_drivers(request: Request) -> dict[str, object]:
 
 @router.get("/models")
 async def list_models(request: Request) -> dict[str, object]:
-    """List all installed models along with active pool slot info."""
+    """List all installed models along with active pool slot, capabilities, and dependent info."""
     state = request.app.state
+    registry = load_driver_registry(state.settings)
     pool_slots = state.pool.status()["slots"]
     loaded_ids = {slot["model_id"] for slot in pool_slots.values()}
     async with state.db.session_factory() as session:
-        rows = (
-            await session.execute(select(ModelRecord).order_by(ModelRecord.created_at.desc()))
-        ).scalars().all()
+        rows = list(
+            (await session.execute(select(ModelRecord).order_by(ModelRecord.created_at.desc())))
+            .scalars()
+            .all()
+        )
 
     return {
         "models": [
@@ -217,6 +333,20 @@ async def list_models(request: Request) -> dict[str, object]:
                 "trust_remote_code_approved": m.trust_remote_code_approved,
                 "status": m.status,
                 "loaded": m.id in loaded_ids,
+                "capabilities": sorted(
+                    get_model_capabilities(
+                        repo_id=m.hf_repo_id,
+                        driver_id=m.driver_id,
+                        metadata_json=m.metadata_json,
+                        driver_registry=registry,
+                    )
+                ),
+                "requires_tasks": get_model_requires_tasks(
+                    repo_id=m.hf_repo_id,
+                    driver_id=m.driver_id,
+                    driver_registry=registry,
+                ),
+                "dependents": compute_model_dependents(m, rows, registry),
             }
             for m in rows
         ]
@@ -573,7 +703,11 @@ async def _activate_model_record(
     python_exe = await state.provisioner.ensure_env(driver, state.hardware)
     if job_id:
         state.queue.update_progress(job_id, 0.65, {"stage": "loading"})
-    task_type: Literal["tts", "stt"] = "stt" if record.task_type == "stt" else "tts"
+    task_type: ModelTaskType = (
+        record.task_type
+        if record.task_type in {"tts", "stt", "music", "stem", "svc"}
+        else "tts"
+    )  # type: ignore[assignment]
     await state.pool.acquire(
         model_id=record.id,
         hf_repo_id=record.hf_repo_id,

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from .api.routes_adapters import router as adapters_router
 from .api.routes_hf import router as hf_router
 from .api.routes_inference import router as inference_router
+from .api.routes_music import router as music_router
 from .api.routes_openai import router as openai_router
 from .api.routes_production import router as production_router
 from .api.routes_settings import router as settings_router
@@ -205,6 +206,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(system_router)
     app.include_router(hf_router)
     app.include_router(inference_router)
+    app.include_router(music_router)
     app.include_router(voices_router)
     app.include_router(adapters_router)
     app.include_router(production_router)

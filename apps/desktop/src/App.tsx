@@ -9,6 +9,7 @@ import { DialoguePage } from "./features/dialogue/DialoguePage";
 import { DubbingPage } from "./features/dubbing/DubbingPage";
 import { IntegrationsPage } from "./features/integrations/IntegrationsPage";
 import { ModelHubPage } from "./features/models/ModelHubPage";
+import { MusicPage } from "./features/music/MusicPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { SpeechToTextPage } from "./features/stt/SpeechToTextPage";
 import { StudioPage } from "./features/studio/StudioPage";
@@ -32,6 +33,7 @@ function WorkspaceContent() {
       {activeTab === "dubbing" && <DubbingPage />}
       {activeTab === "dialogue" && <DialoguePage />}
       {activeTab === "audiobook" && <AudiobookPage />}
+      {activeTab === "music" && <MusicPage />}
       {activeTab === "voices" && (
         <div className="min-h-0 flex-1 overflow-y-auto p-6">
           <VoicesPage />

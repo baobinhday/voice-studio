@@ -16,7 +16,13 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from .schemas import SynthesisRequest, TranscriptionRequest
+from .schemas import (
+    MusicGenerationRequest,
+    StemSeparationRequest,
+    SynthesisRequest,
+    TranscriptionRequest,
+    VoiceConversionRequest,
+)
 
 
 def _load_adapter_instance(adapter_path: Path) -> Any:
@@ -93,6 +99,30 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
         req = TranscriptionRequest.model_validate(params)
         try:
             res = adapter.transcribe(req)
+            return res.model_dump(), False
+        finally:
+            _release_accelerator_memory()
+
+    if method == "generate_music":
+        req = MusicGenerationRequest.model_validate(params)
+        try:
+            res = adapter.generate_music(req)
+            return res.model_dump(), False
+        finally:
+            _release_accelerator_memory()
+
+    if method == "separate_stems":
+        req = StemSeparationRequest.model_validate(params)
+        try:
+            res = adapter.separate_stems(req)
+            return res.model_dump(), False
+        finally:
+            _release_accelerator_memory()
+
+    if method == "convert_voice":
+        req = VoiceConversionRequest.model_validate(params)
+        try:
+            res = adapter.convert_voice(req)
             return res.model_dump(), False
         finally:
             _release_accelerator_memory()

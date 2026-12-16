@@ -1,0 +1,34 @@
+id: ace-step
+name: ACE-Step 1.5 (Music Studio)
+version: "1.0.0"
+task: music
+python: "3.12"
+capabilities:
+  vocals: true
+  instrumental: true
+  music_cover: true
+  music_repaint: true
+hardware:
+  darwin_arm64: ["mlx", "mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "soundfile"
+    - "numpy"
+    - "einops"
+    - "transformers"
+    - "diffusers"
+    - "accelerate"
+    - "git+https://github.com/ACE-Step/ACE-Step-1.5.git"
+  mlx:
+    - "mlx"
+    - "mlx-lm"
+hf_match:
+  repo_patterns:
+    - "ACE-Step/Ace-Step1.5*"
+    - "ACE-Music/Ace-Step1.5*"
+    - "*ace-step*"

@@ -93,14 +93,17 @@ export interface HardwareSummary {
   vram_bytes: number | null;
 }
 
+export type ModelTaskType = "tts" | "stt" | "music" | "stem" | "svc";
+
 export interface CatalogModelItem {
   repo_id: string;
   name: string;
-  task_type: "tts" | "stt";
+  task_type: ModelTaskType;
   summary_vi: string;
   summary_en: string;
   languages: string[];
   capabilities: string[];
+  requires_tasks?: string[];
   recommended_driver: string;
   estimated_disk_bytes: number;
   estimated_ram_bytes: number;
@@ -112,11 +115,72 @@ export interface CatalogModelItem {
   loaded: boolean;
 }
 
+export interface BundleCandidateItem {
+  repo_id: string;
+  name: string;
+  estimated_disk_bytes: number;
+  estimated_ram_bytes: number;
+  capabilities: string[];
+  tier: CompatibilityTier;
+}
+
+export interface BundleMissingRequirement {
+  task: ModelTaskType;
+  required_capabilities: string[];
+  default_repo_id: string | null;
+  candidates: BundleCandidateItem[];
+}
+
+export interface FeatureBundleReadiness {
+  id: string;
+  name_en: string;
+  name_vi: string;
+  ready: boolean;
+  missing_requirements: BundleMissingRequirement[];
+  total_missing_bytes: number;
+}
+
+export interface BundlesResponse {
+  hardware: HardwareSummary;
+  bundles: Record<string, FeatureBundleReadiness>;
+}
+
+export interface MusicStemEntry {
+  name: string;
+  filename: string;
+  available: boolean;
+  audio_url: string | null;
+}
+
+export interface MusicTrackItem {
+  id: string;
+  title: string;
+  mode: "create" | "cover" | "repaint" | "stems" | "voice_swap";
+  parent_track_id: string | null;
+  model_id: string | null;
+  voice_id: string | null;
+  prompt: string;
+  lyrics: string;
+  style_tags: string;
+  instrumental: boolean;
+  language: string | null;
+  bpm: number | null;
+  musical_key: string | null;
+  duration_sec: number;
+  sample_rate: number;
+  seed: number | null;
+  filename: string;
+  audio_url: string;
+  audio_path: string;
+  stems: Record<string, MusicStemEntry>;
+  created_at: string;
+}
+
 export interface HFInspectResult {
   repo_id: string;
   revision_sha: string;
   pipeline_tag: string | null;
-  task_type: "tts" | "stt" | "unknown";
+  task_type: ModelTaskType | "unknown";
   recommended_driver: string;
   supported_drivers: string[];
   estimated_disk_bytes: number;
@@ -137,20 +201,26 @@ export interface InstalledModel {
   id: string;
   hf_repo_id: string;
   revision_sha: string;
-  task_type: "tts" | "stt";
+  task_type: ModelTaskType;
   driver_id: string;
   local_path: string;
   size_bytes: number;
   trust_remote_code_approved: boolean;
   status: string;
   loaded: boolean;
+  capabilities?: string[];
+  requires_tasks?: string[];
+  dependents?: {
+    models: string[];
+    features: string[];
+  };
 }
 
 export interface DriverSummary {
   id: string;
   name: string;
   version: string;
-  task: "tts" | "stt" | "both";
+  task: ModelTaskType | "both";
   is_builtin: boolean;
   capabilities: {
     voice_cloning?: boolean;
@@ -241,7 +311,7 @@ export interface ModelVoicesResponse {
 export interface HFSearchItem {
   repo_id: string;
   pipeline_tag: string | null;
-  task_type?: "tts" | "stt" | "unknown";
+  task_type?: ModelTaskType | "unknown";
   recommended_driver?: string;
   estimated_ram_bytes?: number;
   downloads: number;
@@ -439,6 +509,10 @@ export interface DownloadProgressItem {
   speed_bytes_per_sec?: number;
   files_done?: number;
   files_total?: number;
+  bundle_id?: string;
+  bundle_name?: string;
+  bundle_step?: number;
+  bundle_total?: number;
   updated_at?: number;
 }
 
@@ -587,13 +661,27 @@ export const useSttProgressStore = create<SttProgressState>((set) => ({
   clear: () => set({ active: null }),
 }));
 
-export type ProductionJobType = "dialogue_render" | "srt_dubbing" | "batch_tts" | "audiobook_m4b";
+export type ProductionJobType =
+  | "dialogue_render"
+  | "srt_dubbing"
+  | "batch_tts"
+  | "audiobook_m4b"
+  | "music_generate"
+  | "music_cover"
+  | "music_repaint"
+  | "music_stems"
+  | "music_voice_swap";
 
 const PRODUCTION_JOB_TYPES = new Set<ProductionJobType>([
   "dialogue_render",
   "srt_dubbing",
   "batch_tts",
   "audiobook_m4b",
+  "music_generate",
+  "music_cover",
+  "music_repaint",
+  "music_stems",
+  "music_voice_swap",
 ]);
 
 export interface ProductionJobProgress {
@@ -726,6 +814,60 @@ function formatApiErrorDetail(raw: unknown, fallback: string): string {
   return fallback;
 }
 
+export class MissingModelsError extends Error {
+  featureId: string;
+  missingRequirements: BundleMissingRequirement[];
+  totalMissingBytes: number;
+
+  constructor(
+    message: string,
+    featureId: string,
+    missingRequirements: BundleMissingRequirement[],
+    totalMissingBytes: number,
+  ) {
+    super(message);
+    this.name = "MissingModelsError";
+    this.featureId = featureId;
+    this.missingRequirements = missingRequirements;
+    this.totalMissingBytes = totalMissingBytes;
+  }
+}
+
+async function parseErrorAndThrow(res: Response): Promise<never> {
+  let detail = `HTTP ${res.status}`;
+  try {
+    const errBody = (await res.json()) as { detail?: unknown };
+    if (
+      res.status === 424 &&
+      errBody.detail &&
+      typeof errBody.detail === "object" &&
+      !Array.isArray(errBody.detail)
+    ) {
+      const obj = errBody.detail as {
+        code?: string;
+        message?: string;
+        feature_id?: string;
+        missing_requirements?: BundleMissingRequirement[];
+        total_missing_bytes?: number;
+      };
+      if (obj.code === "missing_models") {
+        throw new MissingModelsError(
+          obj.message || "Required AI models are not installed yet",
+          obj.feature_id || "",
+          obj.missing_requirements || [],
+          obj.total_missing_bytes || 0,
+        );
+      }
+    }
+    if (errBody.detail !== undefined) {
+      detail = formatApiErrorDetail(errBody.detail, detail);
+    }
+  } catch (err) {
+    if (err instanceof MissingModelsError) throw err;
+  }
+  throw new Error(detail);
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const baseUrl = await getEngineBaseUrl();
   const res = await fetch(`${baseUrl}${path}`, {
@@ -736,18 +878,174 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     },
   });
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const errBody = (await res.json()) as { detail?: unknown };
-      if (errBody.detail !== undefined) {
-        detail = formatApiErrorDetail(errBody.detail, detail);
-      }
-    } catch {
-      // ignore json parse failure
-    }
-    throw new Error(detail);
+    await parseErrorAndThrow(res);
   }
   return (await res.json()) as T;
+}
+
+export function fetchHfBundles(): Promise<BundlesResponse> {
+  return apiFetch<BundlesResponse>("/api/v1/hf/bundles");
+}
+
+export function installHfBundle(payload: {
+  bundle_id?: string | null;
+  repo_ids?: string[];
+  overrides?: Record<string, string>;
+  include_dependencies?: boolean;
+  trust_remote_code_approved?: boolean;
+}): Promise<{
+  job_id: string | null;
+  status: string;
+  plan: Array<{ repo_id: string; name: string; task_type: string; estimated_disk_bytes: number }>;
+  already_satisfied?: boolean;
+}> {
+  return apiFetch("/api/v1/hf/install-bundle", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMusicTracks(): Promise<{ tracks: MusicTrackItem[] }> {
+  return apiFetch<{ tracks: MusicTrackItem[] }>("/api/v1/music/tracks");
+}
+
+export function generateMusicTrack(payload: {
+  model_id?: string | null;
+  title?: string | null;
+  prompt?: string;
+  lyrics?: string;
+  style_tags?: string;
+  instrumental?: boolean;
+  language?: string | null;
+  bpm?: number | null;
+  musical_key?: string | null;
+  duration_sec?: number;
+  seed?: number | null;
+}): Promise<{ job_id: string; track: MusicTrackItem }> {
+  return apiFetch("/api/v1/music/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function coverMusicTrack(payload: {
+  source_track_id?: string | null;
+  file?: File | null;
+  model_id?: string | null;
+  title?: string | null;
+  style_tags: string;
+  lyrics?: string;
+  cover_strength?: number;
+  instrumental?: boolean;
+  language?: string | null;
+  seed?: number | null;
+}): Promise<{ job_id: string; track: MusicTrackItem }> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  if (payload.source_track_id) form.append("source_track_id", payload.source_track_id);
+  if (payload.model_id) form.append("model_id", payload.model_id);
+  if (payload.title) form.append("title", payload.title);
+  form.append("style_tags", payload.style_tags);
+  if (payload.lyrics) form.append("lyrics", payload.lyrics);
+  if (payload.cover_strength !== undefined) {
+    form.append("cover_strength", String(payload.cover_strength));
+  }
+  form.append("instrumental", String(Boolean(payload.instrumental)));
+  if (payload.language) form.append("language", payload.language);
+  if (payload.seed !== null && payload.seed !== undefined) form.append("seed", String(payload.seed));
+  if (payload.file) form.append("file", payload.file, payload.file.name);
+
+  const res = await fetch(`${baseUrl}/api/v1/music/cover`, { method: "POST", body: form });
+  if (!res.ok) await parseErrorAndThrow(res);
+  return (await res.json()) as { job_id: string; track: MusicTrackItem };
+}
+
+export function repaintMusicTrack(payload: {
+  track_id: string;
+  model_id?: string | null;
+  repaint_start_sec: number;
+  repaint_end_sec: number;
+  style_tags?: string;
+  lyrics?: string;
+  title?: string | null;
+  seed?: number | null;
+}): Promise<{ job_id: string; track: MusicTrackItem }> {
+  return apiFetch("/api/v1/music/repaint", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function separateMusicStems(payload: {
+  track_id?: string | null;
+  file?: File | null;
+  stems?: 2 | 4;
+  model_id?: string | null;
+}): Promise<{ job_id: string; track: MusicTrackItem }> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  if (payload.track_id) form.append("track_id", payload.track_id);
+  form.append("stems", String(payload.stems ?? 2));
+  if (payload.model_id) form.append("model_id", payload.model_id);
+  if (payload.file) form.append("file", payload.file, payload.file.name);
+
+  const res = await fetch(`${baseUrl}/api/v1/music/stems`, { method: "POST", body: form });
+  if (!res.ok) await parseErrorAndThrow(res);
+  return (await res.json()) as { job_id: string; track: MusicTrackItem };
+}
+
+export async function swapMusicVoice(payload: {
+  voice_id: string;
+  source_track_id?: string | null;
+  file?: File | null;
+  pitch_shift?: number;
+  diffusion_steps?: number;
+  vocal_gain_db?: number;
+  instrumental_gain_db?: number;
+  svc_model_id?: string | null;
+  stem_model_id?: string | null;
+  title?: string | null;
+}): Promise<{ job_id: string; track: MusicTrackItem }> {
+  const baseUrl = await getEngineBaseUrl();
+  const form = new FormData();
+  form.append("voice_id", payload.voice_id);
+  if (payload.source_track_id) form.append("source_track_id", payload.source_track_id);
+  if (payload.pitch_shift !== undefined) form.append("pitch_shift", String(payload.pitch_shift));
+  if (payload.diffusion_steps !== undefined) {
+    form.append("diffusion_steps", String(payload.diffusion_steps));
+  }
+  if (payload.vocal_gain_db !== undefined) form.append("vocal_gain_db", String(payload.vocal_gain_db));
+  if (payload.instrumental_gain_db !== undefined) {
+    form.append("instrumental_gain_db", String(payload.instrumental_gain_db));
+  }
+  if (payload.svc_model_id) form.append("svc_model_id", payload.svc_model_id);
+  if (payload.stem_model_id) form.append("stem_model_id", payload.stem_model_id);
+  if (payload.title) form.append("title", payload.title);
+  if (payload.file) form.append("file", payload.file, payload.file.name);
+
+  const res = await fetch(`${baseUrl}/api/v1/music/voice-swap`, { method: "POST", body: form });
+  if (!res.ok) await parseErrorAndThrow(res);
+  return (await res.json()) as { job_id: string; track: MusicTrackItem };
+}
+
+export function exportMusicTrack(
+  trackId: string,
+  outputFormat: "wav" | "mp3" | "flac",
+): Promise<{ filename: string; audio_url: string; output_format: string }> {
+  return apiFetch(`/api/v1/music/tracks/${trackId}/export`, {
+    method: "POST",
+    body: JSON.stringify({ output_format: outputFormat }),
+  });
+}
+
+export function packMusicStemsZip(
+  trackId: string,
+): Promise<{ filename: string; zip_url: string; count: number }> {
+  return apiFetch(`/api/v1/music/tracks/${trackId}/stems-zip`, { method: "POST" });
+}
+
+export function deleteMusicTrack(trackId: string): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch(`/api/v1/music/tracks/${trackId}`, { method: "DELETE" });
 }
 
 export interface VoiceSampleUploadOptions {
@@ -1103,6 +1401,7 @@ export function useEngineEvents() {
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       queryClient.invalidateQueries({ queryKey: ["models"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
     });
 
     es.addEventListener("job.status", (ev) => {
@@ -1166,6 +1465,7 @@ export function useEngineEvents() {
             }
             queryClient.invalidateQueries({ queryKey: ["models"] });
             queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+            queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
           }
         } else if (job?.job_type === "model_load") {
           const modelId = job.meta?.model_id;
@@ -1230,6 +1530,10 @@ export function useEngineEvents() {
           speed_bytes_per_sec?: number;
           files_done?: number;
           files_total?: number;
+          bundle_id?: string;
+          bundle_name?: string;
+          bundle_step?: number;
+          bundle_total?: number;
         };
       };
       const {
@@ -1242,12 +1546,17 @@ export function useEngineEvents() {
         speed_bytes_per_sec,
         files_done,
         files_total,
+        bundle_id,
+        bundle_name,
+        bundle_step,
+        bundle_total,
       } = parsed.data;
       const shortName = repo_id.split("/").pop() || repo_id;
       if (status === "completed") {
         clearProgress(repo_id);
         queryClient.invalidateQueries({ queryKey: ["models"] });
         queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
         toast.success(translate("toastDownloadCompleted"), { description: shortName });
       } else if (status === "failed") {
         clearProgress(repo_id);
@@ -1262,6 +1571,10 @@ export function useEngineEvents() {
           speed_bytes_per_sec,
           files_done,
           files_total,
+          bundle_id,
+          bundle_name,
+          bundle_step,
+          bundle_total,
         });
       }
     });

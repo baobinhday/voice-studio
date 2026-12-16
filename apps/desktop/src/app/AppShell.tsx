@@ -13,6 +13,7 @@ import {
   Mic,
   Monitor,
   Moon,
+  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
@@ -118,6 +119,7 @@ export function AppShell({ children }: AppShellProps) {
     { id: "dubbing", label: t("navDubbing"), icon: Film },
     { id: "dialogue", label: t("navDialogue"), icon: MessageSquare },
     { id: "audiobook", label: t("navAudiobook"), icon: BookOpen },
+    { id: "music", label: t("navMusic"), icon: Music2 },
     { id: "voices", label: t("navVoices"), icon: Mic },
     { id: "timeline", label: t("navTimeline"), icon: Sliders },
   ];

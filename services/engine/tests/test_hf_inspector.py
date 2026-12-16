@@ -513,7 +513,7 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 15
+    assert len(registry) == 18
     for driver_id in (
         "f5-tts",
         "fish-speech",
@@ -522,6 +522,9 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
         "vieneu-tts",
         "zerotts",
         "coqui-tts",
+        "ace-step",
+        "demucs",
+        "seed-vc",
     ):
         assert driver_id in registry
 

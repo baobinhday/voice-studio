@@ -1,0 +1,30 @@
+id: seed-vc
+name: Seed-VC (Singing Voice Swap)
+version: "1.0.0"
+task: svc
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  pitch_shift: true
+  requires_tasks: ["stem"]
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "soundfile"
+    - "numpy"
+    - "librosa"
+    - "einops"
+    - "munch"
+    - "pyyaml"
+    - "huggingface-hub"
+    - "git+https://github.com/Plachtaa/seed-vc.git"
+hf_match:
+  repo_patterns:
+    - "Plachta/Seed-VC*"
+    - "*seed-vc*"

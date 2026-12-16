@@ -31,8 +31,10 @@ import {
   LayoutGrid,
   List,
   Mic,
+  Music2,
   Play,
   Plug,
+  Scissors,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -44,6 +46,7 @@ import {
 } from "lucide-react";
 
 import { type Locale, useT } from "../../app/i18n";
+import { BundleInstallModal } from "../../components/BundleInstallModal";
 import {
   apiFetch,
   formatBytes,
@@ -57,6 +60,8 @@ import {
   type HFInspectResult,
   type HFSearchItem,
   type InstalledModel,
+  type ModelTaskType,
+  fetchHfBundles,
   useDownloadStore,
   useModelLoadStore,
 } from "../../lib/api";
@@ -165,8 +170,37 @@ function capLabelKey(cap: string) {
       return "capVoiceDesign" as const;
     case "fast":
       return "capFast" as const;
+    case "vocals":
+      return "capVocals" as const;
+    case "instrumental":
+      return "capInstrumental" as const;
+    case "music_cover":
+      return "capMusicCover" as const;
+    case "music_repaint":
+      return "capMusicRepaint" as const;
+    case "stem_2":
+      return "capStem2" as const;
+    case "stem_4":
+      return "capStem4" as const;
+    case "pitch_shift":
+      return "capPitchShift" as const;
     default:
       return null;
+  }
+}
+
+function taskLabelKey(task: string) {
+  switch (task) {
+    case "stt":
+      return "modelsTaskStt" as const;
+    case "music":
+      return "modelsTaskMusic" as const;
+    case "stem":
+      return "modelsTaskStem" as const;
+    case "svc":
+      return "modelsTaskSvc" as const;
+    default:
+      return "modelsTaskTts" as const;
   }
 }
 
@@ -321,10 +355,15 @@ export function ModelHubPage() {
   const activeModelLoads = useModelLoadStore((s) => s.active);
 
   const [activeTab, setActiveTab] = useState<"discover" | "installed" | "runtime">("discover");
-  const [taskFilter, setTaskFilter] = useState<"all" | "tts" | "stt">("all");
+  const [taskFilter, setTaskFilter] = useState<"all" | ModelTaskType>("all");
   const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
   const [smoothOnly, setSmoothOnly] = useState(true);
   const [viewMode, setViewMode] = useState<ModelsViewMode>(readSavedViewMode);
+  const [bundlePromptRepos, setBundlePromptRepos] = useState<{
+    repoIds: string[];
+    title: string;
+  } | null>(null);
+  const [deleteConfirmModel, setDeleteConfirmModel] = useState<InstalledModel | null>(null);
 
   useEffect(() => {
     try {
@@ -351,6 +390,11 @@ export function ModelHubPage() {
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+  });
+
+  const bundlesQuery = useQuery({
+    queryKey: ["hf-bundles"],
+    queryFn: fetchHfBundles,
   });
 
   const catalogQuery = useQuery({
@@ -505,7 +549,9 @@ export function ModelHubPage() {
       queryClient.invalidateQueries({ queryKey: ["models"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
       queryClient.invalidateQueries({ queryKey: ["hf-search"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      setDeleteConfirmModel(null);
       toast.success(t("toastModelDeleted"));
     },
     onError: (err: Error) => {
@@ -543,6 +589,38 @@ export function ModelHubPage() {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });
+
+  function handleCatalogInstall(item: CatalogModelItem, description: string) {
+    const installedTasks = new Set(installedModels.map((m) => m.task_type));
+    const missingDepTasks = (item.requires_tasks ?? []).filter(
+      (reqTask) => !installedTasks.has(reqTask as ModelTaskType),
+    );
+    if (missingDepTasks.length > 0) {
+      const planRepos: string[] = [];
+      for (const reqTask of missingDepTasks) {
+        const depCand = catalogItems.find((c) => c.task_type === reqTask);
+        if (depCand) planRepos.push(depCand.repo_id);
+      }
+      planRepos.push(item.repo_id);
+      setBundlePromptRepos({ repoIds: planRepos, title: item.name });
+      return;
+    }
+    openInstallModal({
+      repoId: item.repo_id,
+      displayName: item.name,
+      description,
+    });
+  }
+
+  function handleRequestDeleteModel(m: InstalledModel) {
+    const depModels = m.dependents?.models ?? [];
+    const depFeatures = m.dependents?.features ?? [];
+    if (depModels.length > 0 || depFeatures.length > 0) {
+      setDeleteConfirmModel(m);
+      return;
+    }
+    deleteModel.mutate(m.id);
+  }
 
   function openInstallModal(target: ModalTarget) {
     setModalTarget(target);
@@ -728,13 +806,8 @@ export function ModelHubPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {(["all", "tts", "stt"] as const).map((key) => {
-                  const label =
-                    key === "all"
-                      ? t("allTasks")
-                      : key === "tts"
-                        ? t("modelsTaskTts")
-                        : t("modelsTaskStt");
+                {(["all", "tts", "stt", "music", "stem", "svc"] as const).map((key) => {
+                  const label = key === "all" ? t("allTasks") : t(taskLabelKey(key));
                   return (
                     <Button
                       key={key}
@@ -744,6 +817,9 @@ export function ModelHubPage() {
                     >
                       {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
                       {key === "stt" && <Mic className="h-3.5 w-3.5" />}
+                      {key === "music" && <Music2 className="h-3.5 w-3.5" />}
+                      {key === "stem" && <Scissors className="h-3.5 w-3.5" />}
+                      {key === "svc" && <Sparkles className="h-3.5 w-3.5" />}
                       {label}
                     </Button>
                   );
@@ -919,8 +995,7 @@ export function ModelHubPage() {
                     const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
                     const dl = activeDownloads[item.repo_id];
                     const compat = item.compatibility ?? undefined;
-                    const taskBadge =
-                      item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts");
+                    const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
                       <Card
                         key={item.repo_id}
@@ -1001,8 +1076,7 @@ export function ModelHubPage() {
                     const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
                     const dl = activeDownloads[item.repo_id];
                     const compat = item.compatibility ?? undefined;
-                    const taskBadge =
-                      item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts");
+                    const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
                       <Card key={item.repo_id} className="model-card">
                         <Card.Content className="flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:justify-between">
@@ -1156,7 +1230,7 @@ export function ModelHubPage() {
 
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Chip size="sm" variant="soft" color="default">
-                                {item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                                {t(taskLabelKey(item.task_type))}
                               </Chip>
                               <Chip size="sm" variant="soft" color="default">
                                 {item.languages
@@ -1172,6 +1246,12 @@ export function ModelHubPage() {
                                   </Chip>
                                 ) : null;
                               })}
+                              {item.requires_tasks && item.requires_tasks.length > 0 && (
+                                <Chip size="sm" variant="soft" color="warning">
+                                  {t("modelsRequiresLabel")}:{" "}
+                                  {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
+                                </Chip>
+                              )}
                             </div>
 
                             <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
@@ -1196,13 +1276,7 @@ export function ModelHubPage() {
                             downloadState={dl}
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                            onInstall={() =>
-                              openInstallModal({
-                                repoId: item.repo_id,
-                                displayName: item.name,
-                                description,
-                              })
-                            }
+                            onInstall={() => handleCatalogInstall(item, description)}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
                           />
@@ -1250,7 +1324,7 @@ export function ModelHubPage() {
 
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Chip size="sm" variant="soft" color="default">
-                                {item.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                                {t(taskLabelKey(item.task_type))}
                               </Chip>
                               <Chip size="sm" variant="soft" color="default">
                                 {item.languages
@@ -1269,6 +1343,12 @@ export function ModelHubPage() {
                                   </Chip>
                                 ) : null;
                               })}
+                              {item.requires_tasks && item.requires_tasks.length > 0 && (
+                                <Chip size="sm" variant="soft" color="warning">
+                                  {t("modelsRequiresLabel")}:{" "}
+                                  {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
+                                </Chip>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-muted">
@@ -1295,13 +1375,7 @@ export function ModelHubPage() {
                               downloadState={dl}
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                              onInstall={() =>
-                                openInstallModal({
-                                  repoId: item.repo_id,
-                                  displayName: item.name,
-                                  description,
-                                })
-                              }
+                              onInstall={() => handleCatalogInstall(item, description)}
                               onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
@@ -1380,7 +1454,7 @@ export function ModelHubPage() {
                               {shortRepoName(m.hf_repo_id)}
                             </span>
                             <Chip size="sm" variant="soft" color="default" className="uppercase">
-                              {m.task_type}
+                              {t(taskLabelKey(m.task_type))}
                             </Chip>
                             <Chip size="sm" variant="soft" color="default">
                               <Cpu className="h-3 w-3" />
@@ -1389,6 +1463,19 @@ export function ModelHubPage() {
                             {m.loaded && (
                               <Chip size="sm" variant="soft" color="success">
                                 {t("loaded")}
+                              </Chip>
+                            )}
+                            {((m.dependents?.models?.length ?? 0) > 0 ||
+                              (m.dependents?.features?.length ?? 0) > 0) && (
+                              <Chip size="sm" variant="soft" color="warning">
+                                {t("modelsUsedByLabel")}:{" "}
+                                {[
+                                  ...(m.dependents?.features ?? []).map((fid) => {
+                                    const b = bundlesQuery.data?.bundles[fid];
+                                    return b ? (locale === "vi" ? b.name_vi : b.name_en) : fid;
+                                  }),
+                                  ...(m.dependents?.models ?? []).map((rid) => shortRepoName(rid)),
+                                ].join(", ")}
                               </Chip>
                             )}
                             <ModelExternalLinks
@@ -1432,7 +1519,7 @@ export function ModelHubPage() {
                             size="sm"
                             variant="ghost"
                             aria-label={t("deleteBtn")}
-                            onPress={() => deleteModel.mutate(m.id)}
+                            onPress={() => handleRequestDeleteModel(m)}
                             className="text-danger"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1598,7 +1685,7 @@ export function ModelHubPage() {
                         {modalTarget?.displayName || shortRepoName(inspected.repo_id)}
                       </span>
                       <Chip size="sm" variant="soft" color="default">
-                        {inspected.task_type === "stt" ? t("modelsTaskStt") : t("modelsTaskTts")}
+                        {t(taskLabelKey(inspected.task_type))}
                       </Chip>
                     </div>
                     {modalTarget?.description && (
@@ -1781,6 +1868,74 @@ export function ModelHubPage() {
               >
                 <Download className="h-4 w-4" />
                 {t("installModalConfirmBtn")}
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+
+      {/* Dependency-Aware Bundle Install Modal */}
+      <BundleInstallModal
+        isOpen={bundlePromptRepos !== null}
+        onClose={() => setBundlePromptRepos(null)}
+        repoIds={bundlePromptRepos?.repoIds ?? null}
+        title={bundlePromptRepos?.title}
+        bundleReadiness={bundlesQuery.data?.bundles}
+      />
+
+      {/* Soft Uninstall Dependent Warning Modal */}
+      <Modal.Backdrop
+        variant="blur"
+        isOpen={deleteConfirmModel !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteConfirmModel(null);
+        }}
+      >
+        <Modal.Container placement="center" size="sm">
+          <Modal.Dialog className="sm:max-w-md">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Icon className="bg-warning-soft text-warning">
+                <ShieldAlert className="size-5" />
+              </Modal.Icon>
+              <Modal.Heading>{t("modelsDeleteWarnTitle")}</Modal.Heading>
+              {deleteConfirmModel && (
+                <p className="mt-0.5 text-xs text-muted">{shortRepoName(deleteConfirmModel.hf_repo_id)}</p>
+              )}
+            </Modal.Header>
+            <Modal.Body className="space-y-3 text-xs">
+              <p className="leading-relaxed text-muted">{t("modelsDeleteWarnBody")}</p>
+              {deleteConfirmModel && (
+                <div className="space-y-1 rounded-xl border border-separator bg-surface-secondary/50 p-3">
+                  {(deleteConfirmModel.dependents?.features ?? []).map((fid) => {
+                    const b = bundlesQuery.data?.bundles[fid];
+                    return (
+                      <div key={fid} className="font-medium text-foreground">
+                        • {b ? (locale === "vi" ? b.name_vi : b.name_en) : fid}
+                      </div>
+                    );
+                  })}
+                  {(deleteConfirmModel.dependents?.models ?? []).map((rid) => (
+                    <div key={rid} className="font-medium text-foreground">
+                      • {shortRepoName(rid)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button slot="close" variant="secondary">
+                {t("installModalCancelBtn")}
+              </Button>
+              <Button
+                variant="danger"
+                isPending={deleteModel.isPending}
+                onPress={() => {
+                  if (deleteConfirmModel) deleteModel.mutate(deleteConfirmModel.id);
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                {t("modelsDeleteWarnConfirm")}
               </Button>
             </Modal.Footer>
           </Modal.Dialog>

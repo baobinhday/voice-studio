@@ -1,0 +1,224 @@
+"""ACE-Step 1.5 isolated music generation driver (Create / Cover / Repaint)."""
+
+from __future__ import annotations
+
+import dataclasses
+import gc
+import inspect
+import shutil
+import tempfile
+import wave
+from pathlib import Path
+from typing import Any
+
+from voice_studio_sdk import BaseMusicAdapter, MusicGenerationRequest, MusicGenerationResult
+
+
+def _resolve_checkpoint_layout(model_dir: Path) -> tuple[Path, str, str | None]:
+    """Locate checkpoints directory, DiT config subdir, and optional 5Hz-LM model dir."""
+    ckpt_root = model_dir / "checkpoints" if (model_dir / "checkpoints").is_dir() else model_dir
+    dirs = [d.name for d in ckpt_root.iterdir() if d.is_dir()] if ckpt_root.is_dir() else []
+
+    dit_priority = (
+        "acestep-v15-turbo",
+        "acestep-v15-sft",
+        "acestep-v15-base",
+        "acestep-v15-xl-turbo",
+        "acestep-v15-xl-sft",
+    )
+    dit_name = next((c for c in dit_priority if c in dirs), None)
+    if dit_name is None:
+        dit_name = next((d for d in dirs if "v15" in d.lower() or "dit" in d.lower()), "acestep-v15-turbo")
+
+    lm_priority = ("acestep-5Hz-lm-1.7B", "acestep-5Hz-lm-0.6B", "acestep-5Hz-lm-4B")
+    lm_name = next((c for c in lm_priority if c in dirs), None)
+    if lm_name is None:
+        lm_name = next((d for d in dirs if "5hz-lm" in d.lower() or "lm-" in d.lower()), None)
+
+    return ckpt_root, dit_name, lm_name
+
+
+def _filter_supported_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter kwargs against dataclass fields or __init__ signature for forward compatibility."""
+    if dataclasses.is_dataclass(target):
+        valid = {f.name for f in dataclasses.fields(target)}
+    else:
+        valid = set(inspect.signature(target).parameters.keys())
+    return {k: v for k, v in kwargs.items() if k in valid and v is not None}
+
+
+def _probe_wav_meta(path: Path) -> tuple[int, float]:
+    with wave.open(str(path), "rb") as wf:
+        sr = int(wf.getframerate() or 44100)
+        dur = float(wf.getnframes() / max(sr, 1))
+    return sr, round(dur, 3)
+
+
+def _save_as_pcm16_wav(src_audio: Path, dst_wav: Path) -> tuple[int, float]:
+    import numpy as np  # type: ignore[import-not-found]
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    if src_audio.suffix.lower() == ".wav":
+        info = sf.info(str(src_audio))
+        if "PCM_16" in str(info.subtype):
+            if src_audio.resolve() != dst_wav.resolve():
+                shutil.copy2(src_audio, dst_wav)
+            return int(info.samplerate), round(float(info.duration), 3)
+
+    data, sr = sf.read(str(src_audio), dtype="float32", always_2d=False)
+    arr = np.clip(np.asarray(data, dtype=np.float32), -1.0, 1.0)
+    sf.write(str(dst_wav), arr, int(sr), subtype="PCM_16")
+    return _probe_wav_meta(dst_wav)
+
+
+class Adapter(BaseMusicAdapter):
+    """Adapter wrapping ACE-Step 1.5 DiT + 5Hz-LM planner."""
+
+    def __init__(self) -> None:
+        self._dit: Any = None
+        self._lm: Any = None
+        self._device: str = "cpu"
+        self._model_dir: str = ""
+
+    def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
+        from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
+        from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
+
+        root = Path(model_dir)
+        ckpt_root, dit_config, lm_model_name = _resolve_checkpoint_layout(root)
+        torch_device = "mps" if device == "mlx" else device
+
+        dit = AceStepHandler()
+        init_kwargs = _filter_supported_kwargs(
+            dit.initialize_service,
+            {
+                "project_root": str(root),
+                "config_path": dit_config,
+                "device": torch_device,
+                "use_flash_attention": False,
+                "offload_to_cpu": torch_device == "cpu",
+            },
+        )
+        dit.initialize_service(**init_kwargs)
+        self._dit = dit
+
+        if lm_model_name:
+            lm = LLMHandler()
+            lm_backend = "mlx" if device == "mlx" else "pt"
+            lm_kwargs = _filter_supported_kwargs(
+                lm.initialize,
+                {
+                    "checkpoint_dir": str(ckpt_root),
+                    "lm_model_path": lm_model_name,
+                    "backend": lm_backend,
+                    "device": torch_device,
+                    "offload_to_cpu": torch_device == "cpu",
+                },
+            )
+            lm.initialize(**lm_kwargs)
+            self._lm = lm
+        else:
+            self._lm = None
+
+        self._device = device
+        self._model_dir = model_dir
+
+    def generate_music(self, req: MusicGenerationRequest) -> MusicGenerationResult:
+        if self._dit is None:
+            raise RuntimeError("ACE-Step model is not loaded")
+
+        from acestep.inference import (  # type: ignore[import-not-found]
+            GenerationConfig,
+            GenerationParams,
+        )
+        from acestep.inference import (  # type: ignore[import-not-found]
+            generate_music as run_acestep_generate,
+        )
+
+        task_map = {
+            "create": "text2music",
+            "cover": "cover",
+            "repaint": "repaint",
+        }
+        task_type = task_map[req.mode]
+        caption = req.style_tags.strip() or req.prompt.strip()
+        lyrics = "[Instrumental]" if req.instrumental else req.lyrics.strip()
+        use_lm = self._lm is not None and (
+            not req.lyrics.strip() and not req.instrumental and bool(req.prompt.strip())
+        )
+
+        raw_params: dict[str, Any] = {
+            "task_type": task_type,
+            "caption": caption,
+            "lyrics": lyrics,
+            "instrumental": req.instrumental,
+            "vocal_language": req.language or "unknown",
+            "bpm": req.bpm,
+            "keyscale": req.musical_key or "",
+            "duration": float(req.duration_sec),
+            "seed": req.seed if req.seed is not None else -1,
+            "thinking": use_lm,
+            "use_cot_caption": use_lm,
+            "use_cot_metas": use_lm,
+            "src_audio": req.source_audio_path,
+            "audio_cover_strength": float(req.cover_strength),
+            "repainting_start": req.repaint_start_sec,
+            "repainting_end": req.repaint_end_sec,
+        }
+        params = GenerationParams(**_filter_supported_kwargs(GenerationParams, raw_params))
+
+        raw_cfg: dict[str, Any] = {
+            "batch_size": 1,
+            "audio_format": "wav",
+            "use_random_seed": req.seed is None,
+            "seeds": [req.seed] if req.seed is not None else None,
+        }
+        gen_cfg = GenerationConfig(**_filter_supported_kwargs(GenerationConfig, raw_cfg))
+
+        out_path = Path(req.output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="acestep_out_") as tmp_dir:
+            result = run_acestep_generate(
+                self._dit,
+                self._lm,
+                params,
+                gen_cfg,
+                save_dir=tmp_dir,
+            )
+            if not getattr(result, "success", True):
+                raise RuntimeError(str(getattr(result, "error", "ACE-Step generation failed")))
+
+            audios = getattr(result, "audios", None) or []
+            if not audios:
+                raise RuntimeError("ACE-Step produced no output audio")
+            first_audio = audios[0]
+            generated_path = Path(
+                first_audio["path"] if isinstance(first_audio, dict) else str(first_audio)
+            )
+            if not generated_path.is_file():
+                raise RuntimeError(f"ACE-Step output file missing: {generated_path}")
+
+            sr, dur = _save_as_pcm16_wav(generated_path, out_path)
+            meta = first_audio if isinstance(first_audio, dict) else {}
+            extra_meta = meta.get("params") if isinstance(meta.get("params"), dict) else {}
+
+            resolved_seed = meta.get("seed", req.seed)
+            if isinstance(resolved_seed, float):
+                resolved_seed = int(resolved_seed)
+
+            return MusicGenerationResult(
+                audio_path=str(out_path),
+                sample_rate=sr,
+                duration_sec=dur,
+                seed=resolved_seed if isinstance(resolved_seed, int) else None,
+                lyrics=str(extra_meta.get("lyrics") or meta.get("lyrics") or lyrics),
+                style_tags=str(extra_meta.get("caption") or meta.get("caption") or caption),
+                bpm=extra_meta.get("bpm") or req.bpm,
+                musical_key=str(extra_meta.get("keyscale") or req.musical_key or "") or None,
+            )
+
+    def unload(self) -> None:
+        self._dit = None
+        self._lm = None
+        gc.collect()

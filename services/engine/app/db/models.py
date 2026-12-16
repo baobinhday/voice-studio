@@ -190,3 +190,36 @@ class TimelineClipRecord(Base):
     fade_in_sec: Mapped[float] = mapped_column(Float, default=0.0)
     fade_out_sec: Mapped[float] = mapped_column(Float, default=0.0)
     gain_db: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class MusicTrackRecord(Base):
+    """Generated, covered, repainted, separated, or voice-swapped music track."""
+
+    __tablename__ = "music_tracks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    title: Mapped[str] = mapped_column(String(200), default="Untitled Track")
+    mode: Mapped[str] = mapped_column(String(24), default="create")  # create|cover|repaint|stems|voice_swap
+    parent_track_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("music_tracks.id", ondelete="SET NULL"), nullable=True
+    )
+    model_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("models.id", ondelete="SET NULL"), nullable=True
+    )
+    voice_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("voice_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    lyrics: Mapped[str] = mapped_column(Text, default="")
+    style_tags: Mapped[str] = mapped_column(Text, default="")
+    instrumental: Mapped[bool] = mapped_column(Boolean, default=False)
+    language: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    bpm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    musical_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    duration_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    sample_rate: Mapped[int] = mapped_column(Integer, default=44100)
+    seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    audio_path: Mapped[str] = mapped_column(Text)
+    stems_json: Mapped[str] = mapped_column(Text, default="{}")
+    params_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

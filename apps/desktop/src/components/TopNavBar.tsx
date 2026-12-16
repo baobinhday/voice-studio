@@ -13,7 +13,10 @@ import {
   MemoryStick,
   Mic,
   Moon,
+  Music2,
   Plus,
+  Scissors,
+  Sparkles,
   Sun,
 } from "lucide-react";
 
@@ -231,12 +234,18 @@ export function TopNavBar() {
   const models = modelsQuery.data?.models ?? [];
   const ttsModels = models.filter((m) => m.task_type === "tts");
   const sttModels = models.filter((m) => m.task_type === "stt");
+  const musicModels = models.filter((m) => m.task_type === "music");
+  const stemModels = models.filter((m) => m.task_type === "stem");
+  const svcModels = models.filter((m) => m.task_type === "svc");
   const loadedTts = ttsModels.find((m) => m.loaded) ?? null;
   const loadedStt = sttModels.find((m) => m.loaded) ?? null;
+  const loadedMusic = musicModels.find((m) => m.loaded) ?? null;
+  const loadedStem = stemModels.find((m) => m.loaded) ?? null;
+  const loadedSvc = svcModels.find((m) => m.loaded) ?? null;
   const loadedSlots = sys ? Object.values(sys.pool.slots) : [];
 
-  const primaryActive = loadedTts ?? loadedStt;
-  const extraSlotCount = loadedTts && loadedStt ? 1 : 0;
+  const primaryActive = loadedTts ?? loadedStt ?? loadedMusic ?? loadedStem ?? loadedSvc;
+  const extraSlotCount = Math.max(0, loadedSlots.length - (primaryActive ? 1 : 0));
 
   const activeLoadItem = Object.values(activeModelLoads)[0];
   const isModelLoading = switchModelMutation.isPending || Boolean(activeLoadItem);
@@ -413,6 +422,51 @@ export function TopNavBar() {
                       onSelect={handleModelClick}
                     />
                   )}
+
+                  {musicModels.length > 0 && (
+                    <ModelSwitcherSection
+                      title={t("modelsTaskMusic")}
+                      icon={<Music2 className="h-3.5 w-3.5 text-accent" />}
+                      models={musicModels}
+                      switchingId={switchingId}
+                      activeLoads={activeModelLoads}
+                      loadedLabel={t("loaded")}
+                      switchingLabel={t("navBarSwitching")}
+                      provisioningLabel={t("modelsProvisioningEnv")}
+                      loadingLabel={t("modelsLoadingWeights")}
+                      onSelect={handleModelClick}
+                    />
+                  )}
+
+                  {stemModels.length > 0 && (
+                    <ModelSwitcherSection
+                      title={t("modelsTaskStem")}
+                      icon={<Scissors className="h-3.5 w-3.5 text-accent" />}
+                      models={stemModels}
+                      switchingId={switchingId}
+                      activeLoads={activeModelLoads}
+                      loadedLabel={t("loaded")}
+                      switchingLabel={t("navBarSwitching")}
+                      provisioningLabel={t("modelsProvisioningEnv")}
+                      loadingLabel={t("modelsLoadingWeights")}
+                      onSelect={handleModelClick}
+                    />
+                  )}
+
+                  {svcModels.length > 0 && (
+                    <ModelSwitcherSection
+                      title={t("modelsTaskSvc")}
+                      icon={<Sparkles className="h-3.5 w-3.5 text-accent" />}
+                      models={svcModels}
+                      switchingId={switchingId}
+                      activeLoads={activeModelLoads}
+                      loadedLabel={t("loaded")}
+                      switchingLabel={t("navBarSwitching")}
+                      provisioningLabel={t("modelsProvisioningEnv")}
+                      loadingLabel={t("modelsLoadingWeights")}
+                      onSelect={handleModelClick}
+                    />
+                  )}
                 </div>
               )}
 
@@ -462,7 +516,11 @@ export function TopNavBar() {
             className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-accent"
           >
             <Download className="h-3.5 w-3.5 animate-pulse" />
-            <span className="max-w-28 truncate">{shortRepoName(downloadsList[0].repo_id)}</span>
+            <span className="max-w-28 truncate">
+              {downloadsList[0].bundle_total && downloadsList[0].bundle_total > 1
+                ? `(${downloadsList[0].bundle_step ?? 1}/${downloadsList[0].bundle_total}) ${shortRepoName(downloadsList[0].repo_id)}`
+                : shortRepoName(downloadsList[0].repo_id)}
+            </span>
             <span className="tabular-nums font-semibold">
               {downloadsList[0].status === "provisioning"
                 ? t("modelsProvisioningEnv")

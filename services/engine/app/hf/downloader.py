@@ -109,12 +109,14 @@ class _DownloadProgressTracker:
         estimated_total_bytes: int,
         event_bus: EventBus,
         loop: asyncio.AbstractEventLoop,
+        bundle_meta: dict[str, Any] | None = None,
     ) -> None:
         self._repo_id = repo_id
         self._revision_sha = revision_sha
         self._estimated_total_bytes = max(0, int(estimated_total_bytes))
         self._event_bus = event_bus
         self._loop = loop
+        self._bundle_meta = dict(bundle_meta) if bundle_meta else {}
         self._lock = threading.Lock()
 
         self._bars: dict[int | str, tuple[str, int, int]] = {}
@@ -161,6 +163,8 @@ class _DownloadProgressTracker:
     def _emit(self, payload: dict[str, Any], *, immediate: bool = False) -> None:
         if self._closed:
             return
+        if self._bundle_meta:
+            payload = {**self._bundle_meta, **payload}
 
         if immediate:
             same_loop = False
@@ -418,6 +422,146 @@ async def _run_snapshot_with_watchdog(
     return await task
 
 
+async def _download_and_register_single_repo(
+    *,
+    inspect_res: HFInspectResult,
+    driver_override: str | None,
+    trust_remote_code_approved: bool,
+    settings: Settings,
+    db: Database,
+    event_bus: EventBus,
+    hardware: HardwareProfile,
+    hf_token: str | None = None,
+    provisioner: Any | None = None,
+    bundle_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute single-repo snapshot download, DB upsert, and optional runtime provisioning."""
+    chosen_driver = driver_override or inspect_res.recommended_driver
+    chosen_task = inspect_res.task_type if inspect_res.task_type != "unknown" else "tts"
+
+    loop = asyncio.get_running_loop()
+    tracker = _DownloadProgressTracker(
+        repo_id=inspect_res.repo_id,
+        revision_sha=inspect_res.revision_sha,
+        estimated_total_bytes=inspect_res.estimated_disk_bytes,
+        event_bus=event_bus,
+        loop=loop,
+        bundle_meta=bundle_meta,
+    )
+    tracker.emit_initial()
+    stall_timeout = float(
+        os.environ.get("VOICE_STUDIO_DOWNLOAD_STALL_TIMEOUT_SEC", "90") or 90
+    )
+
+    def _invoke_snapshot() -> str:
+        return str(
+            snapshot_download(
+                repo_id=inspect_res.repo_id,
+                revision=inspect_res.revision_sha,
+                cache_dir=str(settings.hf_home),
+                token=hf_token or settings.hf_token,
+                max_workers=4,
+                etag_timeout=20.0,
+                tqdm_class=_make_progress_tqdm_class(tracker),
+            )
+        )
+
+    def _invoke_http_fallback() -> str:
+        with _disable_xet_temporarily():
+            return _invoke_snapshot()
+
+    try:
+        try:
+            local_path_str = await _run_snapshot_with_watchdog(
+                _invoke_snapshot, tracker, stall_timeout
+            )
+        except Exception as exc:
+            if _is_non_retryable_hf_error(exc) or _env_xet_disabled():
+                raise
+            logger.warning(
+                "Primary HF download attempt failed for %s (%s); retrying via HTTP fallback",
+                inspect_res.repo_id,
+                exc,
+            )
+            tracker.reset_for_fallback()
+            local_path_str = await _run_snapshot_with_watchdog(
+                _invoke_http_fallback, tracker, stall_timeout
+            )
+
+        tracker.emit_finalizing()
+        local_path = Path(local_path_str)
+        actual_size = await asyncio.to_thread(_dir_size_bytes, local_path)
+
+        async with db.session_factory() as session:
+            record = await _upsert_model_record(
+                session=session,
+                inspect_res=inspect_res,
+                driver_id=chosen_driver,
+                task_type=chosen_task,
+                local_path=str(local_path),
+                size_bytes=actual_size,
+                approved=trust_remote_code_approved,
+            )
+            payload: dict[str, Any] = {
+                "id": record.id,
+                "hf_repo_id": record.hf_repo_id,
+                "revision_sha": record.revision_sha,
+                "task_type": record.task_type,
+                "driver_id": record.driver_id,
+                "local_path": record.local_path,
+                "size_bytes": record.size_bytes,
+                "status": record.status,
+            }
+
+        if provisioner is not None:
+            driver_spec = load_driver_registry(settings).get(chosen_driver)
+            if driver_spec is not None and not provisioner.is_env_ready(driver_spec):
+                tracker.emit_provisioning()
+                try:
+                    await provisioner.ensure_env(driver_spec, hardware)
+                    payload["env_ready"] = True
+                except Exception as prov_exc:  # noqa: BLE001 - best-effort pre-provisioning
+                    logger.warning(
+                        "Post-download runtime pre-provisioning failed for %s (%s): %s",
+                        inspect_res.repo_id,
+                        chosen_driver,
+                        prov_exc,
+                    )
+
+        tracker.close()
+        event_bus.publish(
+            "download.progress",
+            {
+                **(bundle_meta or {}),
+                "repo_id": inspect_res.repo_id,
+                "revision_sha": inspect_res.revision_sha,
+                "status": "completed",
+                "progress": 1.0,
+                "downloaded_bytes": actual_size,
+                "total_bytes": actual_size,
+                "speed_bytes_per_sec": 0.0,
+                "model": payload,
+            },
+        )
+        return payload
+    except Exception as exc:
+        tracker.close()
+        event_bus.publish(
+            "download.progress",
+            {
+                **(bundle_meta or {}),
+                "repo_id": inspect_res.repo_id,
+                "revision_sha": inspect_res.revision_sha,
+                "status": "failed",
+                "progress": 0.0,
+                "error": str(exc),
+            },
+        )
+        raise
+    finally:
+        tracker.close()
+
+
 async def install_hf_model_job(
     *,
     repo_id: str,
@@ -444,134 +588,107 @@ async def install_hf_model_job(
             "Repository requires trust_remote_code=True; explicit user approval is mandatory."
         )
 
-    chosen_driver = driver_override or inspect_res.recommended_driver
-    chosen_task = inspect_res.task_type if inspect_res.task_type != "unknown" else "tts"
-
     async def _run_download() -> dict[str, Any]:
-        loop = asyncio.get_running_loop()
-        tracker = _DownloadProgressTracker(
-            repo_id=inspect_res.repo_id,
-            revision_sha=inspect_res.revision_sha,
-            estimated_total_bytes=inspect_res.estimated_disk_bytes,
+        return await _download_and_register_single_repo(
+            inspect_res=inspect_res,
+            driver_override=driver_override,
+            trust_remote_code_approved=trust_remote_code_approved,
+            settings=settings,
+            db=db,
             event_bus=event_bus,
-            loop=loop,
+            hardware=hardware,
+            hf_token=hf_token,
+            provisioner=provisioner,
         )
-        tracker.emit_initial()
-        stall_timeout = float(
-            os.environ.get("VOICE_STUDIO_DOWNLOAD_STALL_TIMEOUT_SEC", "90") or 90
-        )
-
-        def _invoke_snapshot() -> str:
-            return str(
-                snapshot_download(
-                    repo_id=inspect_res.repo_id,
-                    revision=inspect_res.revision_sha,
-                    cache_dir=str(settings.hf_home),
-                    token=hf_token or settings.hf_token,
-                    max_workers=4,
-                    etag_timeout=20.0,
-                    tqdm_class=_make_progress_tqdm_class(tracker),
-                )
-            )
-
-        def _invoke_http_fallback() -> str:
-            with _disable_xet_temporarily():
-                return _invoke_snapshot()
-
-        try:
-            try:
-                local_path_str = await _run_snapshot_with_watchdog(
-                    _invoke_snapshot, tracker, stall_timeout
-                )
-            except Exception as exc:
-                if _is_non_retryable_hf_error(exc) or _env_xet_disabled():
-                    raise
-                logger.warning(
-                    "Primary HF download attempt failed for %s (%s); retrying via HTTP fallback",
-                    inspect_res.repo_id,
-                    exc,
-                )
-                tracker.reset_for_fallback()
-                local_path_str = await _run_snapshot_with_watchdog(
-                    _invoke_http_fallback, tracker, stall_timeout
-                )
-
-            tracker.emit_finalizing()
-            local_path = Path(local_path_str)
-            actual_size = await asyncio.to_thread(_dir_size_bytes, local_path)
-
-            async with db.session_factory() as session:
-                record = await _upsert_model_record(
-                    session=session,
-                    inspect_res=inspect_res,
-                    driver_id=chosen_driver,
-                    task_type=chosen_task,
-                    local_path=str(local_path),
-                    size_bytes=actual_size,
-                    approved=trust_remote_code_approved,
-                )
-                payload = {
-                    "id": record.id,
-                    "hf_repo_id": record.hf_repo_id,
-                    "revision_sha": record.revision_sha,
-                    "task_type": record.task_type,
-                    "driver_id": record.driver_id,
-                    "local_path": record.local_path,
-                    "size_bytes": record.size_bytes,
-                    "status": record.status,
-                }
-
-            if provisioner is not None:
-                driver_spec = load_driver_registry(settings).get(chosen_driver)
-                if driver_spec is not None and not provisioner.is_env_ready(driver_spec):
-                    tracker.emit_provisioning()
-                    try:
-                        await provisioner.ensure_env(driver_spec, hardware)
-                        payload["env_ready"] = True
-                    except Exception as prov_exc:  # noqa: BLE001 - best-effort pre-provisioning
-                        logger.warning(
-                            "Post-download runtime pre-provisioning failed for %s (%s): %s",
-                            inspect_res.repo_id,
-                            chosen_driver,
-                            prov_exc,
-                        )
-
-            tracker.close()
-            event_bus.publish(
-                "download.progress",
-                {
-                    "repo_id": inspect_res.repo_id,
-                    "revision_sha": inspect_res.revision_sha,
-                    "status": "completed",
-                    "progress": 1.0,
-                    "downloaded_bytes": actual_size,
-                    "total_bytes": actual_size,
-                    "speed_bytes_per_sec": 0.0,
-                    "model": payload,
-                },
-            )
-            return payload
-        except Exception as exc:
-            tracker.close()
-            event_bus.publish(
-                "download.progress",
-                {
-                    "repo_id": inspect_res.repo_id,
-                    "revision_sha": inspect_res.revision_sha,
-                    "status": "failed",
-                    "progress": 0.0,
-                    "error": str(exc),
-                },
-            )
-            raise
-        finally:
-            tracker.close()
 
     job_state, future = queue.submit_background(
         "hf_install",
         _run_download,
         meta={"repo_id": inspect_res.repo_id},
         dedupe_key=f"hf_install:{inspect_res.repo_id.lower()}",
+    )
+    return job_state.id, future
+
+
+async def install_bundle_job(
+    *,
+    plan: list[dict[str, Any]],
+    bundle_id: str,
+    bundle_name: str,
+    trust_remote_code_approved: bool,
+    settings: Settings,
+    db: Database,
+    event_bus: EventBus,
+    hardware: HardwareProfile,
+    queue: PriorityJobQueue,
+    hf_token: str | None = None,
+    provisioner: Any | None = None,
+) -> tuple[str, asyncio.Future[dict[str, Any]]]:
+    """Inspect all repos in a dependency bundle and install them sequentially in one job."""
+    if not plan:
+        raise ValueError("Install bundle plan is empty")
+
+    token = hf_token or settings.hf_token
+    inspected: list[HFInspectResult] = []
+    for item in plan:
+        res: HFInspectResult = await asyncio.to_thread(
+            inspect_repo_sync,
+            str(item["repo_id"]),
+            hardware,
+            token,
+        )
+        if res.security.requires_trust_remote_code and not trust_remote_code_approved:
+            raise SecurityApprovalRequiredError(
+                f"Repository '{res.repo_id}' requires trust_remote_code=True; explicit user approval is mandatory."
+            )
+        inspected.append(res)
+
+    total = len(inspected)
+
+    async def _run_bundle() -> dict[str, Any]:
+        installed_models: list[dict[str, Any]] = []
+        for idx, inspect_res in enumerate(inspected, start=1):
+            async with db.session_factory() as session:
+                existing = (
+                    await session.execute(
+                        select(ModelRecord).where(ModelRecord.hf_repo_id == inspect_res.repo_id)
+                    )
+                ).scalar_one_or_none()
+            if existing is not None:
+                continue
+
+            bundle_meta = {
+                "bundle_id": bundle_id,
+                "bundle_name": bundle_name,
+                "bundle_step": idx,
+                "bundle_total": total,
+            }
+            payload = await _download_and_register_single_repo(
+                inspect_res=inspect_res,
+                driver_override=None,
+                trust_remote_code_approved=trust_remote_code_approved,
+                settings=settings,
+                db=db,
+                event_bus=event_bus,
+                hardware=hardware,
+                hf_token=hf_token,
+                provisioner=provisioner,
+                bundle_meta=bundle_meta,
+            )
+            installed_models.append(payload)
+
+        return {"bundle_id": bundle_id, "installed": installed_models, "count": len(installed_models)}
+
+    first_repo = inspected[0].repo_id
+    job_state, future = queue.submit_background(
+        "hf_install",
+        _run_bundle,
+        meta={
+            "repo_id": first_repo,
+            "bundle_id": bundle_id,
+            "repo_ids": [r.repo_id for r in inspected],
+        },
+        dedupe_key=f"hf_bundle:{bundle_id}:{','.join(r.repo_id.lower() for r in inspected)}",
     )
     return job_state.id, future
 

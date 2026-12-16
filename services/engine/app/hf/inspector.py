@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from ..core.hardware import HardwareProfile
 from .catalog import (
     ModelCompatibility,
+    ModelTaskType,
     estimate_ram_from_metadata,
     evaluate_compatibility,
 )
@@ -44,6 +45,10 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "coqui/xtts-v2": {"task": "tts", "driver": "coqui-tts", "cloning": True},
     "capleaf/vixtts": {"task": "tts", "driver": "coqui-tts", "cloning": True},
     "openai/whisper-large-v3-turbo": {"task": "stt", "driver": "transformers", "cloning": False},
+    "ace-step/ace-step1.5": {"task": "music", "driver": "ace-step", "cloning": False},
+    "ace-music/ace-step1.5": {"task": "music", "driver": "ace-step", "cloning": False},
+    "adefossez/htdemucs": {"task": "stem", "driver": "demucs", "cloning": False},
+    "plachta/seed-vc": {"task": "svc", "driver": "seed-vc", "cloning": True},
 }
 
 WEIGHT_EXTENSIONS = (".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth")
@@ -66,7 +71,7 @@ class HFInspectResult(BaseModel):
     repo_id: str
     revision_sha: str
     pipeline_tag: str | None = None
-    task_type: Literal["tts", "stt", "unknown"]
+    task_type: ModelTaskType | Literal["unknown"]
     recommended_driver: str
     supported_drivers: list[str] = Field(default_factory=list)
     capabilities: dict[str, Any] = Field(default_factory=dict)
@@ -104,12 +109,34 @@ def _classify_task(
     pipeline_tag: str | None,
     tags: list[str],
     config_data: dict[str, Any],
-) -> Literal["tts", "stt", "unknown"]:
+) -> ModelTaskType | Literal["unknown"]:
     curated = CURATED_RECIPES.get(repo_id.lower())
     if curated:
         return curated["task"]
 
+    lowered_repo = repo_id.lower()
     lowered_tags = {t.lower() for t in tags}
+    if (
+        "demucs" in lowered_repo
+        or "demucs" in lowered_tags
+        or pipeline_tag == "source-separation"
+        or "source-separation" in lowered_tags
+    ):
+        return "stem"
+    if (
+        "seed-vc" in lowered_repo
+        or "seed-vc" in lowered_tags
+        or pipeline_tag == "voice-conversion"
+        or "voice-conversion" in lowered_tags
+    ):
+        return "svc"
+    if (
+        "ace-step" in lowered_repo
+        or "ace-step" in lowered_tags
+        or pipeline_tag in {"text-to-music", "music-generation"}
+        or bool(lowered_tags & {"text-to-music", "music-generation"})
+    ):
+        return "music"
     if pipeline_tag in {"text-to-speech", "text-to-audio"} or "text-to-speech" in lowered_tags:
         return "tts"
     if pipeline_tag == "automatic-speech-recognition" or "automatic-speech-recognition" in lowered_tags:
@@ -119,6 +146,8 @@ def _classify_task(
     model_arch = str(config_data.get("model", "")).lower()
     if any(k in model_type for k in ("whisper", "wav2vec2", "hubert", "parakeet", "sensevoice")):
         return "stt"
+    if any(k in model_type for k in ("acestep", "ace_step", "musicgen")):
+        return "music"
     if model_arch == "xtts" or any(
         k in model_type
         for k in (
@@ -139,7 +168,6 @@ def _classify_task(
     ):
         return "tts"
 
-    lowered_repo = repo_id.lower()
     if any(
         k in lowered_repo
         for k in (
@@ -240,6 +268,12 @@ def _select_driver(
         and "cosyvoice" not in candidates
     ):
         candidates.insert(0, "cosyvoice")
+    elif "ace-step" in lowered_repo and "ace-step" not in candidates:
+        candidates.insert(0, "ace-step")
+    elif "demucs" in lowered_repo and "demucs" not in candidates:
+        candidates.insert(0, "demucs")
+    elif "seed-vc" in lowered_repo and "seed-vc" not in candidates:
+        candidates.insert(0, "seed-vc")
     elif (
         (
             "xtts" in lowered_repo
@@ -402,8 +436,12 @@ def search_hf_models_sync(
         pipeline_filters = ["text-to-speech"]
     elif task == "stt":
         pipeline_filters = ["automatic-speech-recognition"]
+    elif task == "music":
+        pipeline_filters = ["text-to-audio"]
+    elif task in {"stem", "svc"}:
+        pipeline_filters = ["audio-to-audio"]
     else:
-        pipeline_filters = ["text-to-speech", "automatic-speech-recognition"]
+        pipeline_filters = ["text-to-speech", "automatic-speech-recognition", "text-to-audio", "audio-to-audio"]
 
     fetch_limit = min(60, max(limit * 3, 24))
     seen_ids: set[str] = set()
@@ -444,7 +482,7 @@ def search_hf_models_sync(
         likes = int(getattr(model, "likes", 0) or 0)
         tags = list(getattr(model, "tags", []) or [])
         task_type = _classify_task(repo_id, pipeline_tag, tags, {})
-        if task in {"tts", "stt"} and task_type != task:
+        if task in {"tts", "stt", "music", "stem", "svc"} and task_type != task:
             filtered_out_count += 1
             continue
         est_ram = estimate_ram_from_metadata(repo_id, tags)
