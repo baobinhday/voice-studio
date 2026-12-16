@@ -28,6 +28,13 @@ function ensureAudioElement(): HTMLAudioElement | null {
       useVoicePreviewStore.setState({ playingKey: null });
     });
     sharedAudioEl.addEventListener("error", () => {
+      const { playingKey, cachedUrls } = useVoicePreviewStore.getState();
+      if (playingKey && cachedUrls[playingKey]) {
+        const next = { ...cachedUrls };
+        delete next[playingKey];
+        useVoicePreviewStore.setState({ playingKey: null, cachedUrls: next });
+        return;
+      }
       useVoicePreviewStore.setState({ playingKey: null });
     });
   }
@@ -120,7 +127,11 @@ export const useVoicePreviewStore = create<VoicePreviewStoreState>((set, get) =>
       await audio.play();
     } catch (err) {
       if (seq === activePlaySeq) {
-        set({ playingKey: null, loadingKey: null });
+        set((state) => {
+          const next = { ...state.cachedUrls };
+          delete next[key];
+          return { playingKey: null, loadingKey: null, cachedUrls: next };
+        });
       }
       toast.danger(translate("toastErrorTitle"), {
         description: err instanceof Error ? err.message : String(err),

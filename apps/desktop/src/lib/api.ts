@@ -184,13 +184,13 @@ export function previewModelPresetVoice(
   modelId: string,
   payload: { voice_id?: string; language?: string | null },
 ): Promise<ModelVoicePreviewResponse> {
-  return apiFetch<ModelVoicePreviewResponse>(`/api/v1/models/${modelId}/voices/preview`, {
-    method: "POST",
-    body: JSON.stringify({
+  return postJsonWithRestartHint<ModelVoicePreviewResponse>(
+    `/api/v1/models/${modelId}/voices/preview`,
+    {
       voice_id: payload.voice_id || "__default__",
       language: payload.language || null,
-    }),
-  });
+    },
+  );
 }
 
 export interface ModelVoicesResponse {
@@ -805,7 +805,7 @@ export interface VoiceDesignPreviewResponse {
   preview_text: string;
 }
 
-async function postVoiceDesignJson<T>(path: string, body: unknown): Promise<T> {
+async function postJsonWithRestartHint<T>(path: string, body: unknown): Promise<T> {
   const baseUrl = await getEngineBaseUrl();
   const res = await fetch(`${baseUrl}${path}`, {
     method: "POST",
@@ -836,7 +836,7 @@ export function previewVoiceDesign(payload: {
   language: string;
   speed?: number;
 }): Promise<VoiceDesignPreviewResponse> {
-  return postVoiceDesignJson<VoiceDesignPreviewResponse>("/api/v1/voices/design/preview", payload);
+  return postJsonWithRestartHint<VoiceDesignPreviewResponse>("/api/v1/voices/design/preview", payload);
 }
 
 export function saveDesignedVoice(payload: {
@@ -850,7 +850,7 @@ export function saveDesignedVoice(payload: {
   clean_audio?: boolean;
   tags?: string[];
 }): Promise<VoiceProfile> {
-  return postVoiceDesignJson<VoiceProfile>("/api/v1/voices/design/save", payload);
+  return postJsonWithRestartHint<VoiceProfile>("/api/v1/voices/design/save", payload);
 }
 
 export async function transcribeAudioFile(

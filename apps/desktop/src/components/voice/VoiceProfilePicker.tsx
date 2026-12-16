@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Input, Label, Modal, Spinner } from "@heroui/react";
-import { Check, ChevronDown, Pause, Play, Search, Volume2, X } from "lucide-react";
+import { Button, Chip, Input, Label, Popover, Spinner } from "@heroui/react";
+import { Check, ChevronDown, Pause, Play, Search, X } from "lucide-react";
 
 import { useT } from "../../app/i18n";
 import type { ModelPresetVoice, VoiceProfile } from "../../lib/api";
@@ -19,7 +19,6 @@ import {
   type UnifiedVoiceOption,
 } from "./voiceProfileUtils";
 
-type SourceFilter = "all" | "preset" | "saved";
 type GenderFilter = "all" | "female" | "male";
 
 interface VoiceProfilePickerProps {
@@ -59,7 +58,6 @@ export function VoiceProfilePicker({
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [genderFilter, setGenderFilter] = useState<GenderFilter>("all");
 
   const playingKey = useVoicePreviewStore((s) => s.playingKey);
@@ -75,6 +73,9 @@ export function VoiceProfilePicker({
     () => savedVoices.map(toUnifiedSavedVoice),
     [savedVoices],
   );
+
+  const totalVoiceCount = unifiedPresets.length + unifiedSaved.length;
+  const showFilterBar = totalVoiceCount > 6;
 
   const defaultLabel = defaultOptionLabel || t("defaultVoiceOption");
   const defaultOption = useMemo(
@@ -150,32 +151,17 @@ export function VoiceProfilePicker({
     return haystack.includes(q);
   };
 
-  const filteredPresets = useMemo(() => {
-    if (sourceFilter === "saved") return [];
-    return unifiedPresets.filter(matchesSearchAndGender);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genderFilter, search, sourceFilter, unifiedPresets]);
-
-  const filteredSaved = useMemo(() => {
-    if (sourceFilter === "preset") return [];
-    return unifiedSaved.filter(matchesSearchAndGender);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genderFilter, search, sourceFilter, unifiedSaved]);
+  const filteredPresets = unifiedPresets.filter(matchesSearchAndGender);
+  const filteredSaved = unifiedSaved.filter(matchesSearchAndGender);
 
   const showDefaultRow =
-    sourceFilter === "all" &&
     genderFilter === "all" &&
     (!search.trim() || defaultLabel.toLowerCase().includes(search.trim().toLowerCase()));
-
-  const handleOpenModal = () => {
-    setIsOpen(true);
-  };
 
   const handleOpenChange = (open: boolean) => {
     setIsOpen(open);
     if (!open) {
       setSearch("");
-      setSourceFilter("all");
       setGenderFilter("all");
     }
   };
@@ -210,16 +196,14 @@ export function VoiceProfilePicker({
 
   const activeBadges = resolveOptionBadges(activeOption).slice(0, 4);
 
-  const getKindChipLabel = (opt: UnifiedVoiceOption) => {
+  const getKindChipLabel = (opt: UnifiedVoiceOption): string | null => {
     if (opt.kind === "cloned") return t("voiceSourceCloned");
     if (opt.kind === "designed") return t("voiceSourceDesigned");
-    if (opt.kind === "preset") {
-      return opt.isDefaultPreset ? t("voiceSourceModelDefault") : t("voiceSourceModel");
-    }
-    return t("voiceSourceDefault");
+    if (opt.kind === "preset" && opt.isDefaultPreset) return t("voiceSourceModelDefault");
+    return null;
   };
 
-  const renderVoiceCard = (opt: UnifiedVoiceOption, targetValue: string) => {
+  const renderVoiceRow = (opt: UnifiedVoiceOption, targetValue: string) => {
     const isSelected = value === targetValue || (!value && targetValue === defaultOptionValue);
     const previewTarget = opt.kind === "default" ? defaultPreviewTarget : opt;
     const key = buildVoicePreviewKey(modelId, previewTarget);
@@ -232,88 +216,79 @@ export function VoiceProfilePicker({
         ? Boolean(previewTarget.previewUrl)
         : Boolean(modelId);
     const badges = resolveOptionBadges(opt);
+    const metaSummary = badges.join(" · ") || opt.description;
+    const kindLabel = getKindChipLabel(opt);
 
     return (
       <div
         key={`${opt.kind}:${opt.value}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => handleSelectOption(targetValue)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleSelectOption(targetValue);
-          }
-        }}
-        className={`group flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-all ${
+        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors ${
           isSelected
-            ? "border-accent bg-accent/5 ring-1 ring-accent/30"
-            : "border-separator bg-surface hover:border-accent/45 hover:bg-surface-secondary/50"
+            ? "bg-accent/10"
+            : "hover:bg-surface-secondary"
         }`}
       >
-        <VoiceAvatar
-          name={opt.displayName}
-          initials={opt.initials}
-          gender={opt.gender}
-          kind={opt.kind}
-          size="md"
-          isPlaying={isPlaying}
-        />
+        <button
+          type="button"
+          onClick={() => handleSelectOption(targetValue)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none"
+        >
+          <VoiceAvatar
+            name={opt.displayName}
+            initials={opt.initials}
+            gender={opt.gender}
+            kind={opt.kind}
+            size="sm"
+            isPlaying={isPlaying}
+          />
 
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-foreground">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`truncate text-sm ${
+                  isSelected ? "font-semibold text-accent" : "font-medium text-foreground"
+                }`}
+              >
                 {opt.displayName}
               </span>
+              {kindLabel && (
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color={
+                    opt.kind === "cloned"
+                      ? "success"
+                      : opt.kind === "designed"
+                        ? "accent"
+                        : "default"
+                  }
+                  className="shrink-0 text-[10px]"
+                >
+                  {kindLabel}
+                </Chip>
+              )}
               {isSelected && (
                 <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
               )}
             </div>
-            <Chip
-              size="sm"
-              variant="soft"
-              color={
-                opt.kind === "cloned"
-                  ? "success"
-                  : opt.kind === "designed"
-                    ? "accent"
-                    : "default"
-              }
-              className="shrink-0 text-[10px]"
-            >
-              {getKindChipLabel(opt)}
-            </Chip>
+
+            {metaSummary && (
+              <p className="truncate text-[11px] text-muted">{metaSummary}</p>
+            )}
           </div>
-
-          {badges.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              {badges.map((badge) => (
-                <span
-                  key={badge}
-                  className="inline-flex items-center rounded-md bg-surface-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted"
-                >
-                  {badge}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {opt.description && (
-            <p className="line-clamp-1 text-[11px] text-muted">{opt.description}</p>
-          )}
-        </div>
+        </button>
 
         <Button
           isIconOnly
           size="sm"
-          variant={isPlaying ? "primary" : "secondary"}
+          variant={isPlaying ? "primary" : "ghost"}
           aria-label={isPlaying ? t("voicePickerStopBtn") : t("voicePickerPlayBtn")}
           isDisabled={!canPlay}
           isPending={isLoading}
           onPress={() => handlePlayPreview(opt)}
-          onClick={(e) => e.stopPropagation()}
-          className={`shrink-0 ${isReadyCached && !isPlaying ? "text-accent" : ""}`}
+          className={`h-7 w-7 min-w-7 shrink-0 ${
+            isReadyCached && !isPlaying ? "text-accent" : "text-muted hover:text-foreground"
+          }`}
         >
           {isLoading ? (
             <Spinner color="current" size="sm" />
@@ -328,7 +303,7 @@ export function VoiceProfilePicker({
   };
 
   return (
-    <>
+    <Popover isOpen={isOpen} onOpenChange={handleOpenChange}>
       {variant === "card" ? (
         <div className={`flex flex-col gap-2 ${className}`}>
           {(label || headerAction || isLoadingVoices) && (
@@ -347,86 +322,68 @@ export function VoiceProfilePicker({
           )}
 
           <div
-            role="button"
-            tabIndex={0}
-            aria-label={label || t("selectVoice")}
-            onClick={handleOpenModal}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                handleOpenModal();
-              }
-            }}
-            className="voice-trigger-card flex cursor-pointer items-center gap-3 rounded-[var(--radius-field)] px-3 py-2.5 text-left"
+            data-open={isOpen ? "true" : undefined}
+            className="voice-trigger-card flex items-center gap-2 rounded-[var(--radius-field)] px-2.5 py-2"
           >
-            <VoiceAvatar
-              name={activeOption.displayName}
-              initials={activeOption.initials}
-              gender={activeOption.gender}
-              kind={activeOption.kind}
-              size="md"
-              isPlaying={isTriggerPlaying}
-            />
-
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-semibold text-foreground">
-                  {activeOption.displayName}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1">
-                {activeBadges.length > 0 ? (
-                  activeBadges.map((badge) => (
-                    <span
-                      key={badge}
-                      className="inline-flex items-center rounded-md bg-surface-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted"
-                    >
-                      {badge}
-                    </span>
-                  ))
-                ) : (
-                  <span className="truncate text-[11px] text-muted">
-                    {activeOption.description || getKindChipLabel(activeOption)}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button
-                isIconOnly
+            <Popover.Trigger
+              aria-label={label || t("selectVoice")}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none"
+            >
+              <VoiceAvatar
+                name={activeOption.displayName}
+                initials={activeOption.initials}
+                gender={activeOption.gender}
+                kind={activeOption.kind}
                 size="sm"
-                variant={isTriggerPlaying ? "primary" : "secondary"}
-                aria-label={
-                  isTriggerPlaying ? t("voicePickerStopBtn") : t("voicePickerPlayBtn")
-                }
-                isDisabled={!canPlayTrigger}
-                isPending={isTriggerLoading}
-                onPress={() => handlePlayPreview(activeOption)}
-                onClick={(e) => e.stopPropagation()}
-                className="h-8 w-8"
-              >
-                {isTriggerLoading ? (
-                  <Spinner color="current" size="sm" />
-                ) : isTriggerPlaying ? (
-                  <Pause className="h-3.5 w-3.5" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-              </Button>
-              <ChevronDown className="h-4 w-4 text-muted" />
-            </div>
+                isPlaying={isTriggerPlaying}
+              />
+
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="truncate text-sm font-semibold text-foreground">
+                  {activeOption.displayName}
+                </div>
+                <div className="truncate text-[11px] text-muted">
+                  {activeBadges.length > 0
+                    ? activeBadges.join(" · ")
+                    : activeOption.description || getKindChipLabel(activeOption) || t("voiceSourceDefault")}
+                </div>
+              </div>
+
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
+                  isOpen ? "rotate-180" : ""
+                }`}
+              />
+            </Popover.Trigger>
+
+            <Button
+              isIconOnly
+              size="sm"
+              variant={isTriggerPlaying ? "primary" : "secondary"}
+              aria-label={
+                isTriggerPlaying ? t("voicePickerStopBtn") : t("voicePickerPlayBtn")
+              }
+              isDisabled={!canPlayTrigger}
+              isPending={isTriggerLoading}
+              onPress={() => handlePlayPreview(activeOption)}
+              className="h-8 w-8 shrink-0"
+            >
+              {isTriggerLoading ? (
+                <Spinner color="current" size="sm" />
+              ) : isTriggerPlaying ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+            </Button>
           </div>
         </div>
       ) : (
-        <button
-          type="button"
+        <Popover.Trigger
           aria-label={label || t("selectVoice")}
-          onClick={handleOpenModal}
           className={`voice-compact-trigger ${
             surface === "primary" ? "voice-compact-trigger--primary" : ""
-          } flex h-9 min-w-0 items-center justify-between gap-2 rounded-[var(--radius-field)] px-2.5 text-left text-sm ${className}`}
+          } flex h-9 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-field)] px-2.5 text-left text-sm ${className}`}
         >
           <span className="flex min-w-0 items-center gap-2">
             <VoiceAvatar
@@ -440,148 +397,112 @@ export function VoiceProfilePicker({
               {activeOption.displayName}
             </span>
           </span>
-          <ChevronDown className="h-4 w-4 shrink-0 text-muted" />
-        </button>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
+              isOpen ? "rotate-180" : ""
+            }`}
+          />
+        </Popover.Trigger>
       )}
 
-      <Modal.Backdrop variant="blur" isOpen={isOpen} onOpenChange={handleOpenChange}>
-        <Modal.Container placement="center" size="lg">
-          <Modal.Dialog className="sm:max-w-2xl">
-            <Modal.CloseTrigger />
-
-            <Modal.Header className="pr-8">
-              <Modal.Heading>{t("voicePickerModalTitle")}</Modal.Heading>
-              <p className="mt-0.5 text-xs text-muted">{t("voicePickerModalSubtitle")}</p>
-            </Modal.Header>
-
-            <Modal.Body className="space-y-4">
-              {/* Search & Filter Controls */}
-              <div className="space-y-2.5">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <Input
-                    fullWidth
-                    variant="secondary"
-                    aria-label={t("voicePickerSearchPlaceholder")}
-                    placeholder={t("voicePickerSearchPlaceholder")}
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="pl-9 pr-8"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      aria-label={t("close")}
-                      onClick={() => setSearch("")}
-                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted hover:text-foreground"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        {
-                          id: "all",
-                          label: t("voicePickerSourceAll"),
-                        },
-                        {
-                          id: "preset",
-                          label: `${t("modelVoicesSection")} (${unifiedPresets.length})`,
-                        },
-                        {
-                          id: "saved",
-                          label: `${t("savedVoicesSection")} (${unifiedSaved.length})`,
-                        },
-                      ] as const
-                    ).map((item) => (
-                      <Button
-                        key={item.id}
-                        size="sm"
-                        variant={sourceFilter === item.id ? "primary" : "secondary"}
-                        onPress={() => setSourceFilter(item.id)}
-                      >
-                        {item.label}
-                      </Button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {(
-                      [
-                        { id: "all", label: t("voicePickerGenderAll") },
-                        { id: "female", label: t("designGenderFemale") },
-                        { id: "male", label: t("designGenderMale") },
-                      ] as const
-                    ).map((item) => (
-                      <Button
-                        key={item.id}
-                        size="sm"
-                        variant={genderFilter === item.id ? "primary" : "secondary"}
-                        onPress={() => setGenderFilter(item.id)}
-                      >
-                        {item.label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
+      <Popover.Content
+        placement="bottom start"
+        offset={6}
+        className="w-[340px] max-w-[calc(100vw-2rem)] p-0 sm:w-[372px]"
+      >
+        <Popover.Dialog className="flex max-h-[420px] flex-col p-0 outline-none">
+          {showFilterBar && (
+            <div className="space-y-2 border-b border-separator p-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <Input
+                  fullWidth
+                  variant="secondary"
+                  aria-label={t("voicePickerSearchPlaceholder")}
+                  placeholder={t("voicePickerSearchPlaceholder")}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="pl-8 pr-7 text-xs"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label={t("close")}
+                    onClick={() => setSearch("")}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-muted hover:text-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
-              {/* Scrollable Voice Catalog */}
-              <div className="max-h-[54vh] space-y-4 overflow-y-auto pr-1">
-                {showDefaultRow && (
-                  <div className="space-y-2">
-                    {renderVoiceCard(defaultOption, defaultOptionValue)}
-                  </div>
-                )}
-
-                {filteredPresets.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">
-                      {t("modelVoicesSection")} ({filteredPresets.length})
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {filteredPresets.map((pv) => renderVoiceCard(pv, pv.value))}
-                    </div>
-                  </div>
-                )}
-
-                {filteredSaved.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">
-                      {t("savedVoicesSection")} ({filteredSaved.length})
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {filteredSaved.map((sv) => renderVoiceCard(sv, sv.value))}
-                    </div>
-                  </div>
-                )}
-
-                {!showDefaultRow &&
-                  filteredPresets.length === 0 &&
-                  filteredSaved.length === 0 && (
-                    <div className="rounded-xl border border-dashed border-separator py-10 text-center text-xs text-muted">
-                      {t("voicePickerEmptyFiltered")}
-                    </div>
-                  )}
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "all", label: t("voicePickerGenderAll") },
+                    { id: "female", label: t("designGenderFemale") },
+                    { id: "male", label: t("designGenderMale") },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.id}
+                    size="sm"
+                    variant={genderFilter === item.id ? "primary" : "secondary"}
+                    onPress={() => setGenderFilter(item.id)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {item.label}
+                  </Button>
+                ))}
               </div>
-            </Modal.Body>
+            </div>
+          )}
 
-            <Modal.Footer className="items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
-                <Volume2 className="h-3.5 w-3.5 shrink-0" />
-                {t("voicePickerPreviewHint")}
-              </span>
-              <Button slot="close" size="sm" variant="secondary">
-                {t("close")}
-              </Button>
-            </Modal.Footer>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
-    </>
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            {showDefaultRow && (
+              <div className="space-y-0.5">
+                {renderVoiceRow(defaultOption, defaultOptionValue)}
+              </div>
+            )}
+
+            {filteredPresets.length > 0 && (
+              <div
+                className={
+                  showDefaultRow ? "mt-1.5 space-y-0.5 border-t border-separator pt-1.5" : "space-y-0.5"
+                }
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-muted uppercase">
+                  {t("modelVoicesSection")}
+                </div>
+                {filteredPresets.map((pv) => renderVoiceRow(pv, pv.value))}
+              </div>
+            )}
+
+            {filteredSaved.length > 0 && (
+              <div
+                className={
+                  showDefaultRow || filteredPresets.length > 0
+                    ? "mt-1.5 space-y-0.5 border-t border-separator pt-1.5"
+                    : "space-y-0.5"
+                }
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-muted uppercase">
+                  {t("savedVoicesSection")}
+                </div>
+                {filteredSaved.map((sv) => renderVoiceRow(sv, sv.value))}
+              </div>
+            )}
+
+            {!showDefaultRow &&
+              filteredPresets.length === 0 &&
+              filteredSaved.length === 0 && (
+                <div className="px-3 py-6 text-center text-xs text-muted">
+                  {t("voicePickerEmptyFiltered")}
+                </div>
+              )}
+          </div>
+        </Popover.Dialog>
+      </Popover.Content>
+    </Popover>
   );
 }

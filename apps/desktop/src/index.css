@@ -246,14 +246,14 @@
     background-color: var(--surface);
   }
 
-  .voice-trigger-card:hover,
-  .voice-compact-trigger:hover {
+  .voice-trigger-card:where(:not(:focus-within):not([data-open="true"])):hover,
+  .voice-compact-trigger:where(:not(:focus-visible):not([aria-expanded="true"])):hover {
     border-color: var(--field-border-hover);
     background-color: var(--field-hover);
   }
 
-  .voice-trigger-card:focus-visible,
-  .voice-compact-trigger:focus-visible {
+  .voice-trigger-card:is(:focus-within, [data-open="true"]),
+  .voice-compact-trigger:is(:focus-visible, [data-focus-visible="true"], [aria-expanded="true"]) {
     border-color: var(--field-border-focus);
     background-color: var(--field-focus);
     outline: none;
