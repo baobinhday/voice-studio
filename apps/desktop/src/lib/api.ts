@@ -1051,6 +1051,28 @@ export async function downloadEngineFile(url: string, filename?: string): Promis
   }
 }
 
+export function bundleDubbingZip(
+  files: Array<{ output_filename: string; archive_name: string }>,
+): Promise<{ filename: string; zip_url: string; count: number }> {
+  return requestJsonWithRestartHint<{ filename: string; zip_url: string; count: number }>(
+    "/api/v1/dubbing/bundle-zip",
+    "POST",
+    { files },
+  );
+}
+
+export async function saveEngineFilesToFolder(
+  items: Array<{ url: string; filename: string }>,
+): Promise<{ saved: boolean; folder: string | null; count: number }> {
+  if (!isTauriRuntime()) {
+    throw new Error("Folder export is only available in the desktop app");
+  }
+  return tauriInvoke<{ saved: boolean; folder: string | null; count: number }>(
+    "save_files_to_folder",
+    { items },
+  );
+}
+
 export function useEngineEvents() {
   const queryClient = useQueryClient();
   const setProgress = useDownloadStore((s) => s.setProgress);

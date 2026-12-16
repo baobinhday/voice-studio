@@ -7,6 +7,7 @@ import base64
 import binascii
 import csv
 import io
+import re
 import zipfile
 from pathlib import Path
 from typing import Any, Literal
@@ -230,6 +231,64 @@ async def render_dialogue_pipeline(
     return {"job_id": job_state.id, **result}
 
 
+_UNSAFE_STEM_CHARS_RE = re.compile(r'[\x00-\x1f/\\:*?"<>|]+')
+
+
+def _sanitize_output_stem(raw: str | None) -> str:
+    """Strip .srt suffix and unsafe filesystem characters while preserving Unicode names."""
+    text = (raw or "").strip()
+    if text.lower().endswith(".srt"):
+        text = text[:-4]
+    cleaned = _UNSAFE_STEM_CHARS_RE.sub(" ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:100].strip()
+
+
+def _deduplicate_archive_name(raw_name: str, seen: set[str]) -> str:
+    base = Path(raw_name).name.strip() or "output.wav"
+    base = _UNSAFE_STEM_CHARS_RE.sub("_", base)
+    stem = Path(base).stem or "output"
+    suffix = Path(base).suffix
+    candidate = base
+    counter = 2
+    while candidate.lower() in seen:
+        candidate = f"{stem} ({counter}){suffix}"
+        counter += 1
+    seen.add(candidate.lower())
+    return candidate
+
+
+def bundle_outputs_zip(outputs_dir: Path, files: list[tuple[str, str]]) -> dict[str, Any]:
+    """Package validated generated outputs inside outputs_dir into a ZIP archive."""
+    if not files:
+        raise ValueError("Provide at least one output file to bundle")
+
+    resolved_root = outputs_dir.resolve()
+    resolved_pairs: list[tuple[Path, str]] = []
+    seen_names: set[str] = set()
+    for output_filename, archive_name in files:
+        raw_out = (output_filename or "").strip()
+        if not raw_out or "/" in raw_out or "\\" in raw_out or ".." in raw_out:
+            raise ValueError(f"Invalid output filename '{output_filename}'")
+        target = (resolved_root / raw_out).resolve()
+        if target.parent != resolved_root or not target.is_file():
+            raise ValueError(f"Output file not found: {raw_out}")
+        safe_arc = _deduplicate_archive_name(archive_name or raw_out, seen_names)
+        resolved_pairs.append((target, safe_arc))
+
+    zip_filename = f"dubbing_batch_{uuid4().hex[:8]}.zip"
+    zip_path = resolved_root / zip_filename
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for src_path, arc_name in resolved_pairs:
+            zf.write(src_path, arcname=arc_name)
+
+    return {
+        "filename": zip_filename,
+        "zip_url": f"/api/v1/outputs/{zip_filename}",
+        "count": len(resolved_pairs),
+    }
+
+
 async def dub_srt_pipeline(
     state: Any,
     *,
@@ -244,6 +303,7 @@ async def dub_srt_pipeline(
     video_path: Path | None = None,
     original_audio_mode: Literal["mute", "duck"] = "mute",
     original_volume: float = 0.2,
+    output_stem: str | None = None,
 ) -> dict[str, Any]:
     """Dub SRT subtitle cues onto exact target timestamps with optional atempo time-stretch and MP4 mux."""
     cues = entries if entries is not None else parse_srt(srt_text or "")
@@ -376,8 +436,11 @@ async def dub_srt_pipeline(
                 await asyncio.to_thread(convert_wav_to_format, raw_wav, output_format, final_path)
 
             output_url = f"/api/v1/outputs/{filename}"
+            safe_stem = _sanitize_output_stem(output_stem)
+            download_filename = f"{safe_stem}.{output_format}" if safe_stem else filename
             return {
                 "filename": filename,
+                "download_filename": download_filename,
                 "audio_path": str(final_path),
                 "audio_url": output_url,
                 "is_video": output_format == "mp4",

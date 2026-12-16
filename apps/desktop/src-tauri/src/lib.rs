@@ -88,6 +88,19 @@ struct SaveFileResult {
     path: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct BatchSaveItem {
+    url: String,
+    filename: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct BatchSaveResult {
+    saved: bool,
+    folder: Option<String>,
+    count: usize,
+}
+
 #[derive(Debug, serde::Serialize)]
 struct PickedMediaFile {
     path: String,
@@ -288,6 +301,159 @@ async fn save_file_from_url(
     Ok(SaveFileResult {
         saved: true,
         path: Some(dest_str),
+    })
+}
+
+fn pick_folder_destination() -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args(["-e", "return POSIX path of (choose folder)"])
+            .output()
+            .map_err(|err| format!("failed to open folder dialog: {err}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("cancel") {
+                return Ok(None);
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dlg.SelectedPath
+}
+"#;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|err| format!("failed to open folder dialog: {err}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(std::path::PathBuf::from(chosen)));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = std::process::Command::new("zenity")
+            .args(["--file-selection", "--directory"])
+            .output()
+            .map_err(|err| format!("failed to open folder dialog: {err}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::path::PathBuf::from(chosen)))
+    }
+}
+
+fn deduplicate_batch_filename(
+    raw: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> String {
+    let base = sanitize_download_filename(raw);
+    let path = std::path::Path::new(&base);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("voice-studio-audio");
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+
+    let mut candidate = base.clone();
+    let mut counter: usize = 2;
+    while !seen.insert(candidate.to_lowercase()) {
+        candidate = format!("{stem} ({counter}){ext}");
+        counter += 1;
+    }
+    candidate
+}
+
+#[tauri::command]
+async fn save_files_to_folder(items: Vec<BatchSaveItem>) -> Result<BatchSaveResult, String> {
+    if items.is_empty() {
+        return Err("No files provided to save".to_string());
+    }
+    for item in &items {
+        if !is_loopback_http_url(&item.url) {
+            return Err("Only local Voice Studio engine downloads are permitted".to_string());
+        }
+    }
+
+    let folder_opt = tokio::task::spawn_blocking(pick_folder_destination)
+        .await
+        .map_err(|err| err.to_string())??;
+
+    let Some(folder) = folder_opt else {
+        return Ok(BatchSaveResult {
+            saved: false,
+            folder: None,
+            count: 0,
+        });
+    };
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|err| err.to_string())?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut saved_count: usize = 0;
+
+    for item in items {
+        let target_name = deduplicate_batch_filename(&item.filename, &mut seen);
+        let dest = folder.join(&target_name);
+        let resp = client
+            .get(&item.url)
+            .send()
+            .await
+            .map_err(|err| format!("download failed ({target_name}): {err}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "download failed ({target_name}): HTTP {}",
+                resp.status()
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|err| format!("failed to read download body ({target_name}): {err}"))?;
+        tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| format!("failed to write file ({target_name}): {err}"))?;
+        saved_count += 1;
+    }
+
+    Ok(BatchSaveResult {
+        saved: true,
+        folder: Some(folder.to_string_lossy().to_string()),
+        count: saved_count,
     })
 }
 
@@ -612,6 +778,7 @@ pub fn run() {
             open_external_url,
             pick_media_file,
             save_file_from_url,
+            save_files_to_folder,
             save_text_file,
             get_dictation_state,
             update_dictation_config,
@@ -632,7 +799,12 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_loopback_http_url, is_safe_external_url, sanitize_download_filename};
+    use std::collections::HashSet;
+
+    use super::{
+        deduplicate_batch_filename, is_loopback_http_url, is_safe_external_url,
+        sanitize_download_filename,
+    };
 
     #[test]
     fn validates_loopback_download_urls() {
@@ -655,5 +827,19 @@ mod tests {
         assert_eq!(sanitize_download_filename("../../etc/clip.wav"), "clip.wav");
         assert_eq!(sanitize_download_filename("   "), "voice-studio-audio.wav");
         assert_eq!(sanitize_download_filename("my-voice.mp3"), "my-voice.mp3");
+    }
+
+    #[test]
+    fn deduplicates_batch_filenames_case_insensitively() {
+        let mut seen = HashSet::new();
+        assert_eq!(deduplicate_batch_filename("ep01.mp3", &mut seen), "ep01.mp3");
+        assert_eq!(
+            deduplicate_batch_filename("Ep01.mp3", &mut seen),
+            "Ep01 (2).mp3"
+        );
+        assert_eq!(
+            deduplicate_batch_filename("../dir/ep01.mp3", &mut seen),
+            "ep01 (3).mp3"
+        );
     }
 }

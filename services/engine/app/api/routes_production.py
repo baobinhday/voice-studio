@@ -14,6 +14,7 @@ from ..core.production import (
     AudiobookChapter,
     BatchItem,
     DialogueLine,
+    bundle_outputs_zip,
     dub_srt_pipeline,
     export_audiobook_pipeline,
     parse_batch_csv,
@@ -52,6 +53,16 @@ class SrtDubRequest(BaseModel):
     video_path: str | None = None
     original_audio_mode: Literal["mute", "duck"] = "mute"
     original_volume: float = Field(default=0.2, ge=0.0, le=1.0)
+    output_stem: str | None = Field(default=None, max_length=128)
+
+
+class ZipBundleEntry(BaseModel):
+    output_filename: str = Field(min_length=1, max_length=255)
+    archive_name: str = Field(min_length=1, max_length=255)
+
+
+class DubBundleZipRequest(BaseModel):
+    files: list[ZipBundleEntry] = Field(min_length=1, max_length=200)
 
 
 class BatchRequest(BaseModel):
@@ -141,6 +152,7 @@ async def dub_srt(payload: SrtDubRequest, request: Request) -> dict[str, object]
             video_path=resolved_video,
             original_audio_mode=payload.original_audio_mode,
             original_volume=payload.original_volume,
+            output_stem=payload.output_stem,
         )
     except asyncio.CancelledError as exc:
         raise HTTPException(status_code=499, detail="SRT dubbing cancelled") from exc
@@ -150,6 +162,25 @@ async def dub_srt(payload: SrtDubRequest, request: Request) -> dict[str, object]
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SRT dubbing failed: {exc}") from exc
+
+
+@router.post("/dubbing/bundle-zip")
+async def bundle_dubbing_zip(
+    payload: DubBundleZipRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Bundle completed dubbing outputs into a single downloadable ZIP file."""
+    pairs = [(entry.output_filename, entry.archive_name) for entry in payload.files]
+    try:
+        return await asyncio.to_thread(
+            bundle_outputs_zip,
+            request.app.state.settings.outputs_dir,
+            pairs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ZIP bundle failed: {exc}") from exc
 
 
 @router.post("/batch")

@@ -696,6 +696,22 @@ export const enDict = {
   voicePickerNoVoicesHint: "This model has no built-in presets yet. Clone a voice to add custom voices here.",
   aboutUpdateToastDesc: "Click to view release details and download the update.",
   aboutUpdateToastAction: "View",
+
+  dubQueueTitle: "Subtitle Queue",
+  dubQueueRunBtn: "Run Queue ({count})",
+  dubQueueDownloadZipBtn: "Download ZIP ({count})",
+  dubQueueSaveFolderBtn: "Save to Folder ({count})",
+  dubQueueClearBtn: "Clear",
+  dubQueueRetryBtn: "Re-run this file",
+  dubQueueStatusIdle: "Waiting",
+  dubQueueStatusQueued: "Queued",
+  dubQueueStatusRunning: "Dubbing",
+  dubQueueStatusDone: "Done",
+  dubQueueStatusError: "Failed",
+  dubQueueAddedToast: "Added {count} subtitle files to queue",
+  dubQueueFinishedToast: "Completed {done} dubbing files",
+  dubQueueFinishedWithErrorsToast: "Completed {done} files, {errors} failed",
+  dubQueueSavedFolderToast: "Saved {count} files to folder",
 } as const;
 
 export type DictKey = keyof typeof enDict;

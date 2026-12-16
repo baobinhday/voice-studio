@@ -37,12 +37,14 @@ import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   apiFetch,
+  bundleDubbingZip,
   downloadEngineFile,
   type DubTimingReportItem,
   formatBytes,
   type InstalledModel,
   isTauriRuntime,
   type ModelVoicesResponse,
+  saveEngineFilesToFolder,
   type SrtEntryItem,
   tauriInvoke,
   transcribeLocalMediaPath,
@@ -51,23 +53,14 @@ import {
   useSttProgressStore,
   type VoiceProfile,
 } from "../../lib/api";
+import {
+  type DubbingResult,
+  type DubQueueItem,
+  DubQueuePanel,
+  type LocalVideoFile,
+} from "./DubQueuePanel";
 
 const CUE_PAGE_SIZE = 100;
-
-interface LocalVideoFile {
-  path: string;
-  name: string;
-  size: number;
-}
-
-interface DubbingResult {
-  audio_url: string;
-  video_url?: string | null;
-  is_video?: boolean;
-  filename?: string;
-  duration_sec: number;
-  timing_report: DubTimingReportItem[];
-}
 
 const SAMPLE_CUES: Record<Locale, { raw: string; entries: SrtEntryItem[] }> = {
   vi: {
@@ -261,6 +254,26 @@ Doublage automatique vidéo et sous-titres synchronisé aux repères temporels.`
   },
 };
 
+let queueIdSeq = 0;
+function nextQueueId(): string {
+  queueIdSeq += 1;
+  return `srt_${Date.now()}_${queueIdSeq}`;
+}
+
+function createSampleQueueItem(locale: Locale): DubQueueItem {
+  return {
+    id: nextQueueId(),
+    name: "sample.srt",
+    rawSrtText: SAMPLE_CUES[locale].raw,
+    cues: SAMPLE_CUES[locale].entries.map((item) => ({ ...item })),
+    video: null,
+    status: "idle",
+    error: null,
+    result: null,
+    isSample: true,
+  };
+}
+
 function shortRepoName(repoId: string): string {
   const parts = repoId.split("/");
   return parts[parts.length - 1] || repoId;
@@ -275,6 +288,12 @@ function formatCueTimestamp(sec: number): string {
   return `${mins}:${rem}`;
 }
 
+function outputStemFromItem(item: DubQueueItem): string | null {
+  if (item.isSample) return null;
+  const stem = item.name.replace(/\.srt$/i, "").trim();
+  return stem || null;
+}
+
 export function DubbingPage() {
   const { locale, t } = useT();
   const pendingSrtText = useNavStore((s) => s.pendingSrtText);
@@ -285,16 +304,19 @@ export function DubbingPage() {
   const dubProgress = useProductionProgressStore((s) => s.active.srt_dubbing);
   const sttProgress = useSttProgressStore((s) => s.active);
 
+  const [queueItems, setQueueItems] = useState<DubQueueItem[]>(() => [
+    createSampleQueueItem(locale),
+  ]);
+  const [activeItemId, setActiveItemId] = useState<string>(() => "");
+  const queueItemsRef = useRef<DubQueueItem[]>(queueItems);
+  queueItemsRef.current = queueItems;
+
   const [viewMode, setViewMode] = useState<"cues" | "raw">("cues");
-  const [rawSrtText, setRawSrtText] = useState(() => SAMPLE_CUES[locale].raw);
-  const [cues, setCues] = useState<SrtEntryItem[]>(() =>
-    SAMPLE_CUES[locale].entries.map((item) => ({ ...item })),
-  );
   const [searchQuery, setSearchQuery] = useState("");
   const [timingFilter, setTimingFilter] = useState<"all" | "spedUp" | "drifted">("all");
   const [visibleCount, setVisibleCount] = useState(CUE_PAGE_SIZE);
+  const [isDraggingSrt, setIsDraggingSrt] = useState(false);
 
-  const [selectedVideo, setSelectedVideo] = useState<LocalVideoFile | null>(null);
   const [defaultVoiceId, setDefaultVoiceId] = useState("");
   const [timeStretch, setTimeStretch] = useState(true);
   const [maxSpeedup, setMaxSpeedup] = useState(1.35);
@@ -303,9 +325,54 @@ export function DubbingPage() {
   const [originalVolume, setOriginalVolume] = useState(0.2);
   const [normalizeLufs, setNormalizeLufs] = useState(true);
 
-  const [dubResult, setDubResult] = useState<DubbingResult | null>(null);
+  const [isQueueRunning, setIsQueueRunning] = useState(false);
+  const [activeRunningItemId, setActiveRunningItemId] = useState<string | null>(null);
+  const queueCancelRef = useRef(false);
+
   const [previewingCueIndex, setPreviewingCueIndex] = useState<number | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const activeItem =
+    queueItems.find((item) => item.id === activeItemId) ?? queueItems[0];
+  const resolvedActiveId = activeItem?.id ?? "";
+  const rawSrtText = activeItem?.rawSrtText ?? "";
+  const cues = activeItem?.cues ?? [];
+  const selectedVideo = activeItem?.video ?? null;
+  const dubResult = activeItem?.result ?? null;
+
+  const updateQueueItem = (
+    itemId: string,
+    updater: (prev: DubQueueItem) => DubQueueItem,
+  ) => {
+    setQueueItems((prev) =>
+      prev.map((item) => (item.id === itemId ? updater(item) : item)),
+    );
+  };
+
+  const setActiveCues = (updater: SrtEntryItem[] | ((prev: SrtEntryItem[]) => SrtEntryItem[])) => {
+    if (!resolvedActiveId) return;
+    updateQueueItem(resolvedActiveId, (item) => ({
+      ...item,
+      cues: typeof updater === "function" ? updater(item.cues) : updater,
+    }));
+  };
+
+  const setActiveRawSrt = (nextRaw: string) => {
+    if (!resolvedActiveId) return;
+    updateQueueItem(resolvedActiveId, (item) => ({
+      ...item,
+      rawSrtText: nextRaw,
+    }));
+  };
+
+  const setActiveVideo = (nextVideo: LocalVideoFile | null) => {
+    if (!resolvedActiveId) return;
+    updateQueueItem(resolvedActiveId, (item) => ({
+      ...item,
+      video: nextVideo,
+      result: nextVideo === item.video ? item.result : null,
+    }));
+  };
 
   const modelsQuery = useQuery({
     queryKey: ["models"],
@@ -344,19 +411,43 @@ export function DubbingPage() {
 
   useEffect(() => {
     const target = SAMPLE_CUES[locale];
-    const isUntouchedRaw = Object.values(SAMPLE_CUES).some((sample) => sample.raw === rawSrtText);
-    if (isUntouchedRaw) {
-      setRawSrtText(target.raw);
-      setCues(target.entries.map((item) => ({ ...item })));
-    }
-  }, [locale, rawSrtText]);
+    setQueueItems((prev) =>
+      prev.map((item) => {
+        if (!item.isSample) return item;
+        const isUntouchedRaw = Object.values(SAMPLE_CUES).some(
+          (sample) => sample.raw === item.rawSrtText,
+        );
+        if (!isUntouchedRaw) return item;
+        return {
+          ...item,
+          rawSrtText: target.raw,
+          cues: target.entries.map((entry) => ({ ...entry })),
+        };
+      }),
+    );
+  }, [locale]);
 
-  const parseSrtTextIntoCues = async (textToParse: string, showToast: boolean) => {
+  const parseSrtEntries = async (textToParse: string): Promise<SrtEntryItem[]> => {
     const res = await apiFetch<{ entries: SrtEntryItem[] }>("/api/v1/dubbing/srt/parse", {
       method: "POST",
       body: JSON.stringify({ srt_text: textToParse }),
     });
-    setCues(res.entries);
+    return res.entries;
+  };
+
+  const parseSrtTextIntoItem = async (
+    itemId: string,
+    textToParse: string,
+    showToast: boolean,
+  ) => {
+    const entries = await parseSrtEntries(textToParse);
+    updateQueueItem(itemId, (item) => ({
+      ...item,
+      cues: entries,
+      result: null,
+      status: item.status === "done" ? "idle" : item.status,
+      error: null,
+    }));
     setVisibleCount(CUE_PAGE_SIZE);
     setViewMode("cues");
     if (showToast) toast.success(t("toastSrtParsed"));
@@ -366,13 +457,87 @@ export function DubbingPage() {
     if (!pendingSrtText) return;
     const consumed = consumePendingSrt();
     if (!consumed) return;
-    setRawSrtText(consumed);
-    setDubResult(null);
-    parseSrtTextIntoCues(consumed, false).catch(() => {});
+    const targetId = nextQueueId();
+    parseSrtEntries(consumed)
+      .then((entries) => {
+        const nextItem: DubQueueItem = {
+          id: targetId,
+          name: "transcript.srt",
+          rawSrtText: consumed,
+          cues: entries,
+          video: null,
+          status: "idle",
+          error: null,
+          result: null,
+        };
+        setQueueItems((prev) => {
+          const onlySample = prev.length === 1 && Boolean(prev[0].isSample);
+          return onlySample ? [nextItem] : [...prev, nextItem];
+        });
+        setActiveItemId(targetId);
+        setViewMode("cues");
+        setVisibleCount(CUE_PAGE_SIZE);
+      })
+      .catch(() => {});
   }, [consumePendingSrt, pendingSrtText]);
 
+  const handleImportSrtFiles = async (fileList: FileList | File[]) => {
+    const sorted = Array.from(fileList)
+      .filter((file) => /\.(srt|txt)$/i.test(file.name) || file.type === "text/plain")
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+    if (sorted.length === 0) return;
+
+    try {
+      const parsedItems = await Promise.all(
+        sorted.map(async (file): Promise<DubQueueItem> => {
+          const text = await file.text();
+          const entries = await parseSrtEntries(text);
+          return {
+            id: nextQueueId(),
+            name: file.name,
+            rawSrtText: text,
+            cues: entries,
+            video: null,
+            status: entries.length > 0 ? "idle" : "error",
+            error: entries.length > 0 ? null : t("dubEmptyCues"),
+            result: null,
+          };
+        }),
+      );
+
+      const firstId = parsedItems[0].id;
+      setQueueItems((prev) => {
+        const onlyUntouchedSample =
+          prev.length === 1 &&
+          Boolean(prev[0].isSample) &&
+          prev[0].status === "idle" &&
+          prev[0].result === null;
+        return onlyUntouchedSample ? parsedItems : [...prev, ...parsedItems];
+      });
+      setActiveItemId(firstId);
+      setVisibleCount(CUE_PAGE_SIZE);
+      setTimingFilter("all");
+      setViewMode("cues");
+
+      toast.success(
+        parsedItems.length === 1
+          ? t("toastSrtParsed")
+          : t("dubQueueAddedToast").replace("{count}", String(parsedItems.length)),
+      );
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : String(err),
+        timeout: 6000,
+      });
+    }
+  };
+
   const parseSrtMut = useMutation({
-    mutationFn: () => parseSrtTextIntoCues(rawSrtText, true),
+    mutationFn: () => {
+      if (!resolvedActiveId) return Promise.resolve();
+      return parseSrtTextIntoItem(resolvedActiveId, rawSrtText, true);
+    },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
@@ -384,16 +549,15 @@ export function DubbingPage() {
       if (sttModels.length === 0) {
         throw new Error(t("dubNoSttModelToast"));
       }
-      const res = await transcribeLocalMediaPath(selectedVideo.path, {
+      return transcribeLocalMediaPath(selectedVideo.path, {
         modelId: sttModels[0].id,
         task: "transcribe",
       });
-      return res;
     },
     onSuccess: async (res) => {
-      if (res.srt) {
-        setRawSrtText(res.srt);
-        await parseSrtTextIntoCues(res.srt, false);
+      if (res.srt && resolvedActiveId) {
+        setActiveRawSrt(res.srt);
+        await parseSrtTextIntoItem(resolvedActiveId, res.srt, false);
       }
       toast.success(t("toastTranscribeDone"));
     },
@@ -409,56 +573,218 @@ export function DubbingPage() {
     },
   });
 
-  const dubMut = useMutation({
-    mutationFn: () => {
-      const activeCues = cues.filter((c) => c.text.trim().length > 0);
-      return apiFetch<DubbingResult>("/api/v1/dubbing/srt", {
-        method: "POST",
-        body: JSON.stringify({
-          srt_text: viewMode === "raw" || activeCues.length === 0 ? rawSrtText : null,
-          entries: viewMode === "cues" && activeCues.length > 0 ? activeCues : null,
-          default_model_id: activeModelId || null,
-          default_voice_id: defaultVoiceId || null,
-          time_stretch: timeStretch,
-          max_speedup: maxSpeedup,
-          normalize_lufs: normalizeLufs ? -16.0 : null,
-          output_format: outputFormat,
-          video_path: selectedVideo?.path ?? null,
-          original_audio_mode: originalAudioMode,
-          original_volume: originalVolume,
-        }),
-      });
-    },
-    onSuccess: (res) => {
-      setDubResult(res);
-      setTimingFilter("all");
-      toast.success(t("toastExportReady"));
-    },
-    onError: (err: Error) => {
-      const lower = err.message.toLowerCase();
-      if (lower.includes("cancelled")) {
-        toast(t("toastProdCancelled"));
-      } else {
+  const cancelJobMut = useMutation({
+    mutationFn: (jobId: string) => apiFetch(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
+  });
+
+  const synthesizeDubItem = async (item: DubQueueItem): Promise<DubbingResult> => {
+    const activeCues = item.cues.filter((c) => c.text.trim().length > 0);
+    const effectiveFormat =
+      outputFormat === "mp4" && !item.video ? "wav" : outputFormat;
+    return apiFetch<DubbingResult>("/api/v1/dubbing/srt", {
+      method: "POST",
+      body: JSON.stringify({
+        srt_text:
+          item.id === resolvedActiveId && viewMode === "raw"
+            ? item.rawSrtText
+            : activeCues.length === 0
+              ? item.rawSrtText
+              : null,
+        entries:
+          (item.id !== resolvedActiveId || viewMode === "cues") && activeCues.length > 0
+            ? activeCues
+            : null,
+        default_model_id: activeModelId || null,
+        default_voice_id: defaultVoiceId || null,
+        time_stretch: timeStretch,
+        max_speedup: maxSpeedup,
+        normalize_lufs: normalizeLufs ? -16.0 : null,
+        output_format: effectiveFormat,
+        video_path: item.video?.path ?? null,
+        original_audio_mode: originalAudioMode,
+        original_volume: originalVolume,
+        output_stem: outputStemFromItem(item),
+      }),
+    });
+  };
+
+  const runQueueItems = async (targetIds: string[]) => {
+    if (isQueueRunning || targetIds.length === 0 || !activeModelId) return;
+
+    const targetSet = new Set(targetIds);
+    queueCancelRef.current = false;
+    setIsQueueRunning(true);
+    setQueueItems((prev) =>
+      prev.map((item) =>
+        targetSet.has(item.id)
+          ? { ...item, status: "queued", error: null }
+          : item,
+      ),
+    );
+
+    let doneCount = 0;
+    let errCount = 0;
+    let wasCancelled = false;
+
+    for (const itemId of targetIds) {
+      if (queueCancelRef.current) {
+        wasCancelled = true;
+        break;
+      }
+
+      const currentItem = queueItemsRef.current.find((item) => item.id === itemId);
+      if (!currentItem) continue;
+
+      setActiveRunningItemId(itemId);
+      setActiveItemId(itemId);
+      updateQueueItem(itemId, (item) => ({
+        ...item,
+        status: "running",
+        error: null,
+      }));
+
+      try {
+        const res = await synthesizeDubItem(currentItem);
+        updateQueueItem(itemId, (item) => ({
+          ...item,
+          status: "done",
+          error: null,
+          result: res,
+        }));
+        doneCount += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const lower = msg.toLowerCase();
+        if (queueCancelRef.current || lower.includes("cancelled")) {
+          wasCancelled = true;
+          updateQueueItem(itemId, (item) => ({
+            ...item,
+            status: item.result ? "done" : "idle",
+            error: null,
+          }));
+          break;
+        }
+
         const staleEngineHint =
           isTauriRuntime() &&
           (lower.includes("output_format") || lower.includes("'wav', 'mp3', 'flac'"))
-            ? locale === "vi"
-              ? " (Engine nền đang chạy bản cũ — hãy mở Cài đặt cuối Sidebar và bấm Khởi động lại Engine)"
-              : " (Background Engine needs a restart — open Settings at bottom of Sidebar and click Restart Engine)"
+            ? ` (${t("abEngineRestartHint")})`
             : "";
-        toast.danger(t("toastErrorTitle"), {
-          description: `${err.message}${staleEngineHint}`,
-          timeout: 8000,
-        });
+        updateQueueItem(itemId, (item) => ({
+          ...item,
+          status: "error",
+          error: `${msg}${staleEngineHint}`,
+        }));
+        errCount += 1;
+      } finally {
+        useProductionProgressStore.getState().clearJob("srt_dubbing");
       }
+    }
+
+    if (wasCancelled) {
+      setQueueItems((prev) =>
+        prev.map((item) =>
+          item.status === "queued" || item.status === "running"
+            ? { ...item, status: item.result ? "done" : "idle", error: null }
+            : item,
+        ),
+      );
+      toast(t("toastProdCancelled"));
+    } else if (targetIds.length === 1 && queueItemsRef.current.length === 1) {
+      if (doneCount === 1) {
+        setTimingFilter("all");
+        toast.success(t("toastExportReady"));
+      } else {
+        const failed = queueItemsRef.current.find((item) => item.id === targetIds[0]);
+        if (failed?.error) {
+          toast.danger(t("toastErrorTitle"), { description: failed.error, timeout: 8000 });
+        }
+      }
+    } else if (errCount > 0) {
+      toast.warning(
+        t("dubQueueFinishedWithErrorsToast")
+          .replace("{done}", String(doneCount))
+          .replace("{errors}", String(errCount)),
+        { timeout: 8000 },
+      );
+    } else if (doneCount > 0) {
+      toast.success(
+        t("dubQueueFinishedToast").replace("{done}", String(doneCount)),
+      );
+    }
+
+    setActiveRunningItemId(null);
+    setIsQueueRunning(false);
+  };
+
+  const handleCancelActiveRun = () => {
+    queueCancelRef.current = true;
+    if (dubProgress?.jobId) {
+      cancelJobMut.mutate(dubProgress.jobId);
+    }
+  };
+
+  const handlePrimaryExport = () => {
+    if (queueItems.length > 1) {
+      const pendingOrFailed = queueItems
+        .filter((item) => item.status !== "done")
+        .map((item) => item.id);
+      const targets =
+        pendingOrFailed.length > 0
+          ? pendingOrFailed
+          : queueItems.map((item) => item.id);
+      void runQueueItems(targets);
+      return;
+    }
+    if (resolvedActiveId) {
+      void runQueueItems([resolvedActiveId]);
+    }
+  };
+
+  const downloadAllZipMut = useMutation({
+    mutationFn: async () => {
+      const doneItems = queueItems.filter(
+        (item): item is DubQueueItem & { result: DubbingResult } =>
+          item.status === "done" && Boolean(item.result?.filename),
+      );
+      if (doneItems.length === 0) throw new Error("No finished files to export");
+      const bundled = await bundleDubbingZip(
+        doneItems.map((item) => ({
+          output_filename: item.result.filename!,
+          archive_name: item.result.download_filename || item.result.filename!,
+        })),
+      );
+      await downloadEngineFile(`${baseUrl}${bundled.zip_url}`, bundled.filename);
     },
-    onSettled: () => {
-      useProductionProgressStore.getState().clearJob("srt_dubbing");
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });
 
-  const cancelJobMut = useMutation({
-    mutationFn: (jobId: string) => apiFetch(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
+  const saveAllFolderMut = useMutation({
+    mutationFn: async () => {
+      const doneItems = queueItems.filter(
+        (item): item is DubQueueItem & { result: DubbingResult } =>
+          item.status === "done" && Boolean(item.result?.audio_url),
+      );
+      if (doneItems.length === 0) throw new Error("No finished files to export");
+      const res = await saveEngineFilesToFolder(
+        doneItems.map((item) => ({
+          url: `${baseUrl}${item.result.video_url || item.result.audio_url}`,
+          filename: item.result.download_filename || item.result.filename || "dubbed.wav",
+        })),
+      );
+      if (res.saved && res.folder) {
+        toast.success(t("dubQueueSavedFolderToast").replace("{count}", String(res.count)), {
+          description: res.folder,
+        });
+        tauriInvoke("open_folder", { path: res.folder }).catch(() => {});
+      }
+      return res;
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
   });
 
   const previewCueMut = useMutation({
@@ -498,9 +824,8 @@ export function DubbingPage() {
         mediaKind: "video",
       });
       if (picked) {
-        setSelectedVideo(picked);
+        setActiveVideo(picked);
         setOutputFormat("mp4");
-        setDubResult(null);
       }
     } catch (err) {
       toast.danger(t("toastErrorTitle"), {
@@ -578,6 +903,20 @@ export function DubbingPage() {
     return t("dubExtractingSrt");
   })();
 
+  const pendingQueueCount = queueItems.filter((item) => item.status !== "done").length;
+  const primaryButtonLabel = (() => {
+    if (queueItems.length > 1) {
+      const runCount = pendingQueueCount > 0 ? pendingQueueCount : queueItems.length;
+      return t("dubQueueRunBtn").replace("{count}", String(runCount));
+    }
+    return outputFormat === "mp4" ? t("dubExportVideoBtn") : t("dubExportAudioBtn");
+  })();
+
+  const hasRunnableContent =
+    queueItems.length > 1
+      ? queueItems.some((item) => item.cues.length > 0 || item.rawSrtText.trim().length > 0)
+      : cues.length > 0 || rawSrtText.trim().length > 0;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <audio
@@ -587,8 +926,30 @@ export function DubbingPage() {
         className="hidden"
       />
 
-      {/* Left Pane: Source Video + Subtitle Cue Workbench + Output Player */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* Left Pane: Multi-SRT Queue + Video + Cue Workbench + Output Player */}
+      <section
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setIsDraggingSrt(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDraggingSrt(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingSrt(false);
+          if (e.dataTransfer.files?.length) {
+            void handleImportSrtFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col transition-colors ${
+          isDraggingSrt ? "bg-accent/5 ring-2 ring-inset ring-accent/40" : ""
+        }`}
+      >
         {/* Top Action Bar */}
         <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator px-6 py-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -597,16 +958,15 @@ export function DubbingPage() {
               <span>{t("uploadSrtBtn")}</span>
               <input
                 type="file"
+                multiple
                 accept=".srt,text/plain"
                 className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    const txt = await file.text();
-                    setRawSrtText(txt);
-                    setDubResult(null);
-                    parseSrtTextIntoCues(txt, true).catch(() => {});
+                onChange={(e) => {
+                  const files = e.target.files;
+                  if (files && files.length > 0) {
+                    void handleImportSrtFiles(files);
                   }
+                  e.target.value = "";
                 }}
               />
             </label>
@@ -650,6 +1010,58 @@ export function DubbingPage() {
 
         {/* Workspace Scroll Content */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
+          {queueItems.length > 1 && (
+            <DubQueuePanel
+              items={queueItems}
+              activeItemId={resolvedActiveId}
+              isQueueRunning={isQueueRunning}
+              activeRunningItemId={activeRunningItemId}
+              dubProgress={dubProgress}
+              isBundlingZip={downloadAllZipMut.isPending}
+              isSavingFolder={saveAllFolderMut.isPending}
+              onSelectItem={(id) => {
+                setActiveItemId(id);
+                setTimingFilter("all");
+                setVisibleCount(CUE_PAGE_SIZE);
+              }}
+              onDownloadItem={(item) => {
+                if (!item.result) return;
+                const url = `${baseUrl}${item.result.video_url || item.result.audio_url}`;
+                const name =
+                  item.result.download_filename || item.result.filename || "dubbed.wav";
+                downloadEngineFile(url, name).catch((err) => {
+                  toast.danger(t("toastErrorTitle"), {
+                    description: err instanceof Error ? err.message : String(err),
+                    timeout: 6000,
+                  });
+                });
+              }}
+              onRetryItem={(itemId) => void runQueueItems([itemId])}
+              onRemoveItem={(itemId) => {
+                setQueueItems((prev) => {
+                  const next = prev.filter((item) => item.id !== itemId);
+                  if (next.length === 0) {
+                    const fresh = createSampleQueueItem(locale);
+                    setActiveItemId(fresh.id);
+                    return [fresh];
+                  }
+                  if (itemId === resolvedActiveId) {
+                    setActiveItemId(next[0].id);
+                  }
+                  return next;
+                });
+              }}
+              onDownloadAllZip={() => downloadAllZipMut.mutate()}
+              onSaveAllToFolder={() => saveAllFolderMut.mutate()}
+              onClearQueue={() => {
+                const fresh = createSampleQueueItem(locale);
+                setQueueItems([fresh]);
+                setActiveItemId(fresh.id);
+                setTimingFilter("all");
+              }}
+            />
+          )}
+
           {selectedVideo && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/50 px-3.5 py-2.5 text-xs">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -667,7 +1079,7 @@ export function DubbingPage() {
                 variant="ghost"
                 aria-label={t("dubRemoveVideoBtn")}
                 onPress={() => {
-                  setSelectedVideo(null);
+                  setActiveVideo(null);
                   if (outputFormat === "mp4") setOutputFormat("wav");
                 }}
               >
@@ -684,7 +1096,7 @@ export function DubbingPage() {
                 variant="secondary"
                 aria-label="SRT subtitle text"
                 value={rawSrtText}
-                onChange={(e) => setRawSrtText(e.target.value)}
+                onChange={(e) => setActiveRawSrt(e.target.value)}
                 className="flex-1 font-mono text-xs leading-relaxed"
               />
               <div className="flex justify-end">
@@ -745,7 +1157,7 @@ export function DubbingPage() {
                   onPress={() => {
                     const lastEnd = cues.length > 0 ? cues[cues.length - 1].end_sec : 0;
                     const nextIdx = cues.length > 0 ? cues[cues.length - 1].index + 1 : 1;
-                    setCues([
+                    setActiveCues([
                       ...cues,
                       {
                         index: nextIdx,
@@ -815,7 +1227,7 @@ export function DubbingPage() {
                                   ...entry,
                                   voice_id: val === "__inherit__" || !val ? null : val,
                                 };
-                                setCues(next);
+                                setActiveCues(next);
                               }}
                               modelId={activeModelId}
                               presetVoices={presetVoices}
@@ -849,7 +1261,7 @@ export function DubbingPage() {
                               variant="ghost"
                               aria-label={t("deleteBtn")}
                               onPress={() =>
-                                setCues(cues.filter((c) => c.index !== entry.index))
+                                setActiveCues(cues.filter((c) => c.index !== entry.index))
                               }
                               className="text-danger"
                             >
@@ -866,7 +1278,7 @@ export function DubbingPage() {
                             if (cuePos === -1) return;
                             const next = [...cues];
                             next[cuePos] = { ...entry, text: e.target.value };
-                            setCues(next);
+                            setActiveCues(next);
                           }}
                         />
                       </div>
@@ -924,7 +1336,7 @@ export function DubbingPage() {
                   onPress={() =>
                     downloadEngineFile(
                       `${baseUrl}${dubResult.video_url || dubResult.audio_url}`,
-                      dubResult.filename || "dubbed.mp4",
+                      dubResult.download_filename || dubResult.filename || "dubbed.mp4",
                     ).catch((err) => {
                       toast.danger(t("toastErrorTitle"), {
                         description: err instanceof Error ? err.message : String(err),
@@ -949,9 +1361,13 @@ export function DubbingPage() {
               <AudioPlayerBar
                 variant="docked"
                 src={`${baseUrl}${dubResult.audio_url}`}
-                title={t("navDubbing")}
+                title={
+                  activeItem && !activeItem.isSample
+                    ? activeItem.name
+                    : t("navDubbing")
+                }
                 subtitle={`${dubResult.duration_sec.toFixed(1)}s`}
-                downloadName={dubResult.filename}
+                downloadName={dubResult.download_filename || dubResult.filename}
               />
             )}
           </div>
@@ -1016,7 +1432,7 @@ export function DubbingPage() {
                     variant="secondary"
                     fullWidth
                     onPress={() => {
-                      setCues((prev) => prev.map((c) => ({ ...c, voice_id: null })));
+                      setActiveCues((prev) => prev.map((c) => ({ ...c, voice_id: null })));
                       toast.success(
                         t("dubAppliedVoiceAllToast").replace("{count}", String(cues.length)),
                       );
@@ -1045,27 +1461,28 @@ export function DubbingPage() {
                 </Switch.Content>
               </Switch>
 
-              <Slider
-                className="slider-compact w-full"
-                minValue={1.05}
-                maxValue={1.8}
-                step={0.05}
-                isDisabled={!timeStretch}
-                value={maxSpeedup}
-                onChange={(val) => setMaxSpeedup(Array.isArray(val) ? val[0] : val)}
-              >
-                <Label>{t("dubMaxSpeedupLabel")}</Label>
-                <Slider.Output className="font-mono text-sm font-medium tabular-nums text-accent">
-                  {() => `${maxSpeedup.toFixed(2)}x`}
-                </Slider.Output>
-                <Slider.Track>
-                  <Slider.Fill />
-                  <Slider.Thumb />
-                </Slider.Track>
-              </Slider>
+              {timeStretch && (
+                <Slider
+                  className="slider-compact w-full"
+                  minValue={1.0}
+                  maxValue={2.0}
+                  step={0.05}
+                  value={maxSpeedup}
+                  onChange={(val) => setMaxSpeedup(Array.isArray(val) ? val[0] : val)}
+                >
+                  <Label>{t("dubMaxSpeedupLabel")}</Label>
+                  <Slider.Output className="font-mono text-sm font-medium tabular-nums text-accent">
+                    {() => `${maxSpeedup.toFixed(2)}x`}
+                  </Slider.Output>
+                  <Slider.Track>
+                    <Slider.Fill />
+                    <Slider.Thumb />
+                  </Slider.Track>
+                </Slider>
+              )}
             </div>
 
-            {/* Group 3: Output Format & Original Video Audio */}
+            {/* Group 3: Format, Audio Ducking & Loudness */}
             <div className="space-y-4 border-t border-separator pt-4">
               <Select
                 fullWidth
@@ -1167,7 +1584,7 @@ export function DubbingPage() {
 
         {/* Sticky Export Footer */}
         <div className="shrink-0 space-y-2.5 border-t border-separator bg-surface p-4">
-          {dubMut.isPending && dubProgress && (
+          {isQueueRunning && dubProgress && (
             <div className="space-y-1">
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-tertiary">
                 <div
@@ -1178,18 +1595,22 @@ export function DubbingPage() {
                 />
               </div>
               <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
-                <span>{dubPendingLabel}</span>
+                <span>
+                  {queueItems.length > 1 && activeItem
+                    ? `${activeItem.name} · ${dubPendingLabel}`
+                    : dubPendingLabel}
+                </span>
                 <span>{Math.round(dubProgress.progress * 100)}%</span>
               </div>
             </div>
           )}
 
           <div className="flex items-center gap-2">
-            {dubMut.isPending && dubProgress?.jobId && (
+            {isQueueRunning && (
               <Button
                 variant="danger-soft"
                 isPending={cancelJobMut.isPending}
-                onPress={() => cancelJobMut.mutate(dubProgress.jobId)}
+                onPress={handleCancelActiveRun}
               >
                 <Square className="h-3.5 w-3.5" />
                 {t("cancelGenerateBtn")}
@@ -1198,9 +1619,9 @@ export function DubbingPage() {
             <Button
               variant="primary"
               fullWidth
-              isDisabled={!activeModelId || cues.length === 0}
-              isPending={dubMut.isPending}
-              onPress={() => dubMut.mutate()}
+              isDisabled={!activeModelId || !hasRunnableContent}
+              isPending={isQueueRunning}
+              onPress={handlePrimaryExport}
             >
               {({ isPending }) => (
                 <>
@@ -1209,11 +1630,7 @@ export function DubbingPage() {
                   ) : (
                     <Sparkles className="h-4 w-4" />
                   )}
-                  {isPending
-                    ? dubPendingLabel
-                    : outputFormat === "mp4"
-                      ? t("dubExportVideoBtn")
-                      : t("dubExportAudioBtn")}
+                  {isPending ? dubPendingLabel : primaryButtonLabel}
                 </>
               )}
             </Button>
