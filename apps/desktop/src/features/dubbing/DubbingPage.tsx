@@ -4,12 +4,10 @@ import {
   Button,
   Chip,
   Description,
-  Header,
   Input,
   Label,
   ListBox,
   Select,
-  Separator,
   Slider,
   Spinner,
   Switch,
@@ -36,6 +34,7 @@ import {
 import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
+import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   apiFetch,
   downloadEngineFile,
@@ -800,65 +799,28 @@ export function DubbingPage() {
                           </div>
 
                           <div className="flex items-center gap-1.5">
-                            <Select
+                            <VoiceProfilePicker
+                              variant="compact"
+                              surface="secondary"
                               className="w-48"
-                              variant="secondary"
-                              aria-label={t("selectVoice")}
+                              label={t("selectVoice")}
                               value={entry.voice_id ?? "__inherit__"}
+                              defaultOptionValue="__inherit__"
+                              defaultOptionLabel={inheritVoiceLabel}
+                              inheritedVoiceValue={defaultVoiceId}
                               onChange={(val) => {
                                 if (cuePos === -1) return;
                                 const next = [...cues];
                                 next[cuePos] = {
                                   ...entry,
-                                  voice_id: val === "__inherit__" || !val ? null : String(val),
+                                  voice_id: val === "__inherit__" || !val ? null : val,
                                 };
                                 setCues(next);
                               }}
-                            >
-                              <Select.Trigger>
-                                <Select.Value />
-                                <Select.Indicator />
-                              </Select.Trigger>
-                              <Select.Popover>
-                                <ListBox>
-                                  <ListBox.Item
-                                    id="__inherit__"
-                                    textValue={inheritVoiceLabel}
-                                  >
-                                    {inheritVoiceLabel}
-                                    <ListBox.ItemIndicator />
-                                  </ListBox.Item>
-                                  {presetVoices.length > 0 ? <Separator /> : null}
-                                  {presetVoices.length > 0 ? (
-                                    <ListBox.Section>
-                                      <Header>{t("modelVoicesSection")}</Header>
-                                      {presetVoices.map((pv) => (
-                                        <ListBox.Item
-                                          key={`preset:${pv.id}`}
-                                          id={`preset:${pv.id}`}
-                                          textValue={pv.name}
-                                        >
-                                          {pv.name}
-                                          <ListBox.ItemIndicator />
-                                        </ListBox.Item>
-                                      ))}
-                                    </ListBox.Section>
-                                  ) : null}
-                                  {voices.length > 0 ? <Separator /> : null}
-                                  {voices.length > 0 ? (
-                                    <ListBox.Section>
-                                      <Header>{t("savedVoicesSection")}</Header>
-                                      {voices.map((v) => (
-                                        <ListBox.Item key={v.id} id={v.id} textValue={v.name}>
-                                          {v.name}
-                                          <ListBox.ItemIndicator />
-                                        </ListBox.Item>
-                                      ))}
-                                    </ListBox.Section>
-                                  ) : null}
-                                </ListBox>
-                              </Select.Popover>
-                            </Select>
+                              modelId={activeModelId}
+                              presetVoices={presetVoices}
+                              savedVoices={voices}
+                            />
 
                             <Button
                               isIconOnly
@@ -1037,56 +999,16 @@ export function DubbingPage() {
                 </Select.Popover>
               </Select>
 
-              <Select
-                fullWidth
-                variant="secondary"
-                value={defaultVoiceId || "__default__"}
-                onChange={(val) =>
-                  setDefaultVoiceId(val === "__default__" || !val ? "" : String(val))
-                }
-              >
-                <Label>{t("selectVoice")}</Label>
-                <Select.Trigger>
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover>
-                  <ListBox>
-                    <ListBox.Item id="__default__" textValue={t("defaultVoiceOption")}>
-                      {t("defaultVoiceOption")}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
-                    {presetVoices.length > 0 ? <Separator /> : null}
-                    {presetVoices.length > 0 ? (
-                      <ListBox.Section>
-                        <Header>{t("modelVoicesSection")}</Header>
-                        {presetVoices.map((pv) => (
-                          <ListBox.Item
-                            key={`preset:${pv.id}`}
-                            id={`preset:${pv.id}`}
-                            textValue={pv.name}
-                          >
-                            {pv.name}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                        ))}
-                      </ListBox.Section>
-                    ) : null}
-                    {voices.length > 0 ? <Separator /> : null}
-                    {voices.length > 0 ? (
-                      <ListBox.Section>
-                        <Header>{t("savedVoicesSection")}</Header>
-                        {voices.map((v) => (
-                          <ListBox.Item key={v.id} id={v.id} textValue={v.name}>
-                            {v.name}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                        ))}
-                      </ListBox.Section>
-                    ) : null}
-                  </ListBox>
-                </Select.Popover>
-              </Select>
+              <VoiceProfilePicker
+                variant="card"
+                label={t("selectVoice")}
+                value={defaultVoiceId}
+                onChange={setDefaultVoiceId}
+                modelId={activeModelId}
+                presetVoices={presetVoices}
+                savedVoices={voices}
+                isLoadingVoices={modelVoicesQuery.isFetching}
+              />
 
               {cues.length > 0 &&
                 (customVoiceCueCount > 0 ? (

@@ -5,12 +5,10 @@ import {
   Button,
   Chip,
   Description,
-  Header,
   Input,
   Label,
   ListBox,
   Select,
-  Separator,
   Slider,
   Spinner,
   Switch,
@@ -34,6 +32,7 @@ import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { LanguagePicker } from "../../components/LanguagePicker";
+import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   apiFetch,
   downloadEngineFile,
@@ -496,17 +495,10 @@ export function StudioPage() {
                 </Select>
 
                 {/* Voice Profile Picker */}
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Label>{t("selectVoice")}</Label>
-                      {modelVoicesQuery.isFetching && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-muted">
-                          <Spinner size="sm" className="h-3 w-3" />
-                          {t("loadingModelVoices")}
-                        </span>
-                      )}
-                    </div>
+                <VoiceProfilePicker
+                  variant="card"
+                  label={t("selectVoice")}
+                  headerAction={
                     <Button
                       size="sm"
                       variant="ghost"
@@ -515,64 +507,14 @@ export function StudioPage() {
                     >
                       {t("cloneQuickLinkBtn")}
                     </Button>
-                  </div>
-                  <Select
-                    fullWidth
-                    aria-label={t("selectVoice")}
-                    variant="secondary"
-                    value={selectedVoiceId || "__default__"}
-                    onChange={(val) => setSelectedVoiceId(val === "__default__" || !val ? "" : String(val))}
-                  >
-                    <Select.Trigger>
-                      <Select.Value />
-                      <Select.Indicator />
-                    </Select.Trigger>
-                    <Select.Popover>
-                      <ListBox>
-                        <ListBox.Item id="__default__" textValue={t("defaultVoiceOption")}>
-                          {t("defaultVoiceOption")}
-                          <ListBox.ItemIndicator />
-                        </ListBox.Item>
-                        {presetVoices.length > 0 ? <Separator /> : null}
-                        {presetVoices.length > 0 ? (
-                          <ListBox.Section>
-                            <Header>{t("modelVoicesSection")}</Header>
-                            {presetVoices.map((pv) => (
-                              <ListBox.Item
-                                key={`preset:${pv.id}`}
-                                id={`preset:${pv.id}`}
-                                textValue={pv.name}
-                              >
-                                <div className="flex flex-col">
-                                  <span className="text-sm font-medium">{pv.name}</span>
-                                  {pv.description && pv.description !== pv.name ? (
-                                    <Description className="text-[11px]">{pv.description}</Description>
-                                  ) : null}
-                                </div>
-                                <ListBox.ItemIndicator />
-                              </ListBox.Item>
-                            ))}
-                          </ListBox.Section>
-                        ) : null}
-                        {voices.length > 0 ? <Separator /> : null}
-                        {voices.length > 0 ? (
-                          <ListBox.Section>
-                            <Header>{t("savedVoicesSection")}</Header>
-                            {voices.map((v) => (
-                              <ListBox.Item key={v.id} id={v.id} textValue={v.name}>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span>{v.name}</span>
-                                  <span className="text-[11px] uppercase text-muted">{v.language}</span>
-                                </div>
-                                <ListBox.ItemIndicator />
-                              </ListBox.Item>
-                            ))}
-                          </ListBox.Section>
-                        ) : null}
-                      </ListBox>
-                    </Select.Popover>
-                  </Select>
-                </div>
+                  }
+                  value={selectedVoiceId}
+                  onChange={setSelectedVoiceId}
+                  modelId={activeModelId}
+                  presetVoices={presetVoices}
+                  savedVoices={voices}
+                  isLoadingVoices={modelVoicesQuery.isFetching}
+                />
 
                 {/* Spoken Language */}
                 <div className="flex flex-col gap-1.5">

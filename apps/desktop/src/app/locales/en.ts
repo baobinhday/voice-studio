@@ -655,6 +655,27 @@ export const enDict = {
   toastCopied: "Copied to clipboard",
   toastSearchFailed: "Model search failed",
   toastRetryBtn: "Retry",
+
+  voicePickerModalTitle: "Choose Voice Profile",
+  voicePickerModalSubtitle: "Search, filter by gender or source, and audition voices before selecting.",
+  voicePickerSearchPlaceholder: "Search by voice name, accent, style, or language...",
+  voicePickerSourceAll: "All voices",
+  voicePickerGenderAll: "All genders",
+  voicePickerPlayBtn: "Preview voice",
+  voicePickerStopBtn: "Stop preview",
+  voicePickerPreviewHint: "Samples play instantly once cached locally.",
+  voicePickerPreviewNoSample: "This saved voice has no reference audio sample yet.",
+  voicePickerEmptyFiltered: "No voices match the current search or filter.",
+  voiceSourceCloned: "Cloned",
+  voiceSourceDesigned: "Designed",
+  voiceSourceModel: "Preset",
+  voiceSourceModelDefault: "Model Default",
+  voiceSourceDefault: "Default",
+  voiceAccentNorth: "Northern VN",
+  voiceAccentCentral: "Central VN",
+  voiceAccentSouth: "Southern VN",
+  voiceAccentUs: "US English",
+  voiceAccentUk: "UK English",
 } as const;
 
 export type DictKey = keyof typeof enDict;

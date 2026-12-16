@@ -382,4 +382,10 @@ async def test_discover_model_voices_zero_ram_for_xtts_and_vixtts(tmp_path: Path
     assert src_vi == "builtin"
     assert [v["id"] for v in vi_voices] == ["vi_sample", "nam-truyen-cam"]
     assert vi_voices[0]["is_default"] is True
-    assert vi_voices[1]["name"] == "Nam (Truyền cảm)"
+    assert vi_voices[0]["preview_cached"] is True
+    assert vi_voices[0]["preview_audio_url"] == f"/api/v1/models/{vi_rec.id}/voices/bundled?voice_id=vi_sample"
+    assert vi_voices[1]["name"] == "Nam Truyền Cảm"
+    assert vi_voices[1]["gender"] == "male"
+    assert vi_voices[1]["style"] == "story"
+    assert vi_voices[1]["preview_cached"] is True
+    assert vi_voices[1]["preview_audio_url"] == f"/api/v1/models/{vi_rec.id}/voices/bundled?voice_id=nam-truyen-cam"

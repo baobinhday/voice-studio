@@ -575,3 +575,213 @@ async def test_voice_design_preview_bake_save_and_locked_sample_synthesis(
         last_params = worker_calls[-1]["params"]
         assert str(last_params["voice_sample_path"]).endswith(".wav")
         assert "voice_design_prompt" not in last_params["extra_params"]  # type: ignore[operator]
+
+
+def test_normalize_model_voice_across_drivers(tmp_path: Path) -> None:
+    from app.core.model_voices import normalize_model_voice
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+
+    kokoro_rec = ModelRecord(
+        id="m_kokoro",
+        hf_repo_id="mlx-community/Kokoro-82M-bf16",
+        revision_sha="main",
+        task_type="tts",
+        driver_id="mlx-audio",
+        local_path=str(tmp_path),
+        size_bytes=100,
+        status="ready",
+    )
+    k_voice = normalize_model_voice(
+        {"id": "af_heart", "name": "af_heart", "description": "Warm expressive US English", "is_default": True},
+        record=kokoro_rec,
+        settings=cfg,
+    )
+    assert k_voice["id"] == "af_heart"
+    assert k_voice["name"] == "Heart"
+    assert k_voice["gender"] == "female"
+    assert k_voice["language"] == "en"
+    assert k_voice["accent"] == "us"
+    assert k_voice["style"] == "calm"
+
+    vieneu_rec = ModelRecord(
+        id="m_vieneu",
+        hf_repo_id="pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+        revision_sha="main",
+        task_type="tts",
+        driver_id="vieneu-tts",
+        local_path=str(tmp_path),
+        size_bytes=100,
+        status="ready",
+    )
+    v_male = normalize_model_voice(
+        {"id": "Binh", "name": "Binh (nam miền Bắc)", "description": "⭐ Binh — Nam miền Bắc, ấm áp", "language": "vi"},
+        record=vieneu_rec,
+        settings=cfg,
+    )
+    assert v_male["id"] == "Binh"
+    assert v_male["name"] == "Bình"
+    assert v_male["gender"] == "male"
+    assert v_male["accent"] == "north"
+    assert v_male["style"] == "calm"
+
+    # Regression check: "Nữ miền Nam" must stay female with south accent (not misclassified as male!)
+    v_female = normalize_model_voice(
+        {"id": "Ngoc", "name": "Ngoc (nữ miền Nam)", "description": "Nữ miền Nam nhẹ nhàng", "language": "vi"},
+        record=vieneu_rec,
+        settings=cfg,
+    )
+    assert v_female["name"] == "Ngọc"
+    assert v_female["gender"] == "female"
+    assert v_female["accent"] == "south"
+    assert v_female["style"] == "calm"
+
+    zerotts_rec = ModelRecord(
+        id="m_zerotts",
+        hf_repo_id="zeroweight-ai/ZeroTTS",
+        revision_sha="main",
+        task_type="tts",
+        driver_id="zerotts",
+        local_path=str(tmp_path),
+        size_bytes=100,
+        status="ready",
+    )
+    z_voice = normalize_model_voice(
+        {"id": "maichi", "name": "maichi", "gender": "female", "accent": "north", "style": "story", "age": "young"},
+        record=zerotts_rec,
+        settings=cfg,
+    )
+    assert z_voice["id"] == "maichi"
+    assert z_voice["name"] == "Mai Chi"
+    assert z_voice["gender"] == "female"
+    assert z_voice["accent"] == "north"
+    assert z_voice["style"] == "story"
+    assert z_voice["age"] == "young"
+
+
+@pytest.mark.asyncio
+async def test_model_preset_voice_preview_bundled_and_persistent_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    vixtts_dir = tmp_path / "vixtts"
+    (vixtts_dir / "samples").mkdir(parents=True)
+    _write_test_wav(vixtts_dir / "samples" / "nu-nhe-nhang.wav", duration_sec=0.3, sr=24000)
+
+    kokoro_dir = tmp_path / "kokoro"
+    (kokoro_dir / "voices").mkdir(parents=True)
+    (kokoro_dir / "voices" / "af_heart.safetensors").write_bytes(b"pt")
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    id="m_vixtts_prev",
+                    hf_repo_id="capleaf/viXTTS",
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="coqui-tts",
+                    local_path=str(vixtts_dir),
+                    size_bytes=256,
+                    trust_remote_code_approved=False,
+                    status="ready",
+                )
+            )
+            session.add(
+                ModelRecord(
+                    id="m_kokoro_prev",
+                    hf_repo_id="mlx-community/Kokoro-82M-bf16",
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="mlx-audio",
+                    local_path=str(kokoro_dir),
+                    size_bytes=256,
+                    trust_remote_code_approved=False,
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        synth_calls: list[dict[str, object]] = []
+
+        class _FakePreviewWorker:
+            async def call(self, method: str, params: dict[str, object], timeout: float = 300.0):
+                synth_calls.append({"method": method, "params": params})
+                out_path = Path(str(params["output_path"]))
+                _write_test_wav(out_path, duration_sec=0.4, sr=24000)
+                return {"audio_path": str(out_path), "sample_rate": 24000, "duration_sec": 0.4}
+
+        async def _fake_ensure_env(*_args, **_kwargs):
+            return Path(sys.executable)
+
+        async def _fake_acquire(*_args, **_kwargs):
+            return _FakePreviewWorker()
+
+        monkeypatch.setattr(app.state.provisioner, "ensure_env", _fake_ensure_env)
+        monkeypatch.setattr(app.state.pool, "acquire", _fake_acquire)
+
+        # 1. Bundled WAV sample serves instantly with 0 worker calls
+        bundled_res = await client.post(
+            "/api/v1/models/m_vixtts_prev/voices/preview",
+            json={"voice_id": "nu-nhe-nhang", "language": "vi"},
+        )
+        assert bundled_res.status_code == 200
+        bundled_body = bundled_res.json()
+        assert bundled_body["cached"] is True
+        assert bundled_body["duration_sec"] == pytest.approx(0.3, rel=1e-2)
+        assert synth_calls == []
+
+        wav_bundled = await client.get(bundled_body["audio_url"])
+        assert wav_bundled.status_code == 200
+        assert wav_bundled.headers["content-type"].startswith("audio/wav")
+
+        # Reject traversal on bundled voice_id
+        bad_bundled = await client.get("/api/v1/models/m_vixtts_prev/voices/bundled?voice_id=..%2Fsecret")
+        assert bad_bundled.status_code == 404
+
+        # 2. Embedded preset generates once, caches permanently on disk, leaves history untouched
+        first_res = await client.post(
+            "/api/v1/models/m_kokoro_prev/voices/preview",
+            json={"voice_id": "af_heart", "language": "en"},
+        )
+        assert first_res.status_code == 200
+        first_body = first_res.json()
+        assert first_body["cached"] is False
+        assert first_body["audio_url"].startswith("/api/v1/models/voice-previews/")
+        assert len(synth_calls) == 1
+        assert synth_calls[0]["params"]["extra_params"] == {"preset_voice_id": "af_heart"}
+
+        # 3. Second call hits persistent disk cache (still only 1 worker call)
+        second_res = await client.post(
+            "/api/v1/models/m_kokoro_prev/voices/preview",
+            json={"voice_id": "af_heart", "language": "en"},
+        )
+        assert second_res.status_code == 200
+        assert second_res.json()["cached"] is True
+        assert second_res.json()["audio_url"] == first_body["audio_url"]
+        assert len(synth_calls) == 1
+
+        # 4. Serve cached WAV and verify /voices advertises preview_cached=True
+        wav_cached = await client.get(first_body["audio_url"])
+        assert wav_cached.status_code == 200
+        assert wav_cached.headers["content-type"].startswith("audio/wav")
+
+        bad_key = await client.get("/api/v1/models/voice-previews/not-hex-key")
+        assert bad_key.status_code == 400
+
+        voices_res = await client.get("/api/v1/models/m_kokoro_prev/voices")
+        assert voices_res.status_code == 200
+        heart = voices_res.json()["voices"][0]
+        assert heart["name"] == "Heart"
+        assert heart["preview_cached"] is True
+        assert heart["preview_audio_url"] == first_body["audio_url"]
+
+        hist_res = await client.get("/api/v1/generations")
+        assert hist_res.json()["generations"] == []

@@ -233,6 +233,33 @@
     box-shadow: 0 4px 16px -6px color-mix(in oklab, var(--accent) 24%, transparent);
   }
 
+  .voice-trigger-card,
+  .voice-compact-trigger {
+    border: var(--field-border-width, 1px) solid var(--field-border);
+    background-color: var(--field-background);
+    outline: none;
+    box-shadow: var(--field-ring-rest);
+    transition: var(--field-transition);
+  }
+
+  .voice-compact-trigger--primary {
+    background-color: var(--surface);
+  }
+
+  .voice-trigger-card:hover,
+  .voice-compact-trigger:hover {
+    border-color: var(--field-border-hover);
+    background-color: var(--field-hover);
+  }
+
+  .voice-trigger-card:focus-visible,
+  .voice-compact-trigger:focus-visible {
+    border-color: var(--field-border-focus);
+    background-color: var(--field-focus);
+    outline: none;
+    box-shadow: var(--field-ring-focus);
+  }
+
   .tabs__list {
     border-radius: var(--radius-2xl);
   }

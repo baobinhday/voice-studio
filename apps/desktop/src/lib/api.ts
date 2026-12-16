@@ -165,7 +165,32 @@ export interface ModelPresetVoice {
   name: string;
   description: string;
   language?: string;
+  gender?: string;
+  age?: string;
+  accent?: string;
+  style?: string;
   is_default?: boolean;
+  preview_audio_url?: string | null;
+  preview_cached?: boolean;
+}
+
+export interface ModelVoicePreviewResponse {
+  audio_url: string;
+  cached: boolean;
+  duration_sec: number;
+}
+
+export function previewModelPresetVoice(
+  modelId: string,
+  payload: { voice_id?: string; language?: string | null },
+): Promise<ModelVoicePreviewResponse> {
+  return apiFetch<ModelVoicePreviewResponse>(`/api/v1/models/${modelId}/voices/preview`, {
+    method: "POST",
+    body: JSON.stringify({
+      voice_id: payload.voice_id || "__default__",
+      language: payload.language || null,
+    }),
+  });
 }
 
 export interface ModelVoicesResponse {

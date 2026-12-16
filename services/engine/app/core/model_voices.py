@@ -3,14 +3,122 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..config import Settings
 from ..db.models import ModelRecord
 from .pool import ModelPool
+
+_KOKORO_LANG_MAP: dict[str, tuple[str, str]] = {
+    "a": ("en", "us"),
+    "b": ("en", "uk"),
+    "e": ("es", "es"),
+    "f": ("fr", "fr"),
+    "h": ("hi", "in"),
+    "i": ("it", "it"),
+    "j": ("ja", "jp"),
+    "p": ("pt", "br"),
+    "z": ("zh", "cn"),
+}
+
+_KOKORO_PREFIX_RE = re.compile(r"^([abefhijpz])([fm])_(.+)$", re.IGNORECASE)
+_TRAILING_PARENS_RE = re.compile(r"\s*\(([^()]+)\)\s*$")
+_NON_ASCII_LETTER_RE = re.compile(r"[^\x00-\x7f]")
+
+_VIETNAMESE_NAME_MAP: dict[str, str] = {
+    "binh": "Bình",
+    "tuyen": "Tuyên",
+    "vinh": "Vĩnh",
+    "doan": "Đoan",
+    "ngoc": "Ngọc",
+    "dung": "Dung",
+    "ly": "Ly",
+    "huong": "Hương",
+    "minh": "Minh",
+    "lan": "Lan",
+    "linh": "Linh",
+    "khoa": "Khoa",
+    "thao": "Thảo",
+    "trinh": "Trinh",
+    "hoa": "Hoa",
+    "huy": "Huy",
+    "son": "Sơn",
+    "tuan": "Tuấn",
+    "hung": "Hùng",
+    "ha": "Hà",
+    "mai": "Mai",
+    "chau": "Châu",
+    "phuc": "Phúc",
+    "phat": "Phát",
+    "vy": "Vy",
+    "nhi": "Nhi",
+    "quang": "Quang",
+    "hanh": "Hạnh",
+    "trung": "Trung",
+    "duy": "Duy",
+    "maichi": "Mai Chi",
+    "baotrang": "Bảo Trang",
+    "kimoanh": "Kim Oanh",
+    "minhquan": "Minh Quân",
+    "hoangnam": "Hoàng Nam",
+    "thuyduong": "Thùy Dương",
+    "ngocanh": "Ngọc Anh",
+    "quocbao": "Quốc Bảo",
+    "tuananh": "Tuấn Anh",
+}
+
+_VIXTTS_STANDARD_PRESETS: dict[str, dict[str, str]] = {
+    "vi_sample": {"name": "Vietnamese Default", "gender": "", "style": "", "language": "vi"},
+    "nam-calm": {"name": "Nam Điềm Đạm", "gender": "male", "style": "calm", "language": "vi"},
+    "nam-cham": {"name": "Nam Chậm Rãi", "gender": "male", "style": "calm", "language": "vi"},
+    "nam-nhanh": {"name": "Nam Năng Động", "gender": "male", "style": "promo", "language": "vi"},
+    "nam-truyen-cam": {"name": "Nam Truyền Cảm", "gender": "male", "style": "story", "language": "vi"},
+    "nu-calm": {"name": "Nữ Điềm Đạm", "gender": "female", "style": "calm", "language": "vi"},
+    "nu-cham": {"name": "Nữ Chậm Rãi", "gender": "female", "style": "calm", "language": "vi"},
+    "nu-luu-loat": {"name": "Nữ Lưu Loát", "gender": "female", "style": "news", "language": "vi"},
+    "nu-nhan-nha": {"name": "Nữ Nhấn Nhá", "gender": "female", "style": "dramatic", "language": "vi"},
+    "nu-nhe-nhang": {"name": "Nữ Nhẹ Nhàng", "gender": "female", "style": "calm", "language": "vi"},
+}
+
+_XTTS_V2_FEMALE_SPEAKERS: frozenset[str] = frozenset(
+    {
+        "Claribel Dervla",
+        "Daisy Studious",
+        "Gracie Wise",
+        "Tammie Ema",
+        "Alison Dietlinde",
+        "Ana Florence",
+        "Annmarie Nele",
+        "Asya Anara",
+        "Brenda Stern",
+        "Gitta Nikolina",
+        "Henriette Usha",
+        "Sofia Hellen",
+        "Tammy Grit",
+        "Tanja Adelina",
+        "Vjollca Johnnie",
+        "Nova Hogarth",
+        "Maja Ruoho",
+        "Uta Obando",
+        "Lidiya Szekeres",
+        "Chandra MacFarland",
+        "Szofi Granger",
+        "Camilla Holmström",
+        "Lilya Stainthorpe",
+        "Zofija Kendrick",
+        "Narelle Moon",
+        "Barbora MacLean",
+        "Alexandra Hisakawa",
+        "Alma María",
+        "Rosemary Okafor",
+    }
+)
 
 _KOKORO_FALLBACK_PRESETS: list[dict[str, Any]] = [
     {"id": "af_heart", "name": "Heart (Female US)", "description": "Warm expressive US English", "language": "en", "is_default": True},
@@ -45,15 +153,18 @@ def _parse_voice_list(raw_list: list[Any], default_voice: str) -> list[dict[str,
         raw_desc = str(item.get("description") or item.get("label") or name)
         desc = _clean_voice_description(raw_desc, name)
         is_default = (vid == default_voice) if default_voice else bool(item.get("is_default", idx == 0))
-        voices.append(
-            {
-                "id": vid,
-                "name": name,
-                "description": desc,
-                "language": str(item.get("language") or "vi"),
-                "is_default": is_default,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": vid,
+            "name": name,
+            "description": desc,
+            "language": str(item.get("language") or "vi"),
+            "is_default": is_default,
+        }
+        for key in ("gender", "age", "accent", "style"):
+            val = str(item.get(key) or "").strip()
+            if val:
+                entry[key] = val
+        voices.append(entry)
     return voices
 
 
@@ -88,15 +199,18 @@ def parse_vieneu_voices_json(path: Path) -> list[dict[str, Any]]:
         raw_desc = str(info.get("description") or info.get("label") or name)
         desc = _clean_voice_description(raw_desc, name)
         is_default = (vid == default_voice) if default_voice else (idx == 0)
-        voices.append(
-            {
-                "id": str(vid),
-                "name": name,
-                "description": desc,
-                "language": str(info.get("language") or "vi"),
-                "is_default": is_default,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": str(vid),
+            "name": name,
+            "description": desc,
+            "language": str(info.get("language") or "vi"),
+            "is_default": is_default,
+        }
+        for key in ("gender", "age", "accent", "style"):
+            val = str(info.get(key) or "").strip()
+            if val:
+                entry[key] = val
+        voices.append(entry)
     return voices
 
 
@@ -187,15 +301,18 @@ def _find_vieneu_voices(record: ModelRecord, settings: Settings) -> list[dict[st
         name = str(info.get("name") or vid).strip()
         raw_desc = str(info.get("description") or info.get("label") or name)
         is_default = (vid == default_voice) if default_voice else (idx == 0)
-        voices.append(
-            {
-                "id": vid,
-                "name": name,
-                "description": _clean_voice_description(raw_desc, name),
-                "language": str(info.get("language") or "vi"),
-                "is_default": is_default,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": vid,
+            "name": name,
+            "description": _clean_voice_description(raw_desc, name),
+            "language": str(info.get("language") or "vi"),
+            "is_default": is_default,
+        }
+        for key in ("gender", "age", "accent", "style"):
+            val = str(info.get(key) or "").strip()
+            if val:
+                entry[key] = val
+        voices.append(entry)
     return voices
 
 
@@ -272,13 +389,18 @@ def _zerotts_voice_entry(vid: str, meta_path: Path | None) -> dict[str, Any]:
             if str(meta.get(key) or "").strip()
         ]
         desc = ", ".join(parts) if parts else f"ZeroTTS voice ({vid})"
-    return {
+    entry: dict[str, Any] = {
         "id": vid,
         "name": name,
         "description": desc,
         "language": language,
         "is_default": False,
     }
+    for key in ("gender", "age", "accent", "style"):
+        val = str(meta.get(key) or "").strip()
+        if val:
+            entry[key] = val
+    return entry
 
 
 def _find_zerotts_voices(record: ModelRecord, settings: Settings) -> list[dict[str, Any]]:
@@ -440,43 +562,306 @@ def _find_coqui_xtts_voices(record: ModelRecord, settings: Settings) -> list[dic
     return []
 
 
+def voice_preview_cache_dir(settings: Settings) -> Path:
+    """Return directory storing persistent disk-cached model preset preview WAVs."""
+    return settings.outputs_dir / ".voice_previews"
+
+
+def voice_preview_cache_key(hf_repo_id: str, voice_id: str | None) -> str:
+    """Compute a deterministic, filesystem-safe 24-hex cache key for a preset voice preview."""
+    raw_vid = (voice_id or "").strip()
+    normalized_vid = "__default__" if not raw_vid or raw_vid == "__default__" else raw_vid
+    seed = f"{hf_repo_id.strip().lower()}::{normalized_vid}"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+
+def find_bundled_voice_sample(
+    record: ModelRecord,
+    settings: Settings,
+    voice_id: str,
+) -> Path | None:
+    """Locate an existing bundled reference WAV packaged inside the model repo (e.g. viXTTS)."""
+    vid = voice_id.strip()
+    if not vid or "/" in vid or "\\" in vid or ".." in vid:
+        return None
+    for folder in _candidate_model_dirs(record, settings):
+        if vid == "vi_sample":
+            vi_root = folder / "vi_sample.wav"
+            if vi_root.is_file():
+                return vi_root
+        samples_dir = folder / "samples"
+        if samples_dir.is_dir():
+            resolved_dir = samples_dir.resolve()
+            candidate = (samples_dir / f"{vid}.wav").resolve()
+            if candidate.parent == resolved_dir and candidate.is_file():
+                return candidate
+    return None
+
+
+def _normalize_language_code(raw: str | None, fallback: str = "") -> str:
+    val = (raw or "").strip().lower().replace("_", "-")
+    if not val:
+        return fallback
+    primary = val.split("-", 1)[0]
+    aliases = {"jp": "ja", "cn": "zh", "vn": "vi", "kr": "ko", "eng": "en", "vie": "vi"}
+    return aliases.get(primary, primary)
+
+
+def _strip_meta_prefix(text: str) -> str:
+    cleaned = text.strip().lstrip("⭐").strip()
+    cleaned = re.sub(r"^[—\-–:·\s]+", "", cleaned).strip()
+    return cleaned
+
+
+def _extract_accent(text: str) -> tuple[str, str]:
+    """Extract canonical accent code and return text with region phrases stripped."""
+    lowered = text.lower()
+    region_rules: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("north", ("miền bắc", "mien bac", "bắc bộ", "bac bo", "hà nội", "ha noi", "northern")),
+        ("central", ("miền trung", "mien trung", "trung bộ", "trung bo", "huế", "hue", "đà nẵng", "da nang", "central")),
+        ("south", ("miền nam", "mien nam", "nam bộ", "nam bo", "sài gòn", "sai gon", "tp.hcm", "southern")),
+        ("us", ("female us", "male us", "american english", "us english", "(us)")),
+        ("uk", ("female uk", "male uk", "british english", "uk english", "(uk)")),
+    )
+    accent = ""
+    scrubbed = lowered
+    for code, phrases in region_rules:
+        for phrase in phrases:
+            if phrase in scrubbed:
+                if not accent:
+                    accent = code
+                scrubbed = scrubbed.replace(phrase, " ")
+
+    # Match standalone region tokens like "· Bắc ·" or "accent: north/south"
+    standalone_rules: tuple[tuple[str, str], ...] = (
+        ("north", r"\b(?:bắc|bac|north)\b"),
+        ("central", r"\b(?:trung|central)\b"),
+        ("south", r"\b(?:south)\b"),
+        ("us", r"\bus\b"),
+        ("uk", r"\buk\b"),
+    )
+    for code, pattern in standalone_rules:
+        if re.search(pattern, scrubbed):
+            if not accent:
+                accent = code
+            scrubbed = re.sub(pattern, " ", scrubbed)
+    return accent, scrubbed
+
+
+def _extract_gender(text: str, raw_gender: str = "") -> str:
+    explicit = raw_gender.strip().lower()
+    if explicit in {"male", "nam", "m", "man", "boy"}:
+        return "male"
+    if explicit in {"female", "nữ", "nu", "f", "woman", "girl"}:
+        return "female"
+
+    # Strip region phrases ("miền nam", "nam bộ", etc.) BEFORE matching standalone "nam"
+    _, scrubbed = _extract_accent(text)
+    if re.search(r"\b(?:female|nữ|nu|woman|girl|cô gái|giọng nữ)\b", scrubbed):
+        return "female"
+    if re.search(r"\b(?:male|nam|man|boy|chàng trai|giọng nam)\b", scrubbed):
+        return "male"
+    return ""
+
+
+def _extract_age(text: str, raw_age: str = "") -> str:
+    haystack = f"{raw_age} {text}".lower()
+    age_rules: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("child", ("child", "kid", "trẻ em", "thiếu nhi", "bé ")),
+        ("teen", ("teen", "teenager", "thiếu niên", "học sinh")),
+        ("young", ("young", "20s", "youth", "trẻ trung", "thanh niên")),
+        ("senior", ("senior", "elderly", "60s", "70s", "cao tuổi", "lớn tuổi", "ông lão", "bà lão")),
+        ("mature", ("mature", "middle-aged", "40s", "50s", "trung niên", "chững chạc")),
+        ("adult", ("adult", "30s", "trưởng thành")),
+    )
+    for code, keywords in age_rules:
+        if any(kw in haystack for kw in keywords):
+            return code
+    return ""
+
+
+def _extract_style(text: str, raw_style: str = "") -> str:
+    haystack = f"{raw_style} {text}".lower()
+    style_rules: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("story", ("story", "truyện", "truyền cảm", "kể chuyện", "narrat")),
+        ("news", ("news", "tin tức", "phát thanh", "broadcast", "lưu loát")),
+        ("promo", ("promo", "energetic", "quảng cáo", "năng động", "sôi nổi", "nhanh")),
+        ("documentary", ("documentary", "tài liệu", "thuyết minh")),
+        ("podcast", ("podcast", "review")),
+        ("educational", ("educational", "guide", "giáo dục", "hướng dẫn", "giảng")),
+        ("dramatic", ("dramatic", "trailer", "kịch tính", "nhấn nhá")),
+        ("playful", ("playful", "animated", "vui nhộn", "hoạt hình")),
+        ("calm", ("calm", "nhẹ nhàng", "điềm đạm", "chậm", "asmr", "soothing", "warm", "ấm áp", "soft")),
+        ("conversational", ("conversational", "tự nhiên", "đời thường", "trò chuyện")),
+    )
+    for code, keywords in style_rules:
+        if any(kw in haystack for kw in keywords):
+            return code
+    return ""
+
+
+def _normalize_display_name(raw_name: str, vid: str) -> tuple[str, str]:
+    """Strip trailing parenthetical metadata and format slug/ASCII names nicely."""
+    cleaned = _strip_meta_prefix(raw_name or vid)
+    paren_meta = ""
+    match = _TRAILING_PARENS_RE.search(cleaned)
+    if match:
+        paren_meta = match.group(1).strip()
+        base = cleaned[: match.start()].strip()
+        if base:
+            cleaned = base
+
+    if _NON_ASCII_LETTER_RE.search(cleaned):
+        return cleaned, paren_meta
+
+    slug_key = re.sub(r"[\s_\-]+", "", cleaned).lower()
+    if slug_key in _VIETNAMESE_NAME_MAP:
+        return _VIETNAMESE_NAME_MAP[slug_key], paren_meta
+
+    tokens = [tok for tok in re.split(r"[\s_\-]+", cleaned) if tok]
+    if not tokens:
+        return vid, paren_meta
+
+    if any("_" in raw_name or "-" in raw_name for _ in (0,)) or cleaned.islower():
+        mapped_tokens = [_VIETNAMESE_NAME_MAP.get(tok.lower(), tok.title()) for tok in tokens]
+        return " ".join(mapped_tokens), paren_meta
+    return " ".join(tokens), paren_meta
+
+
+def normalize_model_voice(
+    raw: dict[str, Any],
+    *,
+    record: ModelRecord,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Return a clean, standardized preset voice entry without altering its model-side ID."""
+    vid = str(raw.get("id") or raw.get("name") or "").strip()
+    raw_name = str(raw.get("name") or vid).strip()
+    raw_desc = _strip_meta_prefix(str(raw.get("description") or raw.get("label") or ""))
+    lang = _normalize_language_code(str(raw.get("language") or ""))
+    gender = ""
+    age = ""
+    accent = ""
+    style = ""
+    display_name = raw_name or vid
+    paren_meta = ""
+
+    repo_lower = record.hf_repo_id.lower()
+    driver_lower = record.driver_id.lower()
+    is_kokoro = "kokoro" in driver_lower or "kokoro" in repo_lower
+    is_coqui_xtts = "xtts-v2" in repo_lower or (
+        "coqui" in driver_lower and "vixtts" not in repo_lower
+    )
+
+    kokoro_match = _KOKORO_PREFIX_RE.match(vid) if is_kokoro else None
+    if kokoro_match:
+        lang_code, gender_code, stem = kokoro_match.groups()
+        lang, accent = _KOKORO_LANG_MAP.get(lang_code.lower(), (lang or "en", ""))
+        gender = "female" if gender_code.lower() == "f" else "male"
+        display_name = " ".join(part.title() for part in re.split(r"[_\-]+", stem) if part)
+    elif vid.lower() in _VIXTTS_STANDARD_PRESETS:
+        spec = _VIXTTS_STANDARD_PRESETS[vid.lower()]
+        display_name = spec["name"]
+        gender = spec["gender"]
+        style = spec["style"]
+        lang = lang or spec["language"]
+    else:
+        display_name, paren_meta = _normalize_display_name(raw_name, vid)
+
+    if is_coqui_xtts and vid in set(_XTTS_V2_FALLBACK_SPEAKERS):
+        gender = "female" if vid in _XTTS_V2_FEMALE_SPEAKERS else "male"
+        age = "adult"
+
+    combined_meta = " ".join(part for part in (paren_meta, raw_desc) if part)
+    if not gender:
+        gender = _extract_gender(combined_meta, str(raw.get("gender") or ""))
+    if not accent:
+        accent, _ = _extract_accent(f"{raw.get('accent') or ''} {combined_meta}")
+    if not age:
+        age = _extract_age(combined_meta, str(raw.get("age") or ""))
+    if not style:
+        style = _extract_style(combined_meta, str(raw.get("style") or ""))
+
+    if not lang:
+        is_vi_model = (
+            "vieneu" in repo_lower
+            or "vieneu" in driver_lower
+            or "zerotts" in repo_lower
+            or "zerotts" in driver_lower
+            or "vixtts" in repo_lower
+            or "viet" in repo_lower
+        )
+        lang = "vi" if is_vi_model else "en"
+
+    clean_desc = _clean_voice_description(raw_desc, display_name) if raw_desc else ""
+    if clean_desc == display_name:
+        clean_desc = ""
+
+    preview_audio_url: str | None = None
+    preview_cached = False
+    bundled = find_bundled_voice_sample(record, settings, vid)
+    if bundled is not None:
+        preview_cached = True
+        preview_audio_url = f"/api/v1/models/{record.id}/voices/bundled?voice_id={quote(vid, safe='')}"
+    else:
+        cache_key = voice_preview_cache_key(record.hf_repo_id, vid)
+        cached_wav = voice_preview_cache_dir(settings) / f"{cache_key}.wav"
+        if cached_wav.is_file() and cached_wav.stat().st_size > 44:
+            preview_cached = True
+            preview_audio_url = f"/api/v1/models/voice-previews/{cache_key}"
+
+    return {
+        "id": vid,
+        "name": display_name,
+        "description": clean_desc,
+        "language": lang,
+        "gender": gender,
+        "age": age,
+        "accent": accent,
+        "style": style,
+        "is_default": bool(raw.get("is_default", False)),
+        "preview_audio_url": preview_audio_url,
+        "preview_cached": preview_cached,
+    }
+
+
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
     pool: ModelPool,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Discover built-in voices: live worker first, then authoritative SDK asset/manifest (0 RAM)."""
+    source = "none"
+    raw_voices: list[dict[str, Any]] = []
+
     worker = pool.get_loaded_worker(record.id)
     if worker is not None:
         with contextlib.suppress(Exception):
             res = await worker.call("list_voices", {}, timeout=15.0)
             worker_voices = res.get("voices") or []
             if worker_voices:
-                return "worker", worker_voices
+                source = "worker"
+                raw_voices = list(worker_voices)
 
-    is_vieneu = "vieneu" in record.driver_id.lower() or "vieneu" in record.hf_repo_id.lower()
-    if is_vieneu:
-        vieneu_voices = _find_vieneu_voices(record, settings)
-        if vieneu_voices:
-            return "manifest", vieneu_voices
+    if not raw_voices:
+        is_vieneu = "vieneu" in record.driver_id.lower() or "vieneu" in record.hf_repo_id.lower()
+        is_zerotts = "zerotts" in record.driver_id.lower() or "zerotts" in record.hf_repo_id.lower()
+        is_coqui = "coqui" in record.driver_id.lower() or "xtts" in record.hf_repo_id.lower()
 
-    is_zerotts = "zerotts" in record.driver_id.lower() or "zerotts" in record.hf_repo_id.lower()
-    if is_zerotts:
-        zerotts_voices = _find_zerotts_voices(record, settings)
-        if zerotts_voices:
-            return "manifest", zerotts_voices
+        if is_vieneu and (vieneu_voices := _find_vieneu_voices(record, settings)):
+            source, raw_voices = "manifest", vieneu_voices
+        elif is_zerotts and (zerotts_voices := _find_zerotts_voices(record, settings)):
+            source, raw_voices = "manifest", zerotts_voices
+        elif is_coqui and (coqui_voices := _find_coqui_xtts_voices(record, settings)):
+            source, raw_voices = "builtin", coqui_voices
+        elif manifest_voices := _find_manifest_voices(record, settings):
+            source, raw_voices = "manifest", manifest_voices
+        elif "kokoro" in record.driver_id.lower() or "kokoro" in record.hf_repo_id.lower():
+            source, raw_voices = "builtin", _find_kokoro_voices(record)
 
-    is_coqui = "coqui" in record.driver_id.lower() or "xtts" in record.hf_repo_id.lower()
-    if is_coqui:
-        coqui_voices = _find_coqui_xtts_voices(record, settings)
-        if coqui_voices:
-            return "builtin", coqui_voices
-
-    manifest_voices = _find_manifest_voices(record, settings)
-    if manifest_voices:
-        return "manifest", manifest_voices
-
-    if "kokoro" in record.driver_id.lower() or "kokoro" in record.hf_repo_id.lower():
-        return "builtin", _find_kokoro_voices(record)
-
-    return "none", []
+    normalized = [
+        normalize_model_voice(item, record=record, settings=settings)
+        for item in raw_voices
+        if isinstance(item, dict)
+    ]
+    return source, normalized

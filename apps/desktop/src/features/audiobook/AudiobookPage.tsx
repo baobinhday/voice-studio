@@ -4,12 +4,10 @@ import {
   Button,
   Chip,
   Description,
-  Header,
   Input,
   Label,
   ListBox,
   Select,
-  Separator,
   Slider,
   Spinner,
   Switch,
@@ -36,6 +34,7 @@ import {
 import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
+import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   apiFetch,
   type AudiobookChapterInput,
@@ -530,64 +529,27 @@ export function AudiobookPage() {
                     </div>
 
                     <div className="flex min-w-0 items-center gap-2">
-                      <Select
+                      <VoiceProfilePicker
+                        variant="compact"
+                        surface="primary"
                         className="min-w-0 flex-1"
-                      variant="primary"
-                      aria-label={t("selectVoice")}
-                      value={chap.voice_id ?? "__inherit__"}
-                      onChange={(val) => {
-                        const next = [...chapters];
-                        next[idx] = {
-                          ...chap,
-                          voice_id: val === "__inherit__" || !val ? null : String(val),
-                        };
-                        setChapters(next);
-                      }}
-                    >
-                      <Select.Trigger>
-                        <Select.Value />
-                        <Select.Indicator />
-                      </Select.Trigger>
-                      <Select.Popover>
-                        <ListBox>
-                          <ListBox.Item
-                            id="__inherit__"
-                            textValue={inheritVoiceLabel}
-                          >
-                            {inheritVoiceLabel}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                          {presetVoices.length > 0 ? <Separator /> : null}
-                          {presetVoices.length > 0 ? (
-                            <ListBox.Section>
-                              <Header>{t("modelVoicesSection")}</Header>
-                              {presetVoices.map((pv) => (
-                                <ListBox.Item
-                                  key={`preset:${pv.id}`}
-                                  id={`preset:${pv.id}`}
-                                  textValue={pv.name}
-                                >
-                                  {pv.name}
-                                  <ListBox.ItemIndicator />
-                                </ListBox.Item>
-                              ))}
-                            </ListBox.Section>
-                          ) : null}
-                          {voices.length > 0 ? <Separator /> : null}
-                          {voices.length > 0 ? (
-                            <ListBox.Section>
-                              <Header>{t("savedVoicesSection")}</Header>
-                              {voices.map((v) => (
-                                <ListBox.Item key={v.id} id={v.id} textValue={v.name}>
-                                  {v.name}
-                                  <ListBox.ItemIndicator />
-                                </ListBox.Item>
-                              ))}
-                            </ListBox.Section>
-                          ) : null}
-                        </ListBox>
-                      </Select.Popover>
-                    </Select>
+                        label={t("selectVoice")}
+                        value={chap.voice_id ?? "__inherit__"}
+                        defaultOptionValue="__inherit__"
+                        defaultOptionLabel={inheritVoiceLabel}
+                        inheritedVoiceValue={bookVoiceId}
+                        onChange={(val) => {
+                          const next = [...chapters];
+                          next[idx] = {
+                            ...chap,
+                            voice_id: val === "__inherit__" || !val ? null : val,
+                          };
+                          setChapters(next);
+                        }}
+                        modelId={activeModelId}
+                        presetVoices={presetVoices}
+                        savedVoices={voices}
+                      />
 
                       <div className="flex shrink-0 items-center gap-1">
                       <Button
@@ -811,56 +773,16 @@ export function AudiobookPage() {
                 </Select.Popover>
               </Select>
 
-              <Select
-                fullWidth
-                variant="secondary"
-                value={bookVoiceId || "__default__"}
-                onChange={(val) =>
-                  setBookVoiceId(val === "__default__" || !val ? "" : String(val))
-                }
-              >
-                <Label>{t("selectVoice")}</Label>
-                <Select.Trigger>
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover>
-                  <ListBox>
-                    <ListBox.Item id="__default__" textValue={t("defaultVoiceOption")}>
-                      {t("defaultVoiceOption")}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
-                    {presetVoices.length > 0 ? <Separator /> : null}
-                    {presetVoices.length > 0 ? (
-                      <ListBox.Section>
-                        <Header>{t("modelVoicesSection")}</Header>
-                        {presetVoices.map((pv) => (
-                          <ListBox.Item
-                            key={`preset:${pv.id}`}
-                            id={`preset:${pv.id}`}
-                            textValue={pv.name}
-                          >
-                            {pv.name}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                        ))}
-                      </ListBox.Section>
-                    ) : null}
-                    {voices.length > 0 ? <Separator /> : null}
-                    {voices.length > 0 ? (
-                      <ListBox.Section>
-                        <Header>{t("savedVoicesSection")}</Header>
-                        {voices.map((v) => (
-                          <ListBox.Item key={v.id} id={v.id} textValue={v.name}>
-                            {v.name}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                        ))}
-                      </ListBox.Section>
-                    ) : null}
-                  </ListBox>
-                </Select.Popover>
-              </Select>
+              <VoiceProfilePicker
+                variant="card"
+                label={t("selectVoice")}
+                value={bookVoiceId}
+                onChange={setBookVoiceId}
+                modelId={activeModelId}
+                presetVoices={presetVoices}
+                savedVoices={voices}
+                isLoadingVoices={modelVoicesQuery.isFetching}
+              />
 
               {chapters.length > 0 &&
                 (customVoiceChapterCount > 0 ? (
