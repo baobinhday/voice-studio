@@ -1,5 +1,5 @@
-id: demucs
-name: HTDemucs v4 (Stem Separation)
+id: audio-separator
+name: Audio Separator (BS-RoFormer & HTDemucs)
 version: "1.0.0"
 task: stem
 python: "3.12"
@@ -15,11 +15,13 @@ dependencies:
   common:
     - "torch"
     - "torchaudio"
-    - "demucs"
+    - "audio-separator"
     - "soundfile"
     - "numpy"
 hf_match:
   repo_patterns:
-    - "adefossez/HTDemucs*"
-    - "*htdemucs*"
-    - "*demucs*"
+    - "lainlives/audio-separator-models*"
+    - "Politrees/audio-separator_UVR*"
+    - "*bs-roformer*"
+    - "*roformer*"
+    - "*audio-separator*"

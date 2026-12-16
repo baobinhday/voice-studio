@@ -769,13 +769,13 @@ export const viDict: LocaleDict = {
   musicTabVoiceSwap: "Đổi giọng hát",
   musicCoreMissingTitle: "Cần cài model tạo nhạc",
   musicCoreMissingBody:
-    "Cài đặt ACE-Step 1.5 để tạo trọn bài hát có lời (hỗ trợ tiếng Việt) hoặc nhạc nền BGM offline.",
+    "Cài đặt ACE-Step 1.5, HeartMuLa hoặc MusicGen để tạo bài hát có lời hoặc nhạc nền BGM offline.",
   musicCoverMissingTitle: "Cần model hỗ trợ Cover / Remix",
   musicCoverMissingBody:
     "Cài đặt model tạo nhạc có khả năng Cover / Remix để tái phối khí bài hát.",
-  musicSwapMissingTitle: "Đổi giọng hát cần Tách Stems + Seed-VC",
+  musicSwapMissingTitle: "Đổi giọng hát cần Tách Stems + Amphion Vevo 1.5",
   musicSwapMissingBody:
-    "Nhấn để tải gộp đủ 2 gói bắt buộc (Demucs tách vocal + Seed-VC đổi giọng hát) trong 1 lần.",
+    "Nhấn để tải gộp đủ 2 gói bắt buộc (Audio Separator tách vocal + Amphion Vevo 1.5 đổi giọng hát) trong 1 lần.",
   musicStemsMissingTitle: "Cần cài model tách Stems",
   musicRepaintMissingBody: "Cần cài model nhạc hỗ trợ Repaint để chỉnh sửa từng đoạn bài hát.",
   musicInstallRequiredBtn: "Tải các gói bắt buộc",
@@ -823,7 +823,7 @@ export const viDict: LocaleDict = {
 
   musicWelcomeTitle: "Thiết lập Music Studio kiểu Suno trên máy",
   musicWelcomeBody:
-    "Bạn có thể chỉ tải gói Cơ bản (ACE-Step 1.5) để Tạo/Cover/Repaint, hoặc cài trọn bộ Music Pro (thêm Demucs Tách Stems & Seed-VC Đổi giọng hát).",
+    "Bạn có thể chỉ tải gói Cơ bản (ACE-Step 1.5, HeartMuLa hoặc MusicGen) để Tạo/Cover/Repaint, hoặc cài trọn bộ Music Pro (thêm Audio Separator Tách Stems & Amphion Vevo 1.5 Đổi giọng hát).",
   musicInstallCoreBtn: "Cài gói Cơ bản (1 model)",
   musicInstallProBtn: "Cài trọn bộ Music Pro (3 gói)",
   musicSearchPlaceholder: "Tìm bài hát, style, lời...",

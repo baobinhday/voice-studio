@@ -1,8 +1,8 @@
-id: seed-vc
-name: Seed-VC (Singing Voice Swap)
+id: amphion-vevo
+name: Amphion Vevo 1.5 (Singing Voice Swap)
 version: "1.0.0"
 task: svc
-python: "3.12"
+python: "3.10"
 capabilities:
   voice_cloning: true
   pitch_shift: true
@@ -20,11 +20,14 @@ dependencies:
     - "numpy"
     - "librosa"
     - "einops"
-    - "munch"
-    - "pyyaml"
+    - "transformers"
+    - "accelerate"
     - "huggingface-hub"
-    - "git+https://github.com/Plachtaa/seed-vc.git"
+    - "omegaconf"
+    - "scipy"
+    - "pyyaml"
 hf_match:
   repo_patterns:
-    - "Plachta/Seed-VC*"
-    - "*seed-vc*"
+    - "amphion/Vevo1.5*"
+    - "amphion/Vevo*"
+    - "*vevosing*"

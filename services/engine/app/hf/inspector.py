@@ -47,8 +47,11 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "openai/whisper-large-v3-turbo": {"task": "stt", "driver": "transformers", "cloning": False},
     "ace-step/ace-step1.5": {"task": "music", "driver": "ace-step", "cloning": False},
     "ace-music/ace-step1.5": {"task": "music", "driver": "ace-step", "cloning": False},
-    "adefossez/htdemucs": {"task": "stem", "driver": "demucs", "cloning": False},
-    "plachta/seed-vc": {"task": "svc", "driver": "seed-vc", "cloning": True},
+    "heartmula/heartmula-oss-3b": {"task": "music", "driver": "heartmula", "cloning": False},
+    "facebook/musicgen-small": {"task": "music", "driver": "transformers", "cloning": False},
+    "facebook/musicgen-medium": {"task": "music", "driver": "transformers", "cloning": False},
+    "lainlives/audio-separator-models": {"task": "stem", "driver": "audio-separator", "cloning": False},
+    "amphion/vevo1.5": {"task": "svc", "driver": "amphion-vevo", "cloning": True},
 }
 
 WEIGHT_EXTENSIONS = (".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth")
@@ -117,15 +120,18 @@ def _classify_task(
     lowered_repo = repo_id.lower()
     lowered_tags = {t.lower() for t in tags}
     if (
-        "demucs" in lowered_repo
+        "audio-separator" in lowered_repo
+        or "roformer" in lowered_repo
+        or "demucs" in lowered_repo
         or "demucs" in lowered_tags
         or pipeline_tag == "source-separation"
         or "source-separation" in lowered_tags
     ):
         return "stem"
     if (
-        "seed-vc" in lowered_repo
-        or "seed-vc" in lowered_tags
+        "vevo" in lowered_repo
+        or "amphion/vevo" in lowered_repo
+        or "vevo" in lowered_tags
         or pipeline_tag == "voice-conversion"
         or "voice-conversion" in lowered_tags
     ):
@@ -133,6 +139,9 @@ def _classify_task(
     if (
         "ace-step" in lowered_repo
         or "ace-step" in lowered_tags
+        or "heartmula" in lowered_repo
+        or "heartmula" in lowered_tags
+        or "musicgen" in lowered_repo
         or pipeline_tag in {"text-to-music", "music-generation"}
         or bool(lowered_tags & {"text-to-music", "music-generation"})
     ):
@@ -270,10 +279,19 @@ def _select_driver(
         candidates.insert(0, "cosyvoice")
     elif "ace-step" in lowered_repo and "ace-step" not in candidates:
         candidates.insert(0, "ace-step")
-    elif "demucs" in lowered_repo and "demucs" not in candidates:
-        candidates.insert(0, "demucs")
-    elif "seed-vc" in lowered_repo and "seed-vc" not in candidates:
-        candidates.insert(0, "seed-vc")
+    elif "heartmula" in lowered_repo and "heartmula" not in candidates:
+        candidates.insert(0, "heartmula")
+    elif "musicgen" in lowered_repo:
+        if "transformers" in candidates:
+            candidates.remove("transformers")
+        candidates.insert(0, "transformers")
+    elif (
+        ("audio-separator" in lowered_repo or "roformer" in lowered_repo or "demucs" in lowered_repo)
+        and "audio-separator" not in candidates
+    ):
+        candidates.insert(0, "audio-separator")
+    elif ("amphion/vevo" in lowered_repo or "vevosing" in lowered_repo) and "amphion-vevo" not in candidates:
+        candidates.insert(0, "amphion-vevo")
     elif (
         (
             "xtts" in lowered_repo

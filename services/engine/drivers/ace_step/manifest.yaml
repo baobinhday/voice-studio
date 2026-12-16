@@ -23,7 +23,7 @@ dependencies:
     - "transformers"
     - "diffusers"
     - "accelerate"
-    - "git+https://github.com/ACE-Step/ACE-Step-1.5.git"
+    - "git+https://github.com/ACE-Music/ACE-Step-1.5.git"
   mlx:
     - "mlx"
     - "mlx-lm"

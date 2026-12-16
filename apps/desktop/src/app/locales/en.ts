@@ -756,13 +756,13 @@ export const enDict = {
   musicTabVoiceSwap: "Voice Swap",
   musicCoreMissingTitle: "Music generator model required",
   musicCoreMissingBody:
-    "Install ACE-Step 1.5 to create full songs with lyrics or instrumental tracks offline.",
+    "Install ACE-Step 1.5, HeartMuLa, or MusicGen to create songs or instrumental tracks offline.",
   musicCoverMissingTitle: "Cover / Remix model required",
   musicCoverMissingBody:
     "Install a music model that supports Cover / Remix to transform track styles.",
   musicSwapMissingTitle: "Voice Swap requires Stems + Singing VC",
   musicSwapMissingBody:
-    "Install Demucs (stem separator) and Seed-VC (singing conversion) together in one click.",
+    "Install Audio Separator (BS-RoFormer/HTDemucs) and Amphion Vevo 1.5 (singing conversion) together in one click.",
   musicStemsMissingTitle: "Stem separator required",
   musicRepaintMissingBody: "Install a music model supporting section Repaint to edit song regions.",
   musicInstallRequiredBtn: "Install Required Models",
@@ -810,7 +810,7 @@ export const enDict = {
 
   musicWelcomeTitle: "Set up your local Suno-style Music Studio",
   musicWelcomeBody:
-    "Install only the Music Core (ACE-Step 1.5) for Create/Cover/Repaint, or install the full 3-model Music Pro pack (with Demucs Stems & Seed-VC Voice Swap).",
+    "Install only the Music Core (ACE-Step 1.5, HeartMuLa, or MusicGen) for Create/Cover/Repaint, or install the full 3-model Music Pro pack (with Audio Separator Stems & Amphion Vevo 1.5 Voice Swap).",
   musicInstallCoreBtn: "Install Music Core",
   musicInstallProBtn: "Install Full Music Pro (3 packs)",
   musicSearchPlaceholder: "Search tracks, styles, lyrics...",

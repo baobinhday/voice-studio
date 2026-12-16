@@ -1,0 +1,139 @@
+"""Amphion Vevo 1.5 / VevoSing isolated zero-shot Singing Voice Conversion driver."""
+
+from __future__ import annotations
+
+import gc
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from voice_studio_sdk import BaseSVCAdapter, VoiceConversionRequest, VoiceConversionResult
+
+AMPHION_REPO_URL = "https://github.com/open-mmlab/Amphion.git"
+
+
+def _resolve_torch_device(device: str) -> Any:
+    import torch  # type: ignore[import-not-found]
+
+    req = device.lower()
+    if req == "cuda" and torch.cuda.is_available():
+        return torch.device("cuda")
+    if req in {"mps", "mlx"} and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def _ensure_amphion_repo() -> Path:
+    data_dir = Path(os.environ.get("VOICE_STUDIO_DATA_DIR") or Path.home() / ".voice-studio")
+    repo_dir = data_dir / "runtime_repos" / "Amphion"
+    vevo_utils = repo_dir / "models" / "svc" / "vevosing" / "vevosing_utils.py"
+    if not vevo_utils.is_file():
+        repo_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "--depth", "1", AMPHION_REPO_URL, str(repo_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    if str(repo_dir) not in sys.path:
+        sys.path.insert(0, str(repo_dir))
+    return repo_dir
+
+
+def _ensure_vevo_checkpoints(model_dir: Path, repo_id: str) -> tuple[Path, Path, Path]:
+    """Locate Vevo1.5 content-style tokenizer, flow-matching DiT, and vocoder checkpoints."""
+    from huggingface_hub import snapshot_download  # type: ignore[import-not-found]
+
+    tok_rel = "tokenizer/contentstyle_fvq16384_12.5hz"
+    fmt_rel = "acoustic_modeling/fm_emilia101k_singnet7k"
+    voc_rel = "acoustic_modeling/Vocoder"
+
+    if not (model_dir / tok_rel).exists():
+        downloaded = Path(
+            snapshot_download(
+                repo_id=repo_id,
+                cache_dir=os.environ.get("HF_HOME"),
+                allow_patterns=[f"{tok_rel}/*", f"{fmt_rel}/*", f"{voc_rel}/*"],
+            )
+        )
+        return downloaded / tok_rel, downloaded / fmt_rel, downloaded / voc_rel
+    return model_dir / tok_rel, model_dir / fmt_rel, model_dir / voc_rel
+
+
+class Adapter(BaseSVCAdapter):
+    """Adapter wrapping OpenMMLab Amphion Vevo1.5 (`VevosingInferencePipeline`)."""
+
+    def __init__(self) -> None:
+        self._pipeline: Any = None
+        self._save_audio: Any = None
+        self._device: Any = None
+
+    def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
+        repo_dir = _ensure_amphion_repo()
+        from models.svc.vevosing.vevosing_utils import (  # type: ignore[import-not-found]
+            VevosingInferencePipeline,
+            save_audio,
+        )
+
+        torch_dev = _resolve_torch_device(device)
+        repo_id = str(config.get("hf_repo_id") or "amphion/Vevo1.5")
+        tok_dir, fmt_dir, voc_dir = _ensure_vevo_checkpoints(Path(model_dir), repo_id)
+
+        cfg_root = repo_dir / "models" / "svc" / "vevosing" / "config"
+        self._pipeline = VevosingInferencePipeline(
+            content_style_tokenizer_ckpt_path=str(tok_dir),
+            fmt_cfg_path=str(cfg_root / "fm_emilia101k_singnet7k.json"),
+            fmt_ckpt_path=str(fmt_dir),
+            vocoder_cfg_path=str(cfg_root / "vocoder.json"),
+            vocoder_ckpt_path=str(voc_dir),
+            device=torch_dev,
+        )
+        self._save_audio = save_audio
+        self._device = torch_dev
+
+    def convert_voice(self, req: VoiceConversionRequest) -> VoiceConversionResult:
+        if self._pipeline is None:
+            raise RuntimeError("Amphion Vevo 1.5 model is not loaded")
+
+        import numpy as np  # type: ignore[import-not-found]
+        import soundfile as sf  # type: ignore[import-not-found]
+
+        out_path = Path(req.output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        src_path = req.source_audio_path
+
+        with tempfile.TemporaryDirectory(prefix="vevo_svc_") as tmp_dir:
+            if int(req.pitch_shift) != 0:
+                import librosa  # type: ignore[import-not-found]
+
+                y, sr_in = librosa.load(src_path, sr=None, mono=True)
+                shifted = librosa.effects.pitch_shift(y, sr=sr_in, n_steps=float(req.pitch_shift))
+                shifted_path = Path(tmp_dir) / "shifted_src.wav"
+                sf.write(str(shifted_path), np.clip(shifted, -1.0, 1.0), int(sr_in), subtype="PCM_16")
+                src_path = str(shifted_path)
+
+            gen_audio = self._pipeline.inference_fm(
+                src_wav_path=src_path,
+                timbre_ref_wav_path=req.target_voice_path,
+                flow_matching_steps=int(req.diffusion_steps),
+            )
+            if self._save_audio is not None:
+                self._save_audio(gen_audio, output_path=str(out_path))
+            else:
+                arr = np.clip(np.asarray(gen_audio, dtype=np.float32).squeeze(), -1.0, 1.0)
+                sf.write(str(out_path), arr, 24000, subtype="PCM_16")
+
+        info = sf.info(str(out_path))
+        return VoiceConversionResult(
+            audio_path=str(out_path),
+            sample_rate=int(info.samplerate),
+            duration_sec=round(float(info.duration), 3),
+        )
+
+    def unload(self) -> None:
+        self._pipeline = None
+        self._save_audio = None
+        gc.collect()

@@ -1,0 +1,27 @@
+id: heartmula
+name: HeartMuLa (heartlib 48kHz Song Gen)
+version: "1.0.0"
+task: music
+python: "3.10"
+capabilities:
+  vocals: true
+  instrumental: true
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "soundfile"
+    - "numpy"
+    - "transformers"
+    - "accelerate"
+    - "huggingface-hub"
+    - "git+https://github.com/HeartMuLa/heartlib.git"
+hf_match:
+  repo_patterns:
+    - "HeartMuLa/HeartMuLa*"
+    - "*heartmula*"

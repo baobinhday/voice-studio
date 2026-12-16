@@ -675,7 +675,7 @@ async def run_music_voice_swap_pipeline(
     stem_model_id: str | None = None,
     title: str | None = None,
 ) -> dict[str, Any]:
-    """Sequential Singing Voice Swap: Demucs stem split -> Seed-VC f0 conversion -> FFmpeg mix."""
+    """Sequential Singing Voice Swap: Stem split (Audio Separator) -> SVC conversion (Amphion Vevo) -> FFmpeg mix."""
     # Preflight check BOTH required roles upfront so HTTP 424 triggers cleanly if either is missing.
     stem_record, stem_driver = await resolve_capable_model(
         state,
@@ -753,7 +753,7 @@ async def run_music_voice_swap_pipeline(
                         timeout=600.0,
                     )
                 finally:
-                    # Free Demucs memory before loading Seed-VC.
+                    # Free stem separator memory before loading SVC model.
                     await state.pool.unload_model(stem_record.id)
 
                 stems_map = stem_res.get("stems") or {}

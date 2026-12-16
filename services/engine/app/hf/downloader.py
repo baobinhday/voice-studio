@@ -26,6 +26,7 @@ from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord
 from ..workers.manager import load_driver_registry
+from .catalog import find_catalog_entry
 from .inspector import HFInspectResult, inspect_repo_sync
 
 logger = logging.getLogger(__name__)
@@ -454,17 +455,19 @@ async def _download_and_register_single_repo(
     )
 
     def _invoke_snapshot() -> str:
-        return str(
-            snapshot_download(
-                repo_id=inspect_res.repo_id,
-                revision=inspect_res.revision_sha,
-                cache_dir=str(settings.hf_home),
-                token=hf_token or settings.hf_token,
-                max_workers=4,
-                etag_timeout=20.0,
-                tqdm_class=_make_progress_tqdm_class(tracker),
-            )
-        )
+        catalog_entry = find_catalog_entry(inspect_res.repo_id)
+        snapshot_kwargs: dict[str, Any] = {
+            "repo_id": inspect_res.repo_id,
+            "revision": inspect_res.revision_sha,
+            "cache_dir": str(settings.hf_home),
+            "token": hf_token or settings.hf_token,
+            "max_workers": 4,
+            "etag_timeout": 20.0,
+            "tqdm_class": _make_progress_tqdm_class(tracker),
+        }
+        if catalog_entry and catalog_entry.allow_patterns:
+            snapshot_kwargs["allow_patterns"] = catalog_entry.allow_patterns
+        return str(snapshot_download(**snapshot_kwargs))
 
     def _invoke_http_fallback() -> str:
         with _disable_xet_temporarily():

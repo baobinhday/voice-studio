@@ -84,7 +84,7 @@ def _fake_model(
 def test_capability_bundle_readiness_and_dependency_resolution() -> None:
     hw = _make_mac_hw()
 
-    # 1. Empty install -> all music bundles missing; Seed-VC plan pulls Demucs first
+    # 1. Empty install -> all music bundles missing; Amphion Vevo plan pulls Audio Separator first
     empty_readiness = resolve_feature_readiness(hw, [], None)
     assert empty_readiness["music_core"]["ready"] is False
     assert empty_readiness["music_pro_all"]["ready"] is False
@@ -92,50 +92,53 @@ def test_capability_bundle_readiness_and_dependency_resolution() -> None:
     swap_tasks = [r["task"] for r in empty_readiness["music_voice_swap"]["missing_requirements"]]
     assert swap_tasks == ["stem", "svc"]
 
-    plan_svc = resolve_install_plan(hw, [], None, repo_ids=["Plachta/Seed-VC"])
-    assert [p["repo_id"] for p in plan_svc] == ["adefossez/HTDemucs", "Plachta/Seed-VC"]
+    plan_svc = resolve_install_plan(hw, [], None, repo_ids=["amphion/Vevo1.5"])
+    assert [p["repo_id"] for p in plan_svc] == [
+        "lainlives/audio-separator-models",
+        "amphion/Vevo1.5",
+    ]
 
-    # 2. Only Demucs installed -> stems ready, Seed-VC plan skips Demucs!
-    demucs = _fake_model("m-stem", "adefossez/HTDemucs", "stem", "demucs")
-    r_stem_only = resolve_feature_readiness(hw, [demucs], None)
+    # 2. Only Audio Separator installed -> stems ready, Amphion Vevo plan skips stem dependency!
+    sep = _fake_model("m-stem", "lainlives/audio-separator-models", "stem", "audio-separator")
+    r_stem_only = resolve_feature_readiness(hw, [sep], None)
     assert r_stem_only["music_stems"]["ready"] is True
     assert r_stem_only["music_voice_swap"]["ready"] is False
-    plan_svc_after_demucs = resolve_install_plan(hw, [demucs], None, repo_ids=["Plachta/Seed-VC"])
-    assert [p["repo_id"] for p in plan_svc_after_demucs] == ["Plachta/Seed-VC"]
+    plan_svc_after_sep = resolve_install_plan(hw, [sep], None, repo_ids=["amphion/Vevo1.5"])
+    assert [p["repo_id"] for p in plan_svc_after_sep] == ["amphion/Vevo1.5"]
 
-    # 3. Alternative music model supporting only create+vocals (no music_repaint)
-    alt_music = _fake_model(
-        "m-alt",
-        "ASLP-lab/DiffRhythm",
-        "music",
-        "custom-music",
-        capabilities=["vocals", "instrumental"],
-    )
-    r_alt = resolve_feature_readiness(hw, [alt_music, demucs], None)
-    assert r_alt["music_core"]["ready"] is True
-    assert r_alt["music_repaint"]["ready"] is False
-    assert r_alt["music_cover"]["ready"] is False
+    # 3. MusicGen Small (instrumental only) & HeartMuLa (vocals + instrumental, no cover/repaint)
+    musicgen = _fake_model("m-mg", "facebook/musicgen-small", "music", "transformers")
+    r_mg = resolve_feature_readiness(hw, [musicgen, sep], None)
+    assert r_mg["music_core"]["ready"] is True
+    assert r_mg["music_cover"]["ready"] is False
+    assert r_mg["music_repaint"]["ready"] is False
 
-    # 4. Full 3-model Music Pro satisfies every bundle
+    heartmula = _fake_model("m-hm", "HeartMuLa/HeartMuLa-oss-3B", "music", "heartmula")
+    r_hm = resolve_feature_readiness(hw, [heartmula, sep], None)
+    assert r_hm["music_core"]["ready"] is True
+    assert r_hm["music_repaint"]["ready"] is False
+    assert r_hm["music_cover"]["ready"] is False
+
+    # 4. Full 3-model Music Pro (ACE-Step + Audio Separator + Amphion Vevo 1.5) satisfies every bundle
     ace = _fake_model("m-ace", "ACE-Step/Ace-Step1.5", "music", "ace-step")
-    svc = _fake_model("m-svc", "Plachta/Seed-VC", "svc", "seed-vc")
-    r_full = resolve_feature_readiness(hw, [ace, demucs, svc], None)
+    svc = _fake_model("m-svc", "amphion/Vevo1.5", "svc", "amphion-vevo")
+    r_full = resolve_feature_readiness(hw, [ace, sep, svc], None)
     assert all(bundle["ready"] is True for bundle in r_full.values())
 
 
 def test_soft_uninstall_dependents_matrix() -> None:
-    demucs = _fake_model("m-stem-1", "adefossez/HTDemucs", "stem", "demucs")
-    svc = _fake_model("m-svc", "Plachta/Seed-VC", "svc", "seed-vc")
+    sep = _fake_model("m-stem-1", "lainlives/audio-separator-models", "stem", "audio-separator")
+    svc = _fake_model("m-svc", "amphion/Vevo1.5", "svc", "amphion-vevo")
 
-    # Sole stem model -> warns about Seed-VC, music_stems, and music_voice_swap
-    deps_sole = compute_model_dependents(demucs, [demucs, svc], None)
-    assert "Plachta/Seed-VC" in deps_sole["models"]
+    # Sole stem model -> warns about Amphion Vevo 1.5, music_stems, and music_voice_swap
+    deps_sole = compute_model_dependents(sep, [sep, svc], None)
+    assert "amphion/Vevo1.5" in deps_sole["models"]
     assert "music_stems" in deps_sole["features"]
     assert "music_voice_swap" in deps_sole["features"]
 
-    # Second stem model installed -> deleting demucs causes zero breakage warnings
-    bs_roformer = _fake_model("m-stem-2", "community/BS-RoFormer", "stem", "custom-stem")
-    deps_redundant = compute_model_dependents(demucs, [demucs, bs_roformer, svc], None)
+    # Second stem model installed -> deleting Audio Separator causes zero breakage warnings
+    alt_sep = _fake_model("m-stem-2", "Politrees/audio-separator_UVR", "stem", "audio-separator")
+    deps_redundant = compute_model_dependents(sep, [sep, alt_sep, svc], None)
     assert deps_redundant == {"models": [], "features": []}
 
 
@@ -300,9 +303,9 @@ async def test_install_bundle_job_security_and_skip_installed(
             repo_id=repo_id,
             revision_sha="main",
             pipeline_tag="audio-to-audio",
-            task_type="stem" if "HTDemucs" in repo_id else "svc",
-            recommended_driver="demucs" if "HTDemucs" in repo_id else "seed-vc",
-            supported_drivers=["demucs", "seed-vc"],
+            task_type="stem" if "audio-separator" in repo_id else "svc",
+            recommended_driver="audio-separator" if "audio-separator" in repo_id else "amphion-vevo",
+            supported_drivers=["audio-separator", "amphion-vevo"],
             estimated_disk_bytes=100,
             estimated_ram_bytes=200,
             files_count=2,
@@ -314,6 +317,17 @@ async def test_install_bundle_job_security_and_skip_installed(
         )
 
     monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", _fake_inspect)
+
+    snapshot_calls: list[dict[str, object]] = []
+
+    def _fake_snapshot_download(**kwargs: object) -> str:
+        snapshot_calls.append(kwargs)
+        target = tmp_path / "hf_snap" / str(kwargs.get("repo_id", "repo")).replace("/", "_")
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "README.md").write_text("ok", encoding="utf-8")
+        return str(target)
+
+    monkeypatch.setattr("app.hf.downloader.snapshot_download", _fake_snapshot_download)
 
     async with app.router.lifespan_context(app):
         with pytest.raises(SecurityApprovalRequiredError):
@@ -328,6 +342,30 @@ async def test_install_bundle_job_security_and_skip_installed(
                 hardware=app.state.hardware,
                 queue=app.state.queue,
             )
+
+        # Verify allow_patterns is forwarded for curated multi-model repos
+        _job_id, fut = await install_bundle_job(
+            plan=[
+                {
+                    "repo_id": "lainlives/audio-separator-models",
+                    "name": "Audio Separator",
+                    "task_type": "stem",
+                    "estimated_disk_bytes": 100,
+                }
+            ],
+            bundle_id="music_stems",
+            bundle_name="Stems",
+            trust_remote_code_approved=False,
+            settings=cfg,
+            db=app.state.db,
+            event_bus=app.state.event_bus,
+            hardware=app.state.hardware,
+            queue=app.state.queue,
+        )
+        await fut
+        assert len(snapshot_calls) == 1
+        assert isinstance(snapshot_calls[0].get("allow_patterns"), list)
+        assert "*htdemucs_ft*" in snapshot_calls[0]["allow_patterns"]  # type: ignore[operator]
 
 
 @pytest.mark.asyncio
@@ -461,16 +499,16 @@ class Adapter(BaseSVCAdapter):
             )
             m_stem = ModelRecord(
                 id="mod-stem",
-                hf_repo_id="adefossez/HTDemucs",
+                hf_repo_id="lainlives/audio-separator-models",
                 task_type="stem",
-                driver_id="demucs",
+                driver_id="audio-separator",
                 local_path=str(tmp_path),
             )
             m_svc = ModelRecord(
                 id="mod-svc",
-                hf_repo_id="Plachta/Seed-VC",
+                hf_repo_id="amphion/Vevo1.5",
                 task_type="svc",
-                driver_id="seed-vc",
+                driver_id="amphion-vevo",
                 local_path=str(tmp_path),
             )
             vp = VoiceProfile(id="singer-1", name="Linh Singer", language="vi")
@@ -487,8 +525,8 @@ class Adapter(BaseSVCAdapter):
 
         real_registry = load_driver_registry(cfg)
         real_registry["ace-step"].adapter_path = music_adapter
-        real_registry["demucs"].adapter_path = stem_adapter
-        real_registry["seed-vc"].adapter_path = svc_adapter
+        real_registry["audio-separator"].adapter_path = stem_adapter
+        real_registry["amphion-vevo"].adapter_path = svc_adapter
 
         async def _fake_ensure_env(driver, hardware):  # type: ignore[no-untyped-def]
             return Path(sys.executable)

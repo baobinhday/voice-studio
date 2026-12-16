@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from voice_studio_sdk import (
+    BaseMusicAdapter,
     BaseSTTAdapter,
     BaseTTSAdapter,
+    MusicGenerationRequest,
+    MusicGenerationResult,
     SynthesisRequest,
     SynthesisResult,
     TranscriptionRequest,
@@ -33,22 +36,41 @@ def _write_wav(path: Path, audio: Any, sample_rate: int) -> float:
     return float(len(pcm16) / max(sample_rate, 1))
 
 
-class Adapter(BaseTTSAdapter, BaseSTTAdapter):
-    """Unified Transformers pipeline adapter for TTS and STT models."""
+class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
+    """Unified Transformers pipeline adapter for TTS, STT, and MusicGen BGM models."""
 
     def __init__(self) -> None:
         self._pipe: Any = None
+        self._music_processor: Any = None
+        self._music_model: Any = None
+        self._music_device: str = "cpu"
         self._task: str = "tts"
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         import torch
-        from transformers import pipeline
+        from transformers import AutoProcessor, MusicgenForConditionalGeneration, pipeline
 
         task_type = config.get("task_type", "tts")
         self._task = task_type
-        hf_task = "automatic-speech-recognition" if task_type == "stt" else "text-to-speech"
         trust_remote = bool(config.get("trust_remote_code", False))
         dtype = torch.float16 if device in {"cuda", "mps"} else torch.float32
+        if task_type == "music":
+            target_dev = (
+                "cuda"
+                if device == "cuda" and torch.cuda.is_available()
+                else ("mps" if device in {"mps", "mlx"} and hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
+            )
+            self._music_processor = AutoProcessor.from_pretrained(model_dir, trust_remote_code=trust_remote)
+            self._music_model = MusicgenForConditionalGeneration.from_pretrained(
+                model_dir,
+                torch_dtype=dtype,
+                trust_remote_code=trust_remote,
+            ).to(target_dev)
+            self._music_device = target_dev
+            self._pipe = None
+            return
+
+        hf_task = "automatic-speech-recognition" if task_type == "stt" else "text-to-speech"
         self._pipe = pipeline(
             hf_task,
             model=model_dir,
@@ -109,8 +131,40 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
             segments=segments,
         )
 
+    def generate_music(self, req: MusicGenerationRequest) -> MusicGenerationResult:
+        if self._music_model is None or self._music_processor is None:
+            raise RuntimeError("Transformers MusicGen model is not loaded")
+        import torch
+
+        prompt_text = req.style_tags.strip() or req.prompt.strip() or "warm ambient lo-fi instrumental"
+        inputs = self._music_processor(text=[prompt_text], padding=True, return_tensors="pt")
+        inputs = {k: v.to(self._music_device) for k, v in inputs.items()}
+        max_new_tokens = max(256, min(int(float(req.duration_sec) * 50), 1500))
+        with torch.inference_mode():
+            audio_values = self._music_model.generate(**inputs, max_new_tokens=max_new_tokens)
+
+        audio = audio_values[0, 0].detach().cpu().numpy()
+        sr = int(getattr(self._music_model.config.audio_encoder, "sampling_rate", 32000))
+        duration = _write_wav(Path(req.output_path), audio, sr)
+        gc.collect()
+        with contextlib.suppress(RuntimeError):
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        return MusicGenerationResult(
+            audio_path=req.output_path,
+            sample_rate=sr,
+            duration_sec=duration,
+            seed=req.seed,
+            lyrics="",
+            style_tags=prompt_text,
+        )
+
     def unload(self) -> None:
         self._pipe = None
+        self._music_processor = None
+        self._music_model = None
         gc.collect()
         import contextlib
 

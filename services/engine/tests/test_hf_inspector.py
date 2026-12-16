@@ -513,7 +513,7 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 18
+    assert len(registry) == 19
     for driver_id in (
         "f5-tts",
         "fish-speech",
@@ -523,10 +523,13 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
         "zerotts",
         "coqui-tts",
         "ace-step",
-        "demucs",
-        "seed-vc",
+        "audio-separator",
+        "amphion-vevo",
+        "heartmula",
     ):
         assert driver_id in registry
+    assert "demucs" not in registry
+    assert "seed-vc" not in registry
 
     mlx_win_status = _evaluate_driver_host_status(registry["mlx-audio"].manifest, win_hw, cfg.envs_dir)
     assert mlx_win_status["compatible"] is False
