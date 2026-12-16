@@ -36,6 +36,7 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "mlx-community/omnivoice-bf16": {"task": "tts", "driver": "mlx-audio", "cloning": True},
     "systran/faster-whisper-large-v3": {"task": "stt", "driver": "faster-whisper", "cloning": False},
     "swivid/f5-tts": {"task": "tts", "driver": "f5-tts", "cloning": True},
+    "hynt/f5-tts-vietnamese-vivoice": {"task": "tts", "driver": "f5-tts", "cloning": True},
     "mlx-community/f5-tts-mlx": {"task": "tts", "driver": "mlx-audio", "cloning": True},
     "fishaudio/openaudio-s1-mini": {"task": "tts", "driver": "fish-speech", "cloning": True},
     "fishaudio/fish-speech-1.5": {"task": "tts", "driver": "fish-speech", "cloning": True},

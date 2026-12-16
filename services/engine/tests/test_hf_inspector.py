@@ -661,3 +661,45 @@ def test_vieneu_manifest_pins_tokenizers(tmp_path: Path) -> None:
     assert "tokenizers>=0.20.0,<1" in manifest.dependencies["common"]
 
 
+def test_f5_vivoice_catalog_and_inspector_routing() -> None:
+    win_hw = _windows_cuda_hardware()
+    catalog = get_compatible_catalog(win_hw, task="tts")
+    entry = next(
+        (item for item in catalog if item["repo_id"] == "hynt/F5-TTS-Vietnamese-ViVoice"),
+        None,
+    )
+    assert entry is not None
+    assert entry["featured"] is True
+    assert entry["recommended_driver"] == "f5-tts"
+    assert entry["capabilities"] == ["voice_cloning"]
+
+    class _ViVoiceHfApi(_FakeHfApi):
+        def hf_hub_download(self, repo_id: str, filename: str, token=None) -> str:  # type: ignore[no-untyped-def]
+            raise ValueError("plain-text vocab config.json is not JSON")
+
+    vivoice_api = _ViVoiceHfApi(
+        _FakeModelInfo(
+            id="hynt/F5-TTS-Vietnamese-ViVoice",
+            sha="vv6000",
+            pipeline_tag="text-to-speech",
+            tags=["text-to-speech", "vietnamese", "pytorch"],
+            siblings=[
+                _FakeSibling("config.json", 11_337),
+                _FakeSibling("config_6000h.json", 11_342),
+                _FakeSibling("model_last.pt", 1_348_597_231),
+                _FakeSibling("model_last_6000h.pt", 1_348_601_263),
+            ],
+        )
+    )
+    inspected = inspect_repo_sync(
+        "hynt/F5-TTS-Vietnamese-ViVoice",
+        win_hw,
+        api=vivoice_api,  # type: ignore[arg-type]
+    )
+    assert inspected.task_type == "tts"
+    assert inspected.recommended_driver == "f5-tts"
+    assert inspected.capabilities["voice_cloning"] is True
+    assert inspected.security.badge == "pickle_warning"
+
+
+
