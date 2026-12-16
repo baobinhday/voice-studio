@@ -30,7 +30,7 @@ AUDIO_PIPELINE_TAGS = {
     "audio-to-audio",
 }
 CUDA_ONLY_KEYWORDS = ("tensorrt", "trt-llm", "exl2", "awq", "gptq", "vllm", "flash-attn", "cuda-only")
-CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro", "zerotts"}
+CPU_OFFLOADABLE_DRIVERS = {"vieneu-tts", "onnx-gguf", "faster-whisper", "kokoro", "zerotts", "coqui-tts"}
 GPU_ACCEL_DRIVERS = {
     "transformers",
     "faster-whisper",
@@ -43,6 +43,7 @@ GPU_ACCEL_DRIVERS = {
     "f5-tts",
     "fish-speech",
     "cosyvoice",
+    "coqui-tts",
 }
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?)\s*([bm])(?:[-_/]|$)", re.IGNORECASE)
 GIB = 1024**3
@@ -150,6 +151,34 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(2.8 * GIB),
         featured=True,
         tags=["text-to-speech", "vietnamese", "f5-tts"],
+    ),
+    CatalogModelEntry(
+        repo_id="capleaf/viXTTS",
+        name="viXTTS (Vietnamese + 17 Languages)",
+        task_type="tts",
+        recommended_driver="coqui-tts",
+        summary_vi="Bản fine-tune XTTS-v2 hỗ trợ tiếng Việt (18 ngôn ngữ) kèm 10 giọng Việt mẫu & nhân bản giọng zero-shot. Trọng số phi thương mại (CPML).",
+        summary_en="Vietnamese fine-tune of XTTS-v2 (18 languages) with 10 built-in Vietnamese reference voices and zero-shot cloning. Non-commercial weights (CPML).",
+        languages=["VI", "EN", "18 languages", "ES", "FR", "DE", "ZH", "JA", "KO"],
+        capabilities=["preset_voices", "voice_cloning"],
+        estimated_disk_bytes=int(1.8 * GIB),
+        estimated_ram_bytes=int(3.2 * GIB),
+        featured=True,
+        tags=["text-to-speech", "xtts", "vietnamese"],
+    ),
+    CatalogModelEntry(
+        repo_id="coqui/XTTS-v2",
+        name="Coqui XTTS-v2",
+        task_type="tts",
+        recommended_driver="coqui-tts",
+        summary_vi="TTS đa ngôn ngữ kinh điển (17 ngôn ngữ) với 58 giọng đọc sẵn & nhân bản giọng 6 giây không cần lời mẫu. Trọng số phi thương mại (CPML).",
+        summary_en="Battle-tested 17-language TTS with 58 built-in speakers and 6s zero-transcript voice cloning. Non-commercial weights (CPML).",
+        languages=["EN", "ES", "17 languages", "FR", "DE", "ZH", "JA", "KO"],
+        capabilities=["preset_voices", "voice_cloning"],
+        estimated_disk_bytes=int(1.95 * GIB),
+        estimated_ram_bytes=int(3.2 * GIB),
+        featured=True,
+        tags=["text-to-speech", "xtts", "multilingual"],
     ),
     CatalogModelEntry(
         repo_id="mlx-community/OmniVoice-8bit",

@@ -135,6 +135,7 @@ Voice Studio Pro Max includes curated, hardware-aware presets alongside universa
 | **ResembleAI Chatterbox** | TTS | Expressive English cloning with `[laugh]`, `[sigh]`, `[cough]` | `chatterbox` | ~3.2 GB |
 | **OpenAudio S1 Mini (Fish Speech)** | TTS | Expressive cloning with inline emotion cues | `fish-speech` | ~3.0 GB |
 | **CosyVoice 2 (0.5B)** & **F5-TTS** *(SWivid & ViVoice VI 6000h)* | TTS | Cross-lingual & Vietnamese 6,000h zero-shot voice cloning | `cosyvoice` / `f5-tts` | ~2.4–3.0 GB |
+| **Coqui XTTS-v2** & **viXTTS** *(CPML Non-Commercial)* | TTS | 17–18 languages (incl. Vietnamese), 58 built-in speakers & 6s zero-shot cloning | `coqui-tts` | ~3.2 GB |
 | **Whisper Large v3 Turbo** *(MLX / HF)* & **Faster-Whisper** | STT | High-speed 99-language transcription & English translation | `mlx-audio` / `faster-whisper` | ~1.2–3.0 GB |
 
 > Plus **any compatible TTS/STT model on Hugging Face**: use the search bar in **Models** to inspect architecture compatibility, security (`trust_remote_code` / pickle scan), and RAM fit before downloading.

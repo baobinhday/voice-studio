@@ -508,8 +508,16 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 14
-    for driver_id in ("f5-tts", "fish-speech", "cosyvoice", "mlx-audio", "vieneu-tts", "zerotts"):
+    assert len(registry) == 15
+    for driver_id in (
+        "f5-tts",
+        "fish-speech",
+        "cosyvoice",
+        "mlx-audio",
+        "vieneu-tts",
+        "zerotts",
+        "coqui-tts",
+    ):
         assert driver_id in registry
 
     mlx_win_status = _evaluate_driver_host_status(registry["mlx-audio"].manifest, win_hw, cfg.envs_dir)
@@ -1056,6 +1064,66 @@ async def test_install_hf_model_job_background_does_not_block_tts_and_dedupes(
         release_evt.set()
         await queue.stop()
         await db.close()
+
+
+def test_coqui_xtts_and_vixtts_catalog_and_inspector_routing() -> None:
+    mac_hw = _mac_hardware()
+    win_hw = _windows_cuda_hardware()
+
+    for hw in (mac_hw, win_hw):
+        catalog = get_compatible_catalog(hw, task="tts")
+        by_repo = {item["repo_id"]: item for item in catalog}
+        for repo_id in ("coqui/XTTS-v2", "capleaf/viXTTS"):
+            assert repo_id in by_repo
+            assert by_repo[repo_id]["featured"] is True
+            assert by_repo[repo_id]["recommended_driver"] == "coqui-tts"
+            assert by_repo[repo_id]["capabilities"] == ["preset_voices", "voice_cloning"]
+
+    xtts_api = _FakeHfApi(
+        _FakeModelInfo(
+            id="coqui/XTTS-v2",
+            sha="xtts2",
+            pipeline_tag="text-to-speech",
+            tags=["text-to-speech", "multilingual"],
+            siblings=[
+                _FakeSibling("config.json", 4_300),
+                _FakeSibling("model.pth", 1_867_000_000),
+                _FakeSibling("speakers_xtts.pth", 7_700_000),
+            ],
+        )
+    )
+    inspected_xtts = inspect_repo_sync("coqui/XTTS-v2", win_hw, api=xtts_api)  # type: ignore[arg-type]
+    assert inspected_xtts.task_type == "tts"
+    assert inspected_xtts.recommended_driver == "coqui-tts"
+    assert inspected_xtts.capabilities["voice_cloning"] is True
+    assert inspected_xtts.security.badge == "pickle_warning"
+
+    vixtts_api = _FakeHfApi(
+        _FakeModelInfo(
+            id="capleaf/viXTTS",
+            sha="vixtts1",
+            pipeline_tag="text-to-speech",
+            tags=["text-to-speech", "vietnamese"],
+            siblings=[
+                _FakeSibling("config.json", 4_400),
+                _FakeSibling("model.pth", 1_875_000_000),
+                _FakeSibling("vi_sample.wav", 800_000),
+            ],
+        )
+    )
+    inspected_vi = inspect_repo_sync("capleaf/viXTTS", mac_hw, api=vixtts_api)  # type: ignore[arg-type]
+    assert inspected_vi.task_type == "tts"
+    assert inspected_vi.recommended_driver == "coqui-tts"
+    assert inspected_vi.capabilities["voice_cloning"] is True
+
+    generic_drv, _ = _select_driver(
+        "someone/custom-voice-model",
+        ["config.json", "model.pth"],
+        [],
+        {"model": "xtts"},
+        win_hw,
+    )
+    assert generic_drv == "coqui-tts"
 
 
 

@@ -310,6 +310,136 @@ def _find_zerotts_voices(record: ModelRecord, settings: Settings) -> list[dict[s
     return voices
 
 
+_XTTS_V2_FALLBACK_SPEAKERS: tuple[str, ...] = (
+    "Claribel Dervla",
+    "Daisy Studious",
+    "Gracie Wise",
+    "Tammie Ema",
+    "Alison Dietlinde",
+    "Ana Florence",
+    "Annmarie Nele",
+    "Asya Anara",
+    "Brenda Stern",
+    "Gitta Nikolina",
+    "Henriette Usha",
+    "Sofia Hellen",
+    "Tammy Grit",
+    "Tanja Adelina",
+    "Vjollca Johnnie",
+    "Andrew Chipper",
+    "Badr Odhiambo",
+    "Dionisio Schuyler",
+    "Royston Min",
+    "Viktor Eka",
+    "Abrahan Mack",
+    "Adde Michal",
+    "Baldur Sanjin",
+    "Craig Gutsy",
+    "Damien Black",
+    "Gilberto Mathias",
+    "Ilkin Urbano",
+    "Kazuhiko Atallah",
+    "Ludvig Milivoj",
+    "Suad Qasim",
+    "Torcull Diarmuid",
+    "Viktor Menelaos",
+    "Zacharie Aimilios",
+    "Nova Hogarth",
+    "Maja Ruoho",
+    "Uta Obando",
+    "Lidiya Szekeres",
+    "Chandra MacFarland",
+    "Szofi Granger",
+    "Camilla Holmström",
+    "Lilya Stainthorpe",
+    "Zofija Kendrick",
+    "Narelle Moon",
+    "Barbora MacLean",
+    "Alexandra Hisakawa",
+    "Alma María",
+    "Rosemary Okafor",
+    "Ige Behringer",
+    "Filip Traverse",
+    "Damjan Chapman",
+    "Wulf Carlevaro",
+    "Aaron Dreschner",
+    "Kumar Dahl",
+    "Eugenio Mataracı",
+    "Ferran Simen",
+    "Xavier Hayasaka",
+    "Luis Moray",
+    "Marcos Rudaski",
+)
+
+_VIXTTS_SAMPLE_LABELS: dict[str, tuple[str, str]] = {
+    "vi_sample": ("Vietnamese Default", "vi"),
+    "nam-calm": ("Nam (Calm)", "vi"),
+    "nam-cham": ("Nam (Chậm / Slow)", "vi"),
+    "nam-nhanh": ("Nam (Nhanh / Fast)", "vi"),
+    "nam-truyen-cam": ("Nam (Truyền cảm)", "vi"),
+    "nu-calm": ("Nữ (Calm)", "vi"),
+    "nu-cham": ("Nữ (Chậm / Slow)", "vi"),
+    "nu-luu-loat": ("Nữ (Lưu loát)", "vi"),
+    "nu-nhan-nha": ("Nữ (Nhấn nhá)", "vi"),
+    "nu-nhe-nhang": ("Nữ (Nhẹ nhàng)", "vi"),
+}
+
+
+def _xtts_v2_speaker_entries() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": sid,
+            "name": sid,
+            "description": "XTTS-v2 built-in speaker",
+            "language": "en",
+            "is_default": sid == "Claribel Dervla",
+        }
+        for sid in _XTTS_V2_FALLBACK_SPEAKERS
+    ]
+
+
+def _find_coqui_xtts_voices(record: ModelRecord, settings: Settings) -> list[dict[str, Any]]:
+    is_vixtts = "vixtts" in record.hf_repo_id.lower()
+    for folder in _candidate_model_dirs(record, settings):
+        if (folder / "speakers_xtts.pth").is_file() and not is_vixtts:
+            return _xtts_v2_speaker_entries()
+
+        candidates: list[Path] = []
+        vi_root = folder / "vi_sample.wav"
+        if vi_root.is_file():
+            candidates.append(vi_root)
+        samples_dir = folder / "samples"
+        if samples_dir.is_dir():
+            candidates.extend(sorted(samples_dir.glob("*.wav")))
+        if candidates:
+            seen: set[str] = set()
+            has_vi_default = any(p.stem == "vi_sample" for p in candidates)
+            voices: list[dict[str, Any]] = []
+            for idx, wav_path in enumerate(candidates):
+                vid = wav_path.stem
+                if vid in seen:
+                    continue
+                seen.add(vid)
+                label, lang = _VIXTTS_SAMPLE_LABELS.get(
+                    vid.lower(),
+                    (vid.replace("-", " ").replace("_", " ").title(), "vi" if is_vixtts else "en"),
+                )
+                voices.append(
+                    {
+                        "id": vid,
+                        "name": label,
+                        "description": f"Built-in reference voice ({wav_path.name})",
+                        "language": lang,
+                        "is_default": (vid == "vi_sample") if has_vi_default else (idx == 0),
+                    }
+                )
+            return voices
+
+    if "xtts-v2" in record.hf_repo_id.lower():
+        return _xtts_v2_speaker_entries()
+    return []
+
+
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
@@ -335,6 +465,12 @@ async def discover_model_voices(
         zerotts_voices = _find_zerotts_voices(record, settings)
         if zerotts_voices:
             return "manifest", zerotts_voices
+
+    is_coqui = "coqui" in record.driver_id.lower() or "xtts" in record.hf_repo_id.lower()
+    if is_coqui:
+        coqui_voices = _find_coqui_xtts_voices(record, settings)
+        if coqui_voices:
+            return "builtin", coqui_voices
 
     manifest_voices = _find_manifest_voices(record, settings)
     if manifest_voices:

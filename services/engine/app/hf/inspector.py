@@ -41,6 +41,8 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "fishaudio/openaudio-s1-mini": {"task": "tts", "driver": "fish-speech", "cloning": True},
     "fishaudio/fish-speech-1.5": {"task": "tts", "driver": "fish-speech", "cloning": True},
     "funaudiollm/cosyvoice2-0.5b": {"task": "tts", "driver": "cosyvoice", "cloning": True},
+    "coqui/xtts-v2": {"task": "tts", "driver": "coqui-tts", "cloning": True},
+    "capleaf/vixtts": {"task": "tts", "driver": "coqui-tts", "cloning": True},
     "openai/whisper-large-v3-turbo": {"task": "stt", "driver": "transformers", "cloning": False},
 }
 
@@ -114,9 +116,10 @@ def _classify_task(
         return "stt"
 
     model_type = str(config_data.get("model_type", "")).lower()
+    model_arch = str(config_data.get("model", "")).lower()
     if any(k in model_type for k in ("whisper", "wav2vec2", "hubert", "parakeet", "sensevoice")):
         return "stt"
-    if any(
+    if model_arch == "xtts" or any(
         k in model_type
         for k in (
             "bark",
@@ -125,6 +128,7 @@ def _classify_task(
             "kokoro",
             "qwen3_tts",
             "tts",
+            "xtts",
             "voxcpm",
             "omnivoice",
             "f5-tts",
@@ -140,6 +144,7 @@ def _classify_task(
         k in lowered_repo
         for k in (
             "tts",
+            "xtts",
             "voice",
             "kokoro",
             "chatterbox",
@@ -235,6 +240,16 @@ def _select_driver(
         and "cosyvoice" not in candidates
     ):
         candidates.insert(0, "cosyvoice")
+    elif (
+        (
+            "xtts" in lowered_repo
+            or model_type == "xtts"
+            or str(config_data.get("model", "")).lower() == "xtts"
+        )
+        and not is_mlx
+        and "coqui-tts" not in candidates
+    ):
+        candidates.insert(0, "coqui-tts")
 
     if not candidates:
         candidates.append("transformers")
