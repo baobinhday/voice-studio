@@ -26,6 +26,7 @@ import {
   ChevronDown,
   Cpu,
   Download,
+  Globe,
   HardDrive,
   Mic,
   Play,
@@ -175,6 +176,34 @@ function formatCatalogLang(tag: string, locale: Locale): string {
   return tag;
 }
 
+type CatalogLanguageFilter = "all" | "VI" | "EN" | "ZH" | "JA" | "KO" | "ES" | "FR" | "DE";
+
+const CATALOG_LANGUAGE_OPTIONS: ReadonlyArray<{ id: Exclude<CatalogLanguageFilter, "all">; label: string }> = [
+  { id: "VI", label: "Tiếng Việt (VI)" },
+  { id: "EN", label: "English (EN)" },
+  { id: "ZH", label: "中文 (ZH)" },
+  { id: "JA", label: "日本語 (JA)" },
+  { id: "KO", label: "한국어 (KO)" },
+  { id: "ES", label: "Español (ES)" },
+  { id: "FR", label: "Français (FR)" },
+  { id: "DE", label: "Deutsch (DE)" },
+];
+
+function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilter): boolean {
+  if (filter === "all") return true;
+  const target = filter.toUpperCase();
+  return languages.some((raw) => {
+    const upper = raw.trim().toUpperCase();
+    return (
+      upper === target ||
+      upper.startsWith(`${target} (`) ||
+      upper === "MULTILINGUAL" ||
+      upper.includes("600+ LANGUAGES") ||
+      upper.includes("30 LANGUAGES")
+    );
+  });
+}
+
 export function ModelHubPage() {
   const { locale, t } = useT();
   const queryClient = useQueryClient();
@@ -182,6 +211,7 @@ export function ModelHubPage() {
 
   const [activeTab, setActiveTab] = useState<"discover" | "installed" | "runtime">("discover");
   const [taskFilter, setTaskFilter] = useState<"all" | "tts" | "stt">("all");
+  const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
   const [smoothOnly, setSmoothOnly] = useState(true);
   const [searchInput, setSearchInput] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState<string | null>(null);
@@ -408,6 +438,9 @@ export function ModelHubPage() {
   const downloads = Object.values(activeDownloads);
   const hardware = catalogQuery.data?.hardware ?? searchQuery.data?.hardware;
   const catalogItems = catalogQuery.data?.items ?? [];
+  const filteredCatalogItems = catalogItems.filter((item) =>
+    matchesCatalogLanguage(item.languages, langFilter),
+  );
   const searchItems = searchQuery.data?.items ?? [];
 
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
@@ -545,29 +578,65 @@ export function ModelHubPage() {
 
         {/* Discover Tab */}
         <Tabs.Panel id="discover" className="pt-4 space-y-4">
-          {/* Task Filters + Smooth Toggle */}
+          {/* Task & Language Filters + Smooth Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(["all", "tts", "stt"] as const).map((key) => {
-                const label =
-                  key === "all"
-                    ? t("allTasks")
-                    : key === "tts"
-                      ? t("modelsTaskTts")
-                      : t("modelsTaskStt");
-                return (
-                  <Button
-                    key={key}
-                    size="sm"
-                    variant={taskFilter === key ? "primary" : "secondary"}
-                    onPress={() => setTaskFilter(key)}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(["all", "tts", "stt"] as const).map((key) => {
+                  const label =
+                    key === "all"
+                      ? t("allTasks")
+                      : key === "tts"
+                        ? t("modelsTaskTts")
+                        : t("modelsTaskStt");
+                  return (
+                    <Button
+                      key={key}
+                      size="sm"
+                      variant={taskFilter === key ? "primary" : "secondary"}
+                      onPress={() => setTaskFilter(key)}
+                    >
+                      {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
+                      {key === "stt" && <Mic className="h-3.5 w-3.5" />}
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              {submittedSearch === null && (
+                <div className="flex items-center gap-1.5">
+                  <Globe className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                  <Select
+                    variant="secondary"
+                    aria-label={t("modelsLangFilterLabel")}
+                    value={langFilter}
+                    onChange={(val) =>
+                      setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
+                    }
+                    className="w-48"
                   >
-                    {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
-                    {key === "stt" && <Mic className="h-3.5 w-3.5" />}
-                    {label}
-                  </Button>
-                );
-              })}
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
+                          {t("modelsAllLanguages")}
+                          <ListBox.ItemIndicator />
+                        </ListBox.Item>
+                        {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
+                          <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                            {opt.label}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                        ))}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
+                </div>
+              )}
             </div>
 
             <Tooltip delay={150}>
@@ -746,16 +815,36 @@ export function ModelHubPage() {
                 <h2 className="text-sm font-semibold text-foreground">
                   {t("modelsPopularSectionTitle")}
                 </h2>
-                <span className="text-xs text-muted">{catalogItems.length}</span>
+                <span className="text-xs text-muted">{filteredCatalogItems.length}</span>
               </div>
 
               {catalogQuery.isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Spinner />
                 </div>
+              ) : filteredCatalogItems.length === 0 ? (
+                <Card>
+                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
+                    <Globe className="h-6 w-6 text-muted" />
+                    <p className="text-sm font-medium text-foreground">
+                      {t("modelsCatalogEmptyTitle")}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => {
+                        setLangFilter("all");
+                        setTaskFilter("all");
+                        setSmoothOnly(false);
+                      }}
+                    >
+                      {t("modelsResetFiltersBtn")}
+                    </Button>
+                  </Card.Content>
+                </Card>
               ) : (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {catalogItems.map((item) => {
+                  {filteredCatalogItems.map((item) => {
                     const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
                     const dl = activeDownloads[item.repo_id];
                     const description = locale === "vi" ? item.summary_vi : item.summary_en;
