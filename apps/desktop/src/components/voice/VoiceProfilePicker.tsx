@@ -184,16 +184,6 @@ export function VoiceProfilePicker({
     });
   };
 
-  const triggerPlayTarget =
-    activeOption.kind === "default" ? defaultPreviewTarget : activeOption;
-  const triggerPlayKey = buildVoicePreviewKey(modelId, triggerPlayTarget);
-  const isTriggerPlaying = playingKey === triggerPlayKey;
-  const isTriggerLoading = loadingKey === triggerPlayKey;
-  const canPlayTrigger =
-    triggerPlayTarget.kind === "cloned" || triggerPlayTarget.kind === "designed"
-      ? Boolean(triggerPlayTarget.previewUrl)
-      : Boolean(modelId);
-
   const activeBadges = resolveOptionBadges(activeOption).slice(0, 4);
 
   const getKindChipLabel = (opt: UnifiedVoiceOption): string | null => {
@@ -287,7 +277,11 @@ export function VoiceProfilePicker({
           isPending={isLoading}
           onPress={() => handlePlayPreview(opt)}
           className={`h-7 w-7 min-w-7 shrink-0 ${
-            isReadyCached && !isPlaying ? "text-accent" : "text-muted hover:text-foreground"
+            isPlaying
+              ? "text-accent-foreground"
+              : isReadyCached
+                ? "text-accent"
+                : "text-muted hover:text-foreground"
           }`}
         >
           {isLoading ? (
@@ -321,62 +315,35 @@ export function VoiceProfilePicker({
             </div>
           )}
 
-          <div
-            data-open={isOpen ? "true" : undefined}
-            className="voice-trigger-card flex items-center gap-2 rounded-[var(--radius-field)] px-2.5 py-2"
+          <Popover.Trigger
+            aria-label={label || t("selectVoice")}
+            className="voice-trigger-card flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-field)] px-2.5 py-2 text-left"
           >
-            <Popover.Trigger
-              aria-label={label || t("selectVoice")}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none"
-            >
-              <VoiceAvatar
-                name={activeOption.displayName}
-                initials={activeOption.initials}
-                gender={activeOption.gender}
-                kind={activeOption.kind}
-                size="sm"
-                isPlaying={isTriggerPlaying}
-              />
-
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="truncate text-sm font-semibold text-foreground">
-                  {activeOption.displayName}
-                </div>
-                <div className="truncate text-[11px] text-muted">
-                  {activeBadges.length > 0
-                    ? activeBadges.join(" · ")
-                    : activeOption.description || getKindChipLabel(activeOption) || t("voiceSourceDefault")}
-                </div>
-              </div>
-
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
-                  isOpen ? "rotate-180" : ""
-                }`}
-              />
-            </Popover.Trigger>
-
-            <Button
-              isIconOnly
+            <VoiceAvatar
+              name={activeOption.displayName}
+              initials={activeOption.initials}
+              gender={activeOption.gender}
+              kind={activeOption.kind}
               size="sm"
-              variant={isTriggerPlaying ? "primary" : "secondary"}
-              aria-label={
-                isTriggerPlaying ? t("voicePickerStopBtn") : t("voicePickerPlayBtn")
-              }
-              isDisabled={!canPlayTrigger}
-              isPending={isTriggerLoading}
-              onPress={() => handlePlayPreview(activeOption)}
-              className="h-8 w-8 shrink-0"
-            >
-              {isTriggerLoading ? (
-                <Spinner color="current" size="sm" />
-              ) : isTriggerPlaying ? (
-                <Pause className="h-3.5 w-3.5" />
-              ) : (
-                <Play className="h-3.5 w-3.5" />
-              )}
-            </Button>
-          </div>
+            />
+
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="truncate text-sm font-semibold text-foreground">
+                {activeOption.displayName}
+              </div>
+              <div className="truncate text-[11px] text-muted">
+                {activeBadges.length > 0
+                  ? activeBadges.join(" · ")
+                  : activeOption.description || getKindChipLabel(activeOption) || t("voiceSourceDefault")}
+              </div>
+            </div>
+
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ${
+                isOpen ? "rotate-180" : ""
+              }`}
+            />
+          </Popover.Trigger>
         </div>
       ) : (
         <Popover.Trigger
