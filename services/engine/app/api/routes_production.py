@@ -61,8 +61,14 @@ class ZipBundleEntry(BaseModel):
     archive_name: str = Field(min_length=1, max_length=255)
 
 
+class ZipPackageEntry(BaseModel):
+    package_zip_filename: str = Field(min_length=1, max_length=255)
+    folder_name: str = Field(min_length=1, max_length=128)
+
+
 class DubBundleZipRequest(BaseModel):
-    files: list[ZipBundleEntry] = Field(min_length=1, max_length=200)
+    files: list[ZipBundleEntry] = Field(default_factory=list, max_length=200)
+    packages: list[ZipPackageEntry] = Field(default_factory=list, max_length=200)
 
 
 class BatchRequest(BaseModel):
@@ -169,13 +175,17 @@ async def bundle_dubbing_zip(
     payload: DubBundleZipRequest,
     request: Request,
 ) -> dict[str, object]:
-    """Bundle completed dubbing outputs into a single downloadable ZIP file."""
+    """Bundle completed dubbing outputs or per-SRT packages into a single downloadable ZIP file."""
+    if not payload.files and not payload.packages:
+        raise HTTPException(status_code=400, detail="Provide at least one output file or package")
     pairs = [(entry.output_filename, entry.archive_name) for entry in payload.files]
+    pkg_pairs = [(entry.package_zip_filename, entry.folder_name) for entry in payload.packages]
     try:
         return await asyncio.to_thread(
             bundle_outputs_zip,
             request.app.state.settings.outputs_dir,
             pairs,
+            pkg_pairs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -14,6 +14,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
+from app.core.production import _format_cue_ts_filename, _sanitize_output_stem
 from app.db.models import ModelRecord, VoiceProfile
 from app.main import create_app
 from app.media.srt_ops import parse_srt, serialize_srt
@@ -62,6 +63,13 @@ def test_srt_parse_and_serialize() -> None:
     rt = parse_srt(serialize_srt(entries))
     assert len(rt) == 2
     assert rt[1].end_sec == 5.25
+
+
+def test_dub_filename_sanitizers() -> None:
+    assert _sanitize_output_stem("CON.srt") == "CON_"
+    assert _sanitize_output_stem('Tập 01: Giới/thiệu?.srt') == "Tập 01 Giới thiệu"
+    assert _format_cue_ts_filename(0.2) == "00-00-00.200"
+    assert _format_cue_ts_filename(3661.5) == "01-01-01.500"
 
 
 def _setup_mock_engine(tmp_path: Path) -> tuple[Settings, Path]:
@@ -159,10 +167,23 @@ async def test_production_dialogue_srt_batch_audiobook_and_mcp(
         dub_data = dub_res.json()
         assert dub_data["cues_count"] == 2
         assert dub_data["download_filename"] == "tap-01.wav"
+        assert dub_data["folder_name"] == "tap-01"
+        assert dub_data["package_download_filename"] == "tap-01.zip"
         assert dub_data["timing_report"][0]["tempo"] > 1.0
         assert Path(dub_data["audio_path"]).is_file()
 
-        # 2b. Batch ZIP bundle for completed dubbing outputs + path traversal guard
+        pack_zip_path = cfg.outputs_dir / dub_data["package_zip_filename"]
+        assert pack_zip_path.is_file()
+        with zipfile.ZipFile(pack_zip_path, "r") as zf:
+            assert sorted(zf.namelist()) == [
+                "tap-01/cues/001_00-00-00.200_00-00-01.000.wav",
+                "tap-01/cues/002_00-00-01.500_00-00-02.500.wav",
+                "tap-01/tap-01.wav",
+            ]
+        pack_dl_res = await client.get(dub_data["package_zip_url"])
+        assert pack_dl_res.status_code == 200
+
+        # 2b. Batch ZIP bundle for completed dubbing outputs & packages + path traversal guard
         zip_bundle_res = await client.post(
             "/api/v1/dubbing/bundle-zip",
             json={
@@ -180,6 +201,34 @@ async def test_production_dialogue_srt_batch_audiobook_and_mcp(
         with zipfile.ZipFile(bundle_zip_path, "r") as zf:
             assert sorted(zf.namelist()) == ["tap-01 (2).wav", "tap-01.wav"]
 
+        pkg_bundle_res = await client.post(
+            "/api/v1/dubbing/bundle-zip",
+            json={
+                "packages": [
+                    {
+                        "package_zip_filename": dub_data["package_zip_filename"],
+                        "folder_name": "tap-01",
+                    },
+                    {
+                        "package_zip_filename": dub_data["package_zip_filename"],
+                        "folder_name": "tap-01",
+                    },
+                ]
+            },
+        )
+        assert pkg_bundle_res.status_code == 200
+        pkg_bundle_body = pkg_bundle_res.json()
+        assert pkg_bundle_body["count"] == 6
+        with zipfile.ZipFile(cfg.outputs_dir / pkg_bundle_body["filename"], "r") as zf:
+            assert sorted(zf.namelist()) == [
+                "tap-01 (2)/cues/001_00-00-00.200_00-00-01.000.wav",
+                "tap-01 (2)/cues/002_00-00-01.500_00-00-02.500.wav",
+                "tap-01 (2)/tap-01.wav",
+                "tap-01/cues/001_00-00-00.200_00-00-01.000.wav",
+                "tap-01/cues/002_00-00-01.500_00-00-02.500.wav",
+                "tap-01/tap-01.wav",
+            ]
+
         zip_dl_res = await client.get(bundle_body["zip_url"])
         assert zip_dl_res.status_code == 200
 
@@ -188,6 +237,12 @@ async def test_production_dialogue_srt_batch_audiobook_and_mcp(
             json={"files": [{"output_filename": "../secret.wav", "archive_name": "x.wav"}]},
         )
         assert bad_zip_res.status_code == 400
+
+        bad_pkg_res = await client.post(
+            "/api/v1/dubbing/bundle-zip",
+            json={"packages": [{"package_zip_filename": "../evil.zip", "folder_name": "evil"}]},
+        )
+        assert bad_pkg_res.status_code == 400
 
         # 3. Batch CSV + ZIP bundle
         batch_res = await client.post(

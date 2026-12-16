@@ -21,6 +21,7 @@ tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2.4.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }

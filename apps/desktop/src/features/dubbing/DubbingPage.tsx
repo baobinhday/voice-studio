@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Button,
   Chip,
@@ -15,6 +15,7 @@ import {
   toast,
 } from "@heroui/react";
 import {
+  Archive,
   Captions,
   Check,
   Download,
@@ -43,8 +44,10 @@ import {
   formatBytes,
   type InstalledModel,
   isTauriRuntime,
+  type ModelPresetVoice,
   type ModelVoicesResponse,
   saveEngineFilesToFolder,
+  saveEngineZipToFolder,
   type SrtEntryItem,
   tauriInvoke,
   transcribeLocalMediaPath,
@@ -267,6 +270,7 @@ function createSampleQueueItem(locale: Locale): DubQueueItem {
     rawSrtText: SAMPLE_CUES[locale].raw,
     cues: SAMPLE_CUES[locale].entries.map((item) => ({ ...item })),
     video: null,
+    modelId: null,
     voiceId: null,
     status: "idle",
     error: null,
@@ -394,43 +398,66 @@ export function DubbingPage() {
     null;
   const activeModelId = activeModel?.id ?? "";
 
-  const modelVoicesQuery = useQuery({
-    queryKey: ["model-voices", activeModelId],
-    queryFn: () => apiFetch<ModelVoicesResponse>(`/api/v1/models/${activeModelId}/voices`),
-    enabled: Boolean(activeModelId),
+  const neededModelIds = Array.from(
+    new Set(
+      [activeModelId, ...queueItems.map((item) => item.modelId)].filter(
+        (id): id is string => Boolean(id),
+      ),
+    ),
+  );
+  const modelVoiceQueries = useQueries({
+    queries: neededModelIds.map((mId) => ({
+      queryKey: ["model-voices", mId],
+      queryFn: () => apiFetch<ModelVoicesResponse>(`/api/v1/models/${mId}/voices`),
+    })),
   });
-  const presetVoices = modelVoicesQuery.data?.voices ?? [];
+  const presetVoicesByModel: Record<string, ModelPresetVoice[]> = {};
+  const loadedModelVoiceSet = new Set<string>();
+  neededModelIds.forEach((mId, idx) => {
+    const q = modelVoiceQueries[idx];
+    if (q?.data?.voices) presetVoicesByModel[mId] = q.data.voices;
+    if (q?.isSuccess) loadedModelVoiceSet.add(mId);
+  });
+  const loadedVoiceSignature = neededModelIds
+    .map((mId, idx) => `${mId}:${modelVoiceQueries[idx]?.isSuccess ? modelVoiceQueries[idx]?.dataUpdatedAt : 0}`)
+    .join("|");
+  const activeVoicesIdx = neededModelIds.indexOf(activeModelId);
+  const isLoadingActiveVoices =
+    activeVoicesIdx >= 0 ? Boolean(modelVoiceQueries[activeVoicesIdx]?.isFetching) : false;
+  const presetVoices = presetVoicesByModel[activeModelId] ?? [];
   const voices = voicesQuery.data?.voices ?? [];
 
   useEffect(() => {
-    if (!modelVoicesQuery.isSuccess) return;
-    const validPresetIds = new Set(presetVoices.map((pv) => pv.id));
-    const isStalePreset = (val: string | null | undefined) =>
-      Boolean(
-        val && val.startsWith("preset:") && !validPresetIds.has(val.slice("preset:".length)),
-      );
-
-    if (isStalePreset(defaultVoiceId)) {
-      setDefaultVoiceId("");
+    const activePresets = presetVoicesByModel[activeModelId];
+    if (activeModelId && loadedModelVoiceSet.has(activeModelId) && defaultVoiceId.startsWith("preset:")) {
+      const validActiveIds = new Set((activePresets ?? []).map((pv) => pv.id));
+      if (!validActiveIds.has(defaultVoiceId.slice("preset:".length))) {
+        setDefaultVoiceId("");
+      }
     }
     setQueueItems((prev) => {
       let changed = false;
       const next = prev.map((item) => {
-        const itemStale = isStalePreset(item.voiceId);
-        const cuesHaveStale = item.cues.some((c) => isStalePreset(c.voice_id));
+        const effModelId = item.modelId || activeModelId;
+        if (!effModelId || !loadedModelVoiceSet.has(effModelId)) return item;
+        const validIds = new Set((presetVoicesByModel[effModelId] ?? []).map((pv) => pv.id));
+        const isStale = (val: string | null | undefined) =>
+          Boolean(val && val.startsWith("preset:") && !validIds.has(val.slice("preset:".length)));
+        const itemStale = isStale(item.voiceId);
+        const cuesHaveStale = item.cues.some((c) => isStale(c.voice_id));
         if (!itemStale && !cuesHaveStale) return item;
         changed = true;
         return {
           ...item,
           voiceId: itemStale ? null : item.voiceId,
           cues: cuesHaveStale
-            ? item.cues.map((c) => (isStalePreset(c.voice_id) ? { ...c, voice_id: null } : c))
+            ? item.cues.map((c) => (isStale(c.voice_id) ? { ...c, voice_id: null } : c))
             : item.cues,
         };
       });
       return changed ? next : prev;
     });
-  }, [activeModelId, defaultVoiceId, modelVoicesQuery.isSuccess, presetVoices]);
+  }, [activeModelId, defaultVoiceId, loadedVoiceSignature]);
 
   useEffect(() => {
     const target = SAMPLE_CUES[locale];
@@ -489,6 +516,7 @@ export function DubbingPage() {
           rawSrtText: consumed,
           cues: entries,
           video: null,
+          modelId: null,
           voiceId: null,
           status: "idle",
           error: null,
@@ -524,6 +552,7 @@ export function DubbingPage() {
             rawSrtText: text,
             cues: entries,
             video: null,
+            modelId: null,
             voiceId: null,
             status: entries.length > 0 ? "idle" : "error",
             error: entries.length > 0 ? null : t("dubEmptyCues"),
@@ -621,8 +650,8 @@ export function DubbingPage() {
           (item.id !== resolvedActiveId || viewMode === "cues") && activeCues.length > 0
             ? activeCues
             : null,
-        default_model_id: activeModelId || null,
-        default_voice_id: item.voiceId || defaultVoiceId || null,
+        default_model_id: getEffectiveModelId(item) || null,
+        default_voice_id: item.voiceId || getItemInheritedVoiceId(item) || null,
         time_stretch: timeStretch,
         max_speedup: maxSpeedup,
         normalize_lufs: normalizeLufs ? -16.0 : null,
@@ -774,12 +803,23 @@ export function DubbingPage() {
           item.status === "done" && Boolean(item.result?.filename),
       );
       if (doneItems.length === 0) throw new Error("No finished files to export");
-      const bundled = await bundleDubbingZip(
-        doneItems.map((item) => ({
-          output_filename: item.result.filename!,
-          archive_name: item.result.download_filename || item.result.filename!,
-        })),
-      );
+      const allHavePackages = doneItems.every((item) => Boolean(item.result.package_zip_filename));
+      const bundled = allHavePackages
+        ? await bundleDubbingZip({
+            packages: doneItems.map((item) => ({
+              package_zip_filename: item.result.package_zip_filename!,
+              folder_name:
+                item.result.folder_name ||
+                item.name.replace(/\.srt$/i, "").trim() ||
+                "dubbed",
+            })),
+          })
+        : await bundleDubbingZip({
+            files: doneItems.map((item) => ({
+              output_filename: item.result.filename!,
+              archive_name: item.result.download_filename || item.result.filename!,
+            })),
+          });
       await downloadEngineFile(`${baseUrl}${bundled.zip_url}`, bundled.filename);
     },
     onError: (err: Error) => {
@@ -794,14 +834,29 @@ export function DubbingPage() {
           item.status === "done" && Boolean(item.result?.audio_url),
       );
       if (doneItems.length === 0) throw new Error("No finished files to export");
-      const res = await saveEngineFilesToFolder(
-        doneItems.map((item) => ({
-          url: `${baseUrl}${item.result.video_url || item.result.audio_url}`,
-          filename: item.result.download_filename || item.result.filename || "dubbed.wav",
-        })),
-      );
+      const allHavePackages = doneItems.every((item) => Boolean(item.result.package_zip_filename));
+      let res: { saved: boolean; folder: string | null; count: number };
+      if (allHavePackages) {
+        const bundled = await bundleDubbingZip({
+          packages: doneItems.map((item) => ({
+            package_zip_filename: item.result.package_zip_filename!,
+            folder_name:
+              item.result.folder_name ||
+              item.name.replace(/\.srt$/i, "").trim() ||
+              "dubbed",
+          })),
+        });
+        res = await saveEngineZipToFolder(`${baseUrl}${bundled.zip_url}`);
+      } else {
+        res = await saveEngineFilesToFolder(
+          doneItems.map((item) => ({
+            url: `${baseUrl}${item.result.video_url || item.result.audio_url}`,
+            filename: item.result.download_filename || item.result.filename || "dubbed.wav",
+          })),
+        );
+      }
       if (res.saved && res.folder) {
-        toast.success(t("dubQueueSavedFolderToast").replace("{count}", String(res.count)), {
+        toast.success(t("dubQueueSavedFolderToast").replace("{count}", String(doneItems.length)), {
           description: res.folder,
         });
         tauriInvoke("open_folder", { path: res.folder }).catch(() => {});
@@ -816,18 +871,20 @@ export function DubbingPage() {
   const previewCueMut = useMutation({
     mutationFn: async ({
       cue,
-      itemVoiceId,
+      modelId,
+      voiceId,
     }: {
       cue: SrtEntryItem;
-      itemVoiceId: string | null;
+      modelId: string;
+      voiceId: string | null;
     }) => {
-      if (!activeModelId) throw new Error(t("noTtsModels"));
+      if (!modelId) throw new Error(t("noTtsModels"));
       setPreviewingCueIndex(cue.index);
       return apiFetch<{ audio_url: string }>("/api/v1/tts/generate", {
         method: "POST",
         body: JSON.stringify({
-          model_id: activeModelId,
-          voice_id: cue.voice_id || itemVoiceId || defaultVoiceId || null,
+          model_id: modelId,
+          voice_id: voiceId,
           text: cue.text,
           speed: cue.speed ?? 1.0,
         }),
@@ -881,28 +938,71 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
   return { byIndex, onTime, spedUp, drifted };
 }
 
-  const resolveVoiceDisplayName = (voiceVal: string | null): string | null => {
+  const getEffectiveModelId = (item: DubQueueItem): string => item.modelId || activeModelId;
+
+  const getItemPresetVoices = (item: DubQueueItem): ModelPresetVoice[] =>
+    presetVoicesByModel[getEffectiveModelId(item)] ?? [];
+
+  const getItemInheritedVoiceId = (item: DubQueueItem): string => {
+    if (!item.modelId || item.modelId === activeModelId) return defaultVoiceId;
+    return defaultVoiceId.startsWith("preset:") ? "" : defaultVoiceId;
+  };
+
+  const resolveVoiceDisplayName = (
+    voiceVal: string | null,
+    modelPresets: ModelPresetVoice[] = presetVoices,
+  ): string | null => {
     if (!voiceVal) return null;
     if (voiceVal.startsWith("preset:")) {
       const rawId = voiceVal.slice("preset:".length);
-      return presetVoices.find((pv) => pv.id === rawId)?.name ?? null;
+      return modelPresets.find((pv) => pv.id === rawId)?.name ?? null;
     }
     return voices.find((v) => v.id === voiceVal)?.name ?? null;
   };
 
-  const defaultVoiceName = resolveVoiceDisplayName(defaultVoiceId);
+  const inheritModelLabel = activeModel
+    ? t("dubModelInheritNamed").replace("{model}", shortRepoName(activeModel.hf_repo_id))
+    : t("dubModelInherit");
 
-  const inheritVoiceLabel = defaultVoiceName
-    ? t("abChapterVoiceInheritNamed").replace("{voice}", defaultVoiceName)
-    : t("dubCueVoiceInherit");
-
-  const getCueInheritVoiceLabel = (item: DubQueueItem): string => {
-    const inheritedName = resolveVoiceDisplayName(item.voiceId || defaultVoiceId);
+  const getItemInheritVoiceLabel = (item: DubQueueItem): string => {
+    const inheritedName = resolveVoiceDisplayName(
+      getItemInheritedVoiceId(item),
+      getItemPresetVoices(item),
+    );
     return inheritedName
       ? t("abChapterVoiceInheritNamed").replace("{voice}", inheritedName)
       : t("dubCueVoiceInherit");
   };
 
+  const getCueInheritVoiceLabel = (item: DubQueueItem): string => {
+    const inheritedName = resolveVoiceDisplayName(
+      item.voiceId || getItemInheritedVoiceId(item),
+      getItemPresetVoices(item),
+    );
+    return inheritedName
+      ? t("abChapterVoiceInheritNamed").replace("{voice}", inheritedName)
+      : t("dubCueVoiceInherit");
+  };
+
+  const handleChangeItemModel = (itemId: string, nextModelId: string | null) => {
+    updateQueueItem(itemId, (prev) => {
+      const prevEffective = prev.modelId || activeModelId;
+      const nextEffective = nextModelId || activeModelId;
+      if (prevEffective === nextEffective) {
+        return { ...prev, modelId: nextModelId };
+      }
+      return {
+        ...prev,
+        modelId: nextModelId,
+        voiceId: prev.voiceId?.startsWith("preset:") ? null : prev.voiceId,
+        cues: prev.cues.map((c) =>
+          c.voice_id?.startsWith("preset:") ? { ...c, voice_id: null } : c,
+        ),
+      };
+    });
+  };
+
+  const customModelFileCount = queueItems.filter((item) => Boolean(item.modelId)).length;
   const customVoiceCueCount = cues.filter((c) => Boolean(c.voice_id)).length;
   const customVoiceFileCount = queueItems.filter(
     (item) => Boolean(item.voiceId) || item.cues.some((c) => Boolean(c.voice_id)),
@@ -967,26 +1067,50 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
             )}
           </div>
 
-          {res.is_video && (
-            <Button
-              variant="primary"
-              size="sm"
-              onPress={() =>
-                downloadEngineFile(
-                  `${baseUrl}${res.video_url || res.audio_url}`,
-                  res.download_filename || res.filename || "dubbed.mp4",
-                ).catch((err) => {
-                  toast.danger(t("toastErrorTitle"), {
-                    description: err instanceof Error ? err.message : String(err),
-                    timeout: 6000,
-                  });
-                })
-              }
-            >
-              <Download className="h-4 w-4" />
-              {t("dubDownloadVideoBtn")}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {res.package_zip_url && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onPress={() =>
+                  downloadEngineFile(
+                    `${baseUrl}${res.package_zip_url}`,
+                    res.package_download_filename ||
+                      `${res.folder_name || "dubbed"}.zip`,
+                  ).catch((err) => {
+                    toast.danger(t("toastErrorTitle"), {
+                      description: err instanceof Error ? err.message : String(err),
+                      timeout: 6000,
+                    });
+                  })
+                }
+              >
+                <Archive className="h-3.5 w-3.5" />
+                {t("dubDownloadPackageZipBtn")}
+              </Button>
+            )}
+
+            {res.is_video && (
+              <Button
+                variant="primary"
+                size="sm"
+                onPress={() =>
+                  downloadEngineFile(
+                    `${baseUrl}${res.video_url || res.audio_url}`,
+                    res.download_filename || res.filename || "dubbed.mp4",
+                  ).catch((err) => {
+                    toast.danger(t("toastErrorTitle"), {
+                      description: err instanceof Error ? err.message : String(err),
+                      timeout: 6000,
+                    });
+                  })
+                }
+              >
+                <Download className="h-4 w-4" />
+                {t("dubDownloadVideoBtn")}
+              </Button>
+            )}
+          </div>
         </div>
 
         {res.is_video ? (
@@ -1196,7 +1320,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             value={entry.voice_id ?? "__inherit__"}
                             defaultOptionValue="__inherit__"
                             defaultOptionLabel={getCueInheritVoiceLabel(item)}
-                            inheritedVoiceValue={item.voiceId || defaultVoiceId}
+                            inheritedVoiceValue={item.voiceId || getItemInheritedVoiceId(item)}
                             onChange={(val) => {
                               if (cuePos === -1) return;
                               updateQueueItem(item.id, (prev) => {
@@ -1208,8 +1332,8 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                                 return { ...prev, cues: next };
                               });
                             }}
-                            modelId={activeModelId}
-                            presetVoices={presetVoices}
+                            modelId={getEffectiveModelId(item)}
+                            presetVoices={getItemPresetVoices(item)}
                             savedVoices={voices}
                           />
 
@@ -1217,7 +1341,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             isIconOnly
                             variant="secondary"
                             aria-label={t("dubPreviewCue")}
-                            isDisabled={!activeModelId || !entry.text.trim()}
+                            isDisabled={!getEffectiveModelId(item) || !entry.text.trim()}
                             isPending={previewCueMut.isPending && isPlayingThis}
                             onPress={() => {
                               if (isPlayingThis && previewAudioRef.current && !previewAudioRef.current.paused) {
@@ -1225,7 +1349,15 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                                 setPreviewingCueIndex(null);
                                 return;
                               }
-                              previewCueMut.mutate({ cue: entry, itemVoiceId: item.voiceId });
+                              previewCueMut.mutate({
+                                cue: entry,
+                                modelId: getEffectiveModelId(item),
+                                voiceId:
+                                  entry.voice_id ||
+                                  item.voiceId ||
+                                  getItemInheritedVoiceId(item) ||
+                                  null,
+                              });
                             }}
                           >
                             {isPlayingThis && !previewCueMut.isPending ? (
@@ -1406,11 +1538,14 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               dubProgress={dubProgress}
               isBundlingZip={downloadAllZipMut.isPending}
               isSavingFolder={saveAllFolderMut.isPending}
-              modelId={activeModelId}
-              defaultVoiceId={defaultVoiceId}
-              inheritVoiceLabel={inheritVoiceLabel}
-              presetVoices={presetVoices}
+              ttsModels={ttsModels}
+              defaultModelId={activeModelId}
+              inheritModelLabel={inheritModelLabel}
               savedVoices={voices}
+              getItemPresetVoices={getItemPresetVoices}
+              getItemInheritedVoiceId={getItemInheritedVoiceId}
+              getItemInheritVoiceLabel={getItemInheritVoiceLabel}
+              onChangeItemModel={handleChangeItemModel}
               onChangeItemVoice={(itemId, voiceId) =>
                 updateQueueItem(itemId, (item) => ({ ...item, voiceId }))
               }
@@ -1424,10 +1559,14 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               }}
               renderExpandedContent={(item) => renderItemWorkbench(item, true)}
               onDownloadItem={(item) => {
-                if (!item.result) return;
-                const url = `${baseUrl}${item.result.video_url || item.result.audio_url}`;
-                const name =
-                  item.result.download_filename || item.result.filename || "dubbed.wav";
+                const res = item.result;
+                if (!res) return;
+                const url = res.package_zip_url
+                  ? `${baseUrl}${res.package_zip_url}`
+                  : `${baseUrl}${res.video_url || res.audio_url}`;
+                const name = res.package_zip_url
+                  ? res.package_download_filename || `${res.folder_name || "dubbed"}.zip`
+                  : res.download_filename || res.filename || "dubbed.wav";
                 downloadEngineFile(url, name).catch((err) => {
                   toast.danger(t("toastErrorTitle"), {
                     description: err instanceof Error ? err.message : String(err),
@@ -1516,6 +1655,58 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 </Select.Popover>
               </Select>
 
+              {queueItems.length > 1 &&
+                (customModelFileCount > 0 ? (
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    onPress={() => {
+                      setQueueItems((prev) =>
+                        prev.map((item) => {
+                          if (!item.modelId) return item;
+                          const changedModel = item.modelId !== activeModelId;
+                          return {
+                            ...item,
+                            modelId: null,
+                            voiceId:
+                              changedModel && item.voiceId?.startsWith("preset:")
+                                ? null
+                                : item.voiceId,
+                            cues: changedModel
+                              ? item.cues.map((c) =>
+                                  c.voice_id?.startsWith("preset:")
+                                    ? { ...c, voice_id: null }
+                                    : c,
+                                )
+                              : item.cues,
+                          };
+                        }),
+                      );
+                      toast.success(
+                        t("dubAppliedModelAllFilesToast").replace(
+                          "{count}",
+                          String(queueItems.length),
+                        ),
+                      );
+                    }}
+                  >
+                    {t("dubApplyModelAllFilesBtn").replace(
+                      "{count}",
+                      String(customModelFileCount),
+                    )}
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
+                    <Check className="h-3.5 w-3.5 shrink-0 text-success" />
+                    <span>
+                      {t("dubAllFilesFollowDefaultModel").replace(
+                        "{count}",
+                        String(queueItems.length),
+                      )}
+                    </span>
+                  </div>
+                ))}
+
               <VoiceProfilePicker
                 variant="card"
                 label={t("selectVoice")}
@@ -1524,7 +1715,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 modelId={activeModelId}
                 presetVoices={presetVoices}
                 savedVoices={voices}
-                isLoadingVoices={modelVoicesQuery.isFetching}
+                isLoadingVoices={isLoadingActiveVoices}
               />
 
               {queueItems.length > 1 ? (

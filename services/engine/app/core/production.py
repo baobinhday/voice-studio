@@ -8,8 +8,9 @@ import binascii
 import csv
 import io
 import re
+import shutil
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -232,6 +233,16 @@ async def render_dialogue_pipeline(
 
 
 _UNSAFE_STEM_CHARS_RE = re.compile(r'[\x00-\x1f/\\:*?"<>|]+')
+_WIN_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 
 def _sanitize_output_stem(raw: str | None) -> str:
@@ -241,7 +252,46 @@ def _sanitize_output_stem(raw: str | None) -> str:
         text = text[:-4]
     cleaned = _UNSAFE_STEM_CHARS_RE.sub(" ", text)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned[:100].strip()
+    cleaned = cleaned[:100].strip(" .")
+    if cleaned.upper() in _WIN_RESERVED_NAMES:
+        return f"{cleaned}_"
+    return cleaned
+
+
+def _format_cue_ts_filename(sec: float) -> str:
+    """Format seconds as filesystem-safe HH-MM-SS.mmm without colons."""
+    total_ms = round(max(0.0, float(sec)) * 1000)
+    hrs, rem = divmod(total_ms, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hrs:02d}-{mins:02d}-{secs:02d}.{ms:03d}"
+
+
+def _build_cue_filename(
+    index: int,
+    start_sec: float,
+    end_sec: float,
+    ext: str,
+    pad_width: int,
+) -> str:
+    """Build cross-platform safe per-cue filename: 001_00-00-00.200_00-00-01.000.wav."""
+    return (
+        f"{index:0{pad_width}d}_"
+        f"{_format_cue_ts_filename(start_sec)}_"
+        f"{_format_cue_ts_filename(end_sec)}.{ext}"
+    )
+
+
+def _deduplicate_folder_name(raw_folder: str, seen: set[str]) -> str:
+    """Sanitize and deduplicate top-level archive folder names case-insensitively."""
+    base = _sanitize_output_stem(raw_folder) or "dubbed"
+    candidate = base
+    counter = 2
+    while candidate.lower() in seen:
+        candidate = f"{base} ({counter})"
+        counter += 1
+    seen.add(candidate.lower())
+    return candidate
 
 
 def _deduplicate_archive_name(raw_name: str, seen: set[str]) -> str:
@@ -258,34 +308,94 @@ def _deduplicate_archive_name(raw_name: str, seen: set[str]) -> str:
     return candidate
 
 
-def bundle_outputs_zip(outputs_dir: Path, files: list[tuple[str, str]]) -> dict[str, Any]:
-    """Package validated generated outputs inside outputs_dir into a ZIP archive."""
-    if not files:
-        raise ValueError("Provide at least one output file to bundle")
+def _deduplicate_archive_path(raw_path: str, seen: set[str]) -> str:
+    """Deduplicate a nested POSIX archive path case-insensitively."""
+    posix = PurePosixPath(raw_path)
+    parent = "" if str(posix.parent) in ("", ".") else f"{posix.parent.as_posix()}/"
+    safe_leaf = _UNSAFE_STEM_CHARS_RE.sub("_", posix.name.strip() or "output.wav")
+    stem = PurePosixPath(safe_leaf).stem or "output"
+    suffix = PurePosixPath(safe_leaf).suffix
+    candidate = f"{parent}{safe_leaf}"
+    counter = 2
+    while candidate.lower() in seen:
+        candidate = f"{parent}{stem} ({counter}){suffix}"
+        counter += 1
+    seen.add(candidate.lower())
+    return candidate
+
+
+def _resolve_output_child(resolved_root: Path, filename: str) -> Path:
+    raw = (filename or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise ValueError(f"Invalid output filename '{filename}'")
+    target = (resolved_root / raw).resolve()
+    if target.parent != resolved_root or not target.is_file():
+        raise ValueError(f"Output file not found: {raw}")
+    return target
+
+
+def bundle_outputs_zip(
+    outputs_dir: Path,
+    files: list[tuple[str, str]] | None = None,
+    packages: list[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Package generated outputs or per-SRT package ZIPs inside outputs_dir into a master ZIP."""
+    file_entries = files or []
+    pkg_entries = packages or []
+    if not file_entries and not pkg_entries:
+        raise ValueError("Provide at least one output file or package to bundle")
 
     resolved_root = outputs_dir.resolve()
     resolved_pairs: list[tuple[Path, str]] = []
     seen_names: set[str] = set()
-    for output_filename, archive_name in files:
-        raw_out = (output_filename or "").strip()
-        if not raw_out or "/" in raw_out or "\\" in raw_out or ".." in raw_out:
-            raise ValueError(f"Invalid output filename '{output_filename}'")
-        target = (resolved_root / raw_out).resolve()
-        if target.parent != resolved_root or not target.is_file():
-            raise ValueError(f"Output file not found: {raw_out}")
-        safe_arc = _deduplicate_archive_name(archive_name or raw_out, seen_names)
+    for output_filename, archive_name in file_entries:
+        target = _resolve_output_child(resolved_root, output_filename)
+        safe_arc = _deduplicate_archive_name(archive_name or output_filename, seen_names)
         resolved_pairs.append((target, safe_arc))
+
+    resolved_packages: list[tuple[Path, str]] = []
+    seen_folders: set[str] = set()
+    for pkg_filename, folder_name in pkg_entries:
+        target_zip = _resolve_output_child(resolved_root, pkg_filename)
+        safe_folder = _deduplicate_folder_name(folder_name or Path(pkg_filename).stem, seen_folders)
+        resolved_packages.append((target_zip, safe_folder))
 
     zip_filename = f"dubbing_batch_{uuid4().hex[:8]}.zip"
     zip_path = resolved_root / zip_filename
+    seen_paths: set[str] = {name.lower() for _, name in resolved_pairs}
+    written_count = 0
+
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for src_path, arc_name in resolved_pairs:
             zf.write(src_path, arcname=arc_name)
+            written_count += 1
+
+        for src_zip, top_folder in resolved_packages:
+            with zipfile.ZipFile(src_zip, "r") as inner_zf:
+                for info in inner_zf.infolist():
+                    if info.is_dir():
+                        continue
+                    posix_parts = [p for p in PurePosixPath(info.filename).parts if p not in ("", ".")]
+                    if not posix_parts or any(
+                        p == ".." or ":" in p or "\\" in p or p.startswith("/")
+                        for p in posix_parts
+                    ):
+                        raise ValueError(f"Unsafe entry in package '{src_zip.name}'")
+                    rel_parts = posix_parts[1:] if len(posix_parts) >= 2 else posix_parts
+                    arc_path = _deduplicate_archive_path(
+                        f"{top_folder}/{'/'.join(rel_parts)}",
+                        seen_paths,
+                    )
+                    dst_info = zipfile.ZipInfo(arc_path, date_time=info.date_time)
+                    dst_info.compress_type = zipfile.ZIP_DEFLATED
+                    with inner_zf.open(info, "r") as src_stream, zf.open(dst_info, "w") as dst_stream:
+                        shutil.copyfileobj(src_stream, dst_stream)
+                    written_count += 1
 
     return {
         "filename": zip_filename,
         "zip_url": f"/api/v1/outputs/{zip_filename}",
-        "count": len(resolved_pairs),
+        "count": written_count,
     }
 
 
@@ -315,6 +425,8 @@ async def dub_srt_pipeline(
     work_id = uuid4().hex[:10]
     filename = f"dubbed_{work_id}.{output_format}"
     final_path = state.settings.outputs_dir / filename
+    package_zip_filename = f"dubbed_{work_id}_pack.zip"
+    package_zip_path = state.settings.outputs_dir / package_zip_filename
     raw_wav = state.settings.outputs_dir / f".dub_raw_{work_id}.wav"
     mastered_wav: Path | None = None
     job_holder: dict[str, str] = {}
@@ -438,9 +550,60 @@ async def dub_srt_pipeline(
             output_url = f"/api/v1/outputs/{filename}"
             safe_stem = _sanitize_output_stem(output_stem)
             download_filename = f"{safe_stem}.{output_format}" if safe_stem else filename
+            folder_name = safe_stem or Path(filename).stem
+            package_download_filename = f"{folder_name}.zip"
+            cue_format: Literal["wav", "mp3", "flac"] = (
+                "wav" if output_format == "mp4" else output_format
+            )
+            pad_width = max(3, len(str(max((c.index for c in cues), default=1))))
+
+            seen_cue_names: set[str] = set()
+            cue_arc_pairs: list[tuple[Path, str]] = []
+            for cue_idx, cue_info in enumerate(assembled_cues):
+                src_wav = Path(cue_info["wav_path"])
+                if cue_format == "wav":
+                    cue_export_path = src_wav
+                else:
+                    cue_export_path = (
+                        state.settings.outputs_dir
+                        / f".dub_cue_exp_{work_id}_{cue_idx}.{cue_format}"
+                    )
+                    temp_paths.append(cue_export_path)
+                    await asyncio.to_thread(
+                        convert_wav_to_format,
+                        src_wav,
+                        cue_format,
+                        cue_export_path,
+                    )
+                raw_cue_name = _build_cue_filename(
+                    int(cue_info["index"]),
+                    float(cue_info["start_sec"]),
+                    float(cue_info["end_sec"]),
+                    cue_format,
+                    pad_width,
+                )
+                safe_cue_name = _deduplicate_archive_name(raw_cue_name, seen_cue_names)
+                cue_arc_pairs.append((cue_export_path, f"{folder_name}/cues/{safe_cue_name}"))
+
+            def _write_package_zip() -> None:
+                with zipfile.ZipFile(
+                    package_zip_path,
+                    "w",
+                    compression=zipfile.ZIP_DEFLATED,
+                ) as zf:
+                    zf.write(final_path, arcname=f"{folder_name}/{download_filename}")
+                    for src_path, arc_name in cue_arc_pairs:
+                        zf.write(src_path, arcname=arc_name)
+
+            await asyncio.to_thread(_write_package_zip)
+
             return {
                 "filename": filename,
                 "download_filename": download_filename,
+                "folder_name": folder_name,
+                "package_zip_filename": package_zip_filename,
+                "package_zip_url": f"/api/v1/outputs/{package_zip_filename}",
+                "package_download_filename": package_download_filename,
                 "audio_path": str(final_path),
                 "audio_url": output_url,
                 "is_video": output_format == "mp4",
@@ -452,6 +615,7 @@ async def dub_srt_pipeline(
             }
         except BaseException:
             final_path.unlink(missing_ok=True)
+            package_zip_path.unlink(missing_ok=True)
             raise
         finally:
             raw_wav.unlink(missing_ok=True)

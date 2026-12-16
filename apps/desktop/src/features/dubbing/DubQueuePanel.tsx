@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { Button, Chip, Spinner } from "@heroui/react";
+import { Button, Chip, ListBox, Select, Spinner } from "@heroui/react";
 import {
   Archive,
   ChevronRight,
@@ -15,12 +15,18 @@ import { useT } from "../../app/i18n";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   type DubTimingReportItem,
+  type InstalledModel,
   isTauriRuntime,
   type ModelPresetVoice,
   type ProductionJobProgress,
   type SrtEntryItem,
   type VoiceProfile,
 } from "../../lib/api";
+
+function shortRepoName(repoId: string): string {
+  const parts = repoId.split("/");
+  return parts[parts.length - 1] || repoId;
+}
 
 export interface LocalVideoFile {
   path: string;
@@ -34,6 +40,11 @@ export interface DubbingResult {
   is_video?: boolean;
   filename?: string;
   download_filename?: string;
+  folder_name?: string;
+  package_zip_filename?: string;
+  package_zip_url?: string;
+  package_download_filename?: string;
+  cues_count?: number;
   duration_sec: number;
   timing_report: DubTimingReportItem[];
 }
@@ -46,6 +57,7 @@ export interface DubQueueItem {
   rawSrtText: string;
   cues: SrtEntryItem[];
   video: LocalVideoFile | null;
+  modelId: string | null;
   voiceId: string | null;
   status: DubQueueStatus;
   error: string | null;
@@ -61,11 +73,14 @@ interface DubQueuePanelProps {
   dubProgress?: ProductionJobProgress;
   isBundlingZip: boolean;
   isSavingFolder: boolean;
-  modelId: string;
-  defaultVoiceId: string;
-  inheritVoiceLabel: string;
-  presetVoices: ModelPresetVoice[];
+  ttsModels: InstalledModel[];
+  defaultModelId: string;
+  inheritModelLabel: string;
   savedVoices: VoiceProfile[];
+  getItemPresetVoices: (item: DubQueueItem) => ModelPresetVoice[];
+  getItemInheritedVoiceId: (item: DubQueueItem) => string;
+  getItemInheritVoiceLabel: (item: DubQueueItem) => string;
+  onChangeItemModel: (itemId: string, modelId: string | null) => void;
   onChangeItemVoice: (itemId: string, voiceId: string | null) => void;
   onToggleExpand: (id: string) => void;
   renderExpandedContent: (item: DubQueueItem) => ReactNode;
@@ -93,11 +108,14 @@ export function DubQueuePanel({
   dubProgress,
   isBundlingZip,
   isSavingFolder,
-  modelId,
-  defaultVoiceId,
-  inheritVoiceLabel,
-  presetVoices,
+  ttsModels,
+  defaultModelId,
+  inheritModelLabel,
   savedVoices,
+  getItemPresetVoices,
+  getItemInheritedVoiceId,
+  getItemInheritVoiceLabel,
+  onChangeItemModel,
   onChangeItemVoice,
   onToggleExpand,
   renderExpandedContent,
@@ -257,6 +275,39 @@ export function DubQueuePanel({
                 </button>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <Select
+                    className="w-40"
+                    variant="secondary"
+                    aria-label={t("selectModel")}
+                    isDisabled={ttsModels.length === 0}
+                    value={item.modelId ?? "__inherit__"}
+                    onChange={(val) =>
+                      onChangeItemModel(item.id, val === "__inherit__" || !val ? null : String(val))
+                    }
+                  >
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        <ListBox.Item id="__inherit__" textValue={inheritModelLabel}>
+                          {inheritModelLabel}
+                          <ListBox.ItemIndicator />
+                        </ListBox.Item>
+                        {ttsModels.map((m) => {
+                          const shortName = shortRepoName(m.hf_repo_id);
+                          return (
+                            <ListBox.Item key={m.id} id={m.id} textValue={shortName}>
+                              {shortName}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          );
+                        })}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
+
                   <VoiceProfilePicker
                     variant="compact"
                     surface="secondary"
@@ -264,13 +315,13 @@ export function DubQueuePanel({
                     label={t("selectVoice")}
                     value={item.voiceId ?? "__inherit__"}
                     defaultOptionValue="__inherit__"
-                    defaultOptionLabel={inheritVoiceLabel}
-                    inheritedVoiceValue={defaultVoiceId}
+                    defaultOptionLabel={getItemInheritVoiceLabel(item)}
+                    inheritedVoiceValue={getItemInheritedVoiceId(item)}
                     onChange={(val) =>
                       onChangeItemVoice(item.id, val === "__inherit__" || !val ? null : val)
                     }
-                    modelId={modelId}
-                    presetVoices={presetVoices}
+                    modelId={item.modelId || defaultModelId}
+                    presetVoices={getItemPresetVoices(item)}
                     savedVoices={savedVoices}
                   />
 
@@ -306,7 +357,7 @@ export function DubQueuePanel({
                       isIconOnly
                       size="sm"
                       variant="ghost"
-                      aria-label={t("downloadAudio")}
+                      aria-label={t("dubDownloadPackageZipBtn")}
                       onPress={() => onDownloadItem(item)}
                       className="h-7 w-7 min-w-7 text-accent"
                     >

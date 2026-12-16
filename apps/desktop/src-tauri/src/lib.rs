@@ -457,6 +457,122 @@ async fn save_files_to_folder(items: Vec<BatchSaveItem>) -> Result<BatchSaveResu
     })
 }
 
+fn sanitize_archive_segment(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\0'..='\x1f' | '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn extract_zip_bytes_to_folder(
+    zip_bytes: &[u8],
+    dest_root: &std::path::Path,
+) -> Result<usize, String> {
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|err| format!("Invalid ZIP archive: {err}"))?;
+    let mut extracted_count: usize = 0;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|err| format!("Failed to read ZIP entry #{idx}: {err}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let enclosed = entry
+            .enclosed_name()
+            .ok_or_else(|| "Unsafe path inside ZIP archive".to_string())?;
+        let mut rel = std::path::PathBuf::new();
+        for component in enclosed.components() {
+            match component {
+                std::path::Component::Normal(seg) => {
+                    let seg_str = seg.to_string_lossy();
+                    let safe_seg = sanitize_archive_segment(&seg_str)
+                        .ok_or_else(|| "Unsafe empty segment inside ZIP archive".to_string())?;
+                    rel.push(safe_seg);
+                }
+                _ => return Err("Unsafe path component inside ZIP archive".to_string()),
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest_root.join(&rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create folder ({}): {err}", parent.display()))?;
+        }
+        let mut out_file = std::fs::File::create(&target)
+            .map_err(|err| format!("failed to create file ({}): {err}", target.display()))?;
+        std::io::copy(&mut entry, &mut out_file)
+            .map_err(|err| format!("failed to extract file ({}): {err}", target.display()))?;
+        extracted_count += 1;
+    }
+
+    Ok(extracted_count)
+}
+
+#[tauri::command]
+async fn save_zip_to_folder(url: String) -> Result<BatchSaveResult, String> {
+    if !is_loopback_http_url(&url) {
+        return Err("Only local Voice Studio engine downloads are permitted".to_string());
+    }
+
+    let folder_opt = tokio::task::spawn_blocking(pick_folder_destination)
+        .await
+        .map_err(|err| err.to_string())??;
+
+    let Some(folder) = folder_opt else {
+        return Ok(BatchSaveResult {
+            saved: false,
+            folder: None,
+            count: 0,
+        });
+    };
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|err| format!("download failed: {err}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download failed: HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|err| format!("failed to read download body: {err}"))?;
+
+    let folder_str = folder.to_string_lossy().to_string();
+    let count = tokio::task::spawn_blocking(move || extract_zip_bytes_to_folder(&bytes, &folder))
+        .await
+        .map_err(|err| err.to_string())??;
+
+    Ok(BatchSaveResult {
+        saved: true,
+        folder: Some(folder_str),
+        count,
+    })
+}
+
 fn pick_media_source(video_only: bool) -> Result<Option<std::path::PathBuf>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -779,6 +895,7 @@ pub fn run() {
             pick_media_file,
             save_file_from_url,
             save_files_to_folder,
+            save_zip_to_folder,
             save_text_file,
             get_dictation_state,
             update_dictation_config,
@@ -802,8 +919,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        deduplicate_batch_filename, is_loopback_http_url, is_safe_external_url,
-        sanitize_download_filename,
+        deduplicate_batch_filename, extract_zip_bytes_to_folder, is_loopback_http_url,
+        is_safe_external_url, sanitize_download_filename,
     };
 
     #[test]
@@ -841,5 +958,52 @@ mod tests {
             deduplicate_batch_filename("../dir/ep01.mp3", &mut seen),
             "ep01 (3).mp3"
         );
+    }
+
+    #[test]
+    fn extracts_zip_folders_and_blocks_zip_slip() {
+        use std::io::Write;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "vs_zip_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut good_buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut good_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("Tập 01/Tập 01.wav", opts).unwrap();
+            zw.write_all(b"merged-audio").unwrap();
+            zw.start_file("Tập 01/cues/001_00-00-00.200_00-00-01.000.wav", opts)
+                .unwrap();
+            zw.write_all(b"cue-audio").unwrap();
+            zw.finish().unwrap();
+        }
+        let extracted = extract_zip_bytes_to_folder(&good_buf, &tmp_dir).unwrap();
+        assert_eq!(extracted, 2);
+        assert_eq!(
+            std::fs::read(tmp_dir.join("Tập 01/Tập 01.wav")).unwrap(),
+            b"merged-audio"
+        );
+        assert_eq!(
+            std::fs::read(tmp_dir.join("Tập 01/cues/001_00-00-00.200_00-00-01.000.wav")).unwrap(),
+            b"cue-audio"
+        );
+
+        let mut evil_buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut evil_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"pwned").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_bytes_to_folder(&evil_buf, &tmp_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
