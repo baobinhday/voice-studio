@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Popover, Spinner, Tooltip, toast } from "@heroui/react";
+import { Button, Chip, Dropdown, Label, Popover, Spinner, Tooltip, toast } from "@heroui/react";
 import {
   Activity,
   AudioLines,
@@ -17,7 +17,7 @@ import {
   Sun,
 } from "lucide-react";
 
-import { SUPPORTED_LOCALES, useT } from "../app/i18n";
+import { type Locale, SUPPORTED_LOCALES, useT } from "../app/i18n";
 import { useNavStore } from "../app/nav";
 import { useThemeStore } from "../app/theme";
 import { AboutModal } from "./AboutModal";
@@ -71,7 +71,6 @@ export function TopNavBar() {
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [metricsOpen, setMetricsOpen] = useState(false);
-  const [langOpen, setLangOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
@@ -509,48 +508,40 @@ export function TopNavBar() {
           </Popover.Content>
         </Popover>
 
-        {/* Quick Language Switcher (Flag Icon + 7-Language Popover) */}
-        <Popover isOpen={langOpen} onOpenChange={setLangOpen}>
-          <Popover.Trigger>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
+        {/* Quick Language Switcher (Flag Icon + 7-Language Dropdown Menu) */}
+        <Dropdown>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("navBarToggleLang")}
+            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 transition-colors hover:bg-surface-secondary"
+          >
+            <LocaleFlag locale={locale} />
+          </Button>
+          <Dropdown.Popover placement="bottom end" className="min-w-[196px]">
+            <Dropdown.Menu
               aria-label={t("navBarToggleLang")}
-              className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 transition-colors hover:bg-surface-secondary"
+              disallowEmptySelection
+              selectionMode="single"
+              selectedKeys={new Set([locale])}
+              onSelectionChange={(keys) => {
+                if (keys !== "all") {
+                  const picked = Array.from(keys)[0];
+                  if (picked) setLocale(String(picked) as Locale);
+                }
+              }}
             >
-              <LocaleFlag locale={locale} />
-            </Button>
-          </Popover.Trigger>
-          <Popover.Content placement="bottom end" className="w-48 p-1.5">
-            <Popover.Dialog className="space-y-0.5">
-              {SUPPORTED_LOCALES.map((item) => {
-                const selected = locale === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setLocale(item.id);
-                      setLangOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      selected
-                        ? "bg-accent/10 font-medium text-accent"
-                        : "text-foreground hover:bg-surface-secondary"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <LocaleFlag locale={item.id} />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
-                  </button>
-                );
-              })}
-            </Popover.Dialog>
-          </Popover.Content>
-        </Popover>
+              {SUPPORTED_LOCALES.map((item) => (
+                <Dropdown.Item key={item.id} id={item.id} textValue={item.label}>
+                  <LocaleFlag locale={item.id} />
+                  <Label>{item.label}</Label>
+                  <Dropdown.ItemIndicator />
+                </Dropdown.Item>
+              ))}
+            </Dropdown.Menu>
+          </Dropdown.Popover>
+        </Dropdown>
 
         {/* Quick Light / Dark Theme Toggle */}
         <Tooltip delay={150}>
