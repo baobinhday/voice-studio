@@ -652,3 +652,12 @@ def test_zerotts_catalog_and_inspector_routing() -> None:
     assert gguf_drv == "onnx-gguf"
 
 
+def test_vieneu_manifest_pins_tokenizers(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    registry = load_driver_registry(cfg)
+    manifest = registry["vieneu-tts"].manifest
+    assert manifest.version == "1.0.2"
+    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["common"]
+
+
