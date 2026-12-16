@@ -29,6 +29,7 @@ from ..core.model_voices import (
 from ..db.models import ModelRecord, SettingRecord
 from ..hf.catalog import (
     FEATURE_BUNDLES,
+    CatalogTaskFilter,
     ModelTaskType,
     compute_model_dependents,
     get_compatible_catalog,
@@ -108,7 +109,7 @@ class InstallBundleRequest(BaseModel):
 @router.get("/hf/catalog")
 async def hf_catalog(
     request: Request,
-    task: Annotated[ModelTaskType | None, Query()] = None,
+    task: Annotated[CatalogTaskFilter | None, Query()] = None,
     smooth_only: bool = Query(default=False),
 ) -> dict[str, object]:
     """Return popular curated models compatible with host hardware."""
@@ -139,7 +140,7 @@ async def hf_bundles(request: Request) -> dict[str, object]:
 async def hf_search(
     request: Request,
     q: str = Query(default=""),
-    task: Annotated[ModelTaskType | None, Query()] = None,
+    task: Annotated[CatalogTaskFilter | None, Query()] = None,
     limit: int = Query(default=12, ge=1, le=30),
     compatible_only: bool = Query(default=True),
     smooth_only: bool = Query(default=False),
@@ -215,6 +216,7 @@ async def hf_install(payload: InstallRequest, request: Request) -> dict[str, obj
                     queue=state.queue,
                     hf_token=payload.hf_token,
                     provisioner=state.provisioner,
+                    downloads=getattr(state, "downloads", None),
                 )
                 return {"job_id": job_id, "status": "queued", "plan": plan}
 
@@ -229,6 +231,7 @@ async def hf_install(payload: InstallRequest, request: Request) -> dict[str, obj
             queue=state.queue,
             hf_token=payload.hf_token,
             provisioner=state.provisioner,
+            downloads=getattr(state, "downloads", None),
         )
         return {"job_id": job_id, "status": "queued"}
     except SecurityApprovalRequiredError as exc:
@@ -277,6 +280,7 @@ async def hf_install_bundle(payload: InstallBundleRequest, request: Request) -> 
             queue=state.queue,
             hf_token=payload.hf_token,
             provisioner=state.provisioner,
+            downloads=getattr(state, "downloads", None),
         )
         return {"job_id": job_id, "status": "queued", "plan": plan, "already_satisfied": False}
     except SecurityApprovalRequiredError as exc:
@@ -285,6 +289,114 @@ async def hf_install_bundle(payload: InstallBundleRequest, request: Request) -> 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"HF bundle install failed: {exc}") from exc
+
+
+class DownloadActionRequest(BaseModel):
+    """Target repository ID for pause, resume, or cancel download actions."""
+
+    repo_id: str = Field(min_length=1)
+
+
+@router.get("/hf/downloads")
+async def hf_downloads(request: Request) -> dict[str, object]:
+    """List active and paused Hugging Face model downloads."""
+    downloads = getattr(request.app.state, "downloads", None)
+    items = downloads.list_downloads() if downloads is not None else []
+    return {"downloads": items}
+
+
+@router.post("/hf/downloads/pause")
+async def hf_download_pause(
+    payload: DownloadActionRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Pause an active download while preserving partial `.incomplete` cache files."""
+    state = request.app.state
+    downloads = getattr(state, "downloads", None)
+    if downloads is None:
+        raise HTTPException(status_code=404, detail="No active download found for repo")
+    paused = await downloads.pause(payload.repo_id, event_bus=state.event_bus, queue=state.queue)
+    if paused is None:
+        raise HTTPException(status_code=404, detail=f"No active download for '{payload.repo_id}'")
+    return {"status": "paused", "download": paused}
+
+
+@router.post("/hf/downloads/resume")
+async def hf_download_resume(
+    payload: DownloadActionRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Resume a paused single-repo or multi-repo bundle download."""
+    state = request.app.state
+    downloads = getattr(state, "downloads", None)
+    if downloads is None:
+        raise HTTPException(status_code=404, detail="No paused download found for repo")
+    spec = downloads.get_resume_spec(payload.repo_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"No paused download for '{payload.repo_id}'")
+
+    try:
+        if spec.get("kind") == "bundle":
+            job_id, _future = await install_bundle_job(
+                plan=list(spec.get("plan") or []),
+                bundle_id=str(spec.get("bundle_id") or "custom"),
+                bundle_name=str(spec.get("bundle_name") or "Bundle"),
+                trust_remote_code_approved=bool(spec.get("trust_remote_code_approved")),
+                settings=state.settings,
+                db=state.db,
+                event_bus=state.event_bus,
+                hardware=state.hardware,
+                queue=state.queue,
+                hf_token=spec.get("hf_token"),
+                provisioner=state.provisioner,
+                downloads=downloads,
+            )
+        else:
+            job_id, _future = await install_hf_model_job(
+                repo_id=str(spec.get("repo_id") or payload.repo_id),
+                driver_override=spec.get("driver_override"),
+                trust_remote_code_approved=bool(spec.get("trust_remote_code_approved")),
+                settings=state.settings,
+                db=state.db,
+                event_bus=state.event_bus,
+                hardware=state.hardware,
+                queue=state.queue,
+                hf_token=spec.get("hf_token"),
+                provisioner=state.provisioner,
+                downloads=downloads,
+            )
+        downloads.mark_resumed(payload.repo_id)
+        return {"job_id": job_id, "status": "queued", "repo_id": payload.repo_id}
+    except SecurityApprovalRequiredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"HF resume failed: {exc}") from exc
+
+
+@router.post("/hf/downloads/cancel")
+async def hf_download_cancel(
+    payload: DownloadActionRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Cancel an active or paused download and clean up `.incomplete` partial blobs."""
+    state = request.app.state
+    downloads = getattr(state, "downloads", None)
+    if downloads is None:
+        raise HTTPException(status_code=404, detail="No active or paused download found for repo")
+    result = await downloads.cancel(
+        payload.repo_id,
+        hf_home=state.settings.hf_home,
+        event_bus=state.event_bus,
+        queue=state.queue,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No active or paused download for '{payload.repo_id}'",
+        )
+    return result
 
 
 @router.get("/drivers")

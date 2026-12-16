@@ -845,4 +845,13 @@ export const viDict: LocaleDict = {
   musicStemsDoneToast: "Đã tách xong Stems",
   musicSendToTimelineBtn: "Gửi sang Timeline",
   musicSentToTimelineToast: "Đã thêm bài hát vào trình biên tập Timeline",
+
+  modelsPaused: "Đã tạm dừng",
+  modelsPauseBtn: "Tạm dừng tải",
+  modelsResumeBtn: "Tiếp tục tải",
+  modelsCancelDownloadBtn: "Hủy tải xuống",
+  toastDownloadPaused: "Đã tạm dừng tải mô hình",
+  toastDownloadCancelled: "Đã hủy tải mô hình",
+  navBarDownloadsTitle: "Tiến trình tải",
+  navBarOpenModelsBtn: "Mở kho mô hình",
 };

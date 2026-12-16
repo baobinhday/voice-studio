@@ -32,9 +32,9 @@ import {
   List,
   Mic,
   Music2,
+  Pause,
   Play,
   Plug,
-  Scissors,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -53,6 +53,7 @@ import {
   openExternalUrl,
   type AdapterInfo,
   type CatalogModelItem,
+  type CatalogTaskFilter,
   type CompatibilityReasonCode,
   type CompatibilityTier,
   type DownloadProgressItem,
@@ -61,7 +62,10 @@ import {
   type HFSearchItem,
   type InstalledModel,
   type ModelTaskType,
+  cancelHfDownload,
   fetchHfBundles,
+  pauseHfDownload,
+  resumeHfDownload,
   useDownloadStore,
   useModelLoadStore,
 } from "../../lib/api";
@@ -194,6 +198,7 @@ function taskLabelKey(task: string) {
     case "stt":
       return "modelsTaskStt" as const;
     case "music":
+    case "music_suite":
       return "modelsTaskMusic" as const;
     case "stem":
       return "modelsTaskStem" as const;
@@ -355,7 +360,8 @@ export function ModelHubPage() {
   const activeModelLoads = useModelLoadStore((s) => s.active);
 
   const [activeTab, setActiveTab] = useState<"discover" | "installed" | "runtime">("discover");
-  const [taskFilter, setTaskFilter] = useState<"all" | ModelTaskType>("all");
+  const [taskFilter, setTaskFilter] = useState<"all" | CatalogTaskFilter>("all");
+  const [downloadBusyRepo, setDownloadBusyRepo] = useState<string | null>(null);
   const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
   const [smoothOnly, setSmoothOnly] = useState(true);
   const [viewMode, setViewMode] = useState<ModelsViewMode>(readSavedViewMode);
@@ -669,6 +675,39 @@ export function ModelHubPage() {
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
   const catalogByRepo = new Map(catalogItems.map((item) => [item.repo_id.toLowerCase(), item]));
 
+  async function handlePauseDownload(repoId: string) {
+    setDownloadBusyRepo(repoId);
+    try {
+      await pauseHfDownload(repoId);
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), { description: (err as Error)?.message || "Pause failed" });
+    } finally {
+      setDownloadBusyRepo(null);
+    }
+  }
+
+  async function handleResumeDownload(repoId: string) {
+    setDownloadBusyRepo(repoId);
+    try {
+      await resumeHfDownload(repoId);
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), { description: (err as Error)?.message || "Resume failed" });
+    } finally {
+      setDownloadBusyRepo(null);
+    }
+  }
+
+  async function handleCancelDownload(repoId: string) {
+    setDownloadBusyRepo(repoId);
+    try {
+      await cancelHfDownload(repoId);
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), { description: (err as Error)?.message || "Cancel failed" });
+    } finally {
+      setDownloadBusyRepo(null);
+    }
+  }
+
   const installBlockedBySecurity =
     Boolean(inspected?.security.requires_trust_remote_code) && !remoteApproved;
   const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
@@ -806,7 +845,7 @@ export function ModelHubPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {(["all", "tts", "stt", "music", "stem", "svc"] as const).map((key) => {
+                {(["all", "tts", "stt", "music_suite"] as const).map((key) => {
                   const label = key === "all" ? t("allTasks") : t(taskLabelKey(key));
                   return (
                     <Button
@@ -817,9 +856,7 @@ export function ModelHubPage() {
                     >
                       {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
                       {key === "stt" && <Mic className="h-3.5 w-3.5" />}
-                      {key === "music" && <Music2 className="h-3.5 w-3.5" />}
-                      {key === "stem" && <Scissors className="h-3.5 w-3.5" />}
-                      {key === "svc" && <Sparkles className="h-3.5 w-3.5" />}
+                      {key === "music_suite" && <Music2 className="h-3.5 w-3.5" />}
                       {label}
                     </Button>
                   );
@@ -1058,11 +1095,15 @@ export function ModelHubPage() {
                             installedRecord={installedMatch}
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
+                            downloadBusy={downloadBusyRepo === item.repo_id}
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => openInstallModal({ repoId: item.repo_id })}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                            onPause={() => void handlePauseDownload(item.repo_id)}
+                            onResume={() => void handleResumeDownload(item.repo_id)}
+                            onCancel={() => void handleCancelDownload(item.repo_id)}
                           />
                         </Card.Content>
                       </Card>
@@ -1139,6 +1180,7 @@ export function ModelHubPage() {
                               installedRecord={installedMatch}
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
+                              downloadBusy={downloadBusyRepo === item.repo_id}
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => openInstallModal({ repoId: item.repo_id })}
@@ -1146,6 +1188,9 @@ export function ModelHubPage() {
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
+                              onPause={() => void handlePauseDownload(item.repo_id)}
+                              onResume={() => void handleResumeDownload(item.repo_id)}
+                              onCancel={() => void handleCancelDownload(item.repo_id)}
                             />
                           </div>
                         </Card.Content>
@@ -1274,11 +1319,15 @@ export function ModelHubPage() {
                             installedRecord={installedMatch}
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
+                            downloadBusy={downloadBusyRepo === item.repo_id}
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => handleCatalogInstall(item, description)}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                            onPause={() => void handlePauseDownload(item.repo_id)}
+                            onResume={() => void handleResumeDownload(item.repo_id)}
+                            onCancel={() => void handleCancelDownload(item.repo_id)}
                           />
                         </Card.Content>
                       </Card>
@@ -1373,6 +1422,7 @@ export function ModelHubPage() {
                               installedRecord={installedMatch}
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
+                              downloadBusy={downloadBusyRepo === item.repo_id}
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => handleCatalogInstall(item, description)}
@@ -1380,6 +1430,9 @@ export function ModelHubPage() {
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
+                              onPause={() => void handlePauseDownload(item.repo_id)}
+                              onResume={() => void handleResumeDownload(item.repo_id)}
+                              onCancel={() => void handleCancelDownload(item.repo_id)}
                             />
                           </div>
                         </Card.Content>
@@ -1403,31 +1456,81 @@ export function ModelHubPage() {
                 {downloads.map((dl) => {
                   const pct = Math.round(dl.progress * 100);
                   const metrics = formatDownloadMetrics(dl);
+                  const isPaused = dl.status === "paused";
+                  const canControl = dl.status === "downloading" || isPaused;
+                  const busy = downloadBusyRepo === dl.repo_id;
                   return (
-                    <ProgressBar
-                      key={dl.repo_id}
-                      aria-label={dl.repo_id}
-                      value={pct}
-                      color="accent"
-                      size="sm"
-                    >
+                    <div key={dl.repo_id} className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <Label>
+                        <span className="font-medium text-foreground">
                           {shortRepoName(dl.repo_id)}
                           {dl.status === "provisioning"
                             ? ` · ${t("modelsProvisioningEnv")}`
                             : dl.status === "finalizing"
                               ? ` · ${t("modelsFinalizing")}`
-                              : ""}
-                        </Label>
-                        <span className="font-mono tabular-nums text-muted">
-                          {pct}%{metrics ? ` · ${metrics}` : ""}
+                              : isPaused
+                                ? ` · ${t("modelsPaused")}`
+                                : ""}
                         </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono tabular-nums text-muted">
+                            {pct}%{metrics ? ` · ${metrics}` : ""}
+                          </span>
+                          {canControl && (
+                            <div className="flex items-center gap-1">
+                              <Tooltip delay={300}>
+                                <Button
+                                  isIconOnly
+                                  size="sm"
+                                  variant="secondary"
+                                  isDisabled={busy}
+                                  aria-label={isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                                  onPress={() =>
+                                    void (isPaused
+                                      ? handleResumeDownload(dl.repo_id)
+                                      : handlePauseDownload(dl.repo_id))
+                                  }
+                                  className="h-6 w-6 min-w-6"
+                                >
+                                  {isPaused ? (
+                                    <Play className="h-3 w-3" />
+                                  ) : (
+                                    <Pause className="h-3 w-3" />
+                                  )}
+                                </Button>
+                                <Tooltip.Content>
+                                  {isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                                </Tooltip.Content>
+                              </Tooltip>
+                              <Tooltip delay={300}>
+                                <Button
+                                  isIconOnly
+                                  size="sm"
+                                  variant="danger-soft"
+                                  isDisabled={busy}
+                                  aria-label={t("modelsCancelDownloadBtn")}
+                                  onPress={() => void handleCancelDownload(dl.repo_id)}
+                                  className="h-6 w-6 min-w-6"
+                                >
+                                  <X className="h-3 w-3" />
+                                </Button>
+                                <Tooltip.Content>{t("modelsCancelDownloadBtn")}</Tooltip.Content>
+                              </Tooltip>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <ProgressBar.Track>
-                        <ProgressBar.Fill />
-                      </ProgressBar.Track>
-                    </ProgressBar>
+                      <ProgressBar
+                        aria-label={dl.repo_id}
+                        value={pct}
+                        color={isPaused ? "warning" : "accent"}
+                        size="sm"
+                      >
+                        <ProgressBar.Track>
+                          <ProgressBar.Fill />
+                        </ProgressBar.Track>
+                      </ProgressBar>
+                    </div>
                   );
                 })}
               </Card.Content>
@@ -1950,21 +2053,29 @@ function ModelCardFooter({
   installedRecord,
   isLoaded,
   downloadState,
+  downloadBusy = false,
   activating,
   loadingStage,
   onInstall,
   onLoad,
   onUnload,
+  onPause,
+  onResume,
+  onCancel,
 }: {
   layout?: "grid" | "list";
   installedRecord?: InstalledModel;
   isLoaded: boolean;
   downloadState?: DownloadProgressItem;
+  downloadBusy?: boolean;
   activating: boolean;
   loadingStage?: "provisioning" | "loading";
   onInstall: () => void;
   onLoad: () => void;
   onUnload: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
+  onCancel?: () => void;
 }) {
   const { t } = useT();
   const isList = layout === "list";
@@ -1972,24 +2083,68 @@ function ModelCardFooter({
   if (downloadState) {
     const pct = Math.round(downloadState.progress * 100);
     const metrics = formatDownloadMetrics(downloadState);
+    const isPaused = downloadState.status === "paused";
+    const canControl = downloadState.status === "downloading" || isPaused;
     return (
       <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <Label className={`text-xs ${isPaused ? "text-amber-500" : ""}`}>
+            {downloadState.status === "provisioning"
+              ? t("modelsProvisioningEnv")
+              : downloadState.status === "finalizing"
+                ? t("modelsFinalizing")
+                : isPaused
+                  ? t("modelsPaused")
+                  : t("modelsDownloading")}
+          </Label>
+          <div className="flex items-center gap-1">
+            <span className="font-mono font-medium tabular-nums text-foreground">{pct}%</span>
+            {canControl && (onPause || onResume || onCancel) && (
+              <>
+                {(isPaused ? onResume : onPause) && (
+                  <Tooltip delay={300}>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={downloadBusy}
+                      aria-label={isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                      onPress={isPaused ? onResume : onPause}
+                      className="h-6 w-6 min-w-6"
+                    >
+                      {isPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                    </Button>
+                    <Tooltip.Content>
+                      {isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                    </Tooltip.Content>
+                  </Tooltip>
+                )}
+                {onCancel && (
+                  <Tooltip delay={300}>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="danger-soft"
+                      isDisabled={downloadBusy}
+                      aria-label={t("modelsCancelDownloadBtn")}
+                      onPress={onCancel}
+                      className="h-6 w-6 min-w-6"
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                    <Tooltip.Content>{t("modelsCancelDownloadBtn")}</Tooltip.Content>
+                  </Tooltip>
+                )}
+              </>
+            )}
+          </div>
+        </div>
         <ProgressBar
           aria-label={downloadState.repo_id}
           value={pct}
-          color="accent"
+          color={isPaused ? "warning" : "accent"}
           size="sm"
         >
-          <div className="flex items-center justify-between text-[11px]">
-            <Label className="text-xs">
-              {downloadState.status === "provisioning"
-                ? t("modelsProvisioningEnv")
-                : downloadState.status === "finalizing"
-                  ? t("modelsFinalizing")
-                  : t("modelsDownloading")}
-            </Label>
-            <span className="font-mono font-medium tabular-nums text-foreground">{pct}%</span>
-          </div>
           <ProgressBar.Track>
             <ProgressBar.Fill />
           </ProgressBar.Track>

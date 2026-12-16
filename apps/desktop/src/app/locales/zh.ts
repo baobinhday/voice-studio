@@ -819,4 +819,13 @@ export const zhDict: LocaleDict = {
   musicStemsDoneToast: "分轨完成",
   musicSendToTimelineBtn: "发送到混音编辑器",
   musicSentToTimelineToast: "已添加到混音编辑器",
+
+  modelsPaused: "已暂停",
+  modelsPauseBtn: "暂停下载",
+  modelsResumeBtn: "继续下载",
+  modelsCancelDownloadBtn: "取消下载",
+  toastDownloadPaused: "已暂停下载",
+  toastDownloadCancelled: "已取消下载",
+  navBarDownloadsTitle: "下载列表",
+  navBarOpenModelsBtn: "打开模型中心",
 };

@@ -12,6 +12,7 @@ from ..core.hardware import HardwareProfile
 
 CompatibilityTier = Literal["optimal", "compatible", "heavy", "incompatible"]
 ModelTaskType = Literal["tts", "stt", "music", "stem", "svc"]
+CatalogTaskFilter = Literal["tts", "stt", "music", "stem", "svc", "music_suite"]
 ReasonCode = Literal[
     "mlx_apple_silicon",
     "gpu_accelerated",
@@ -740,7 +741,7 @@ def _pipeline_tag_for_task(task: ModelTaskType) -> str:
 
 def get_compatible_catalog(
     hardware: HardwareProfile,
-    task: ModelTaskType | None = None,
+    task: CatalogTaskFilter | None = None,
     smooth_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Return curated popular models filtered and ranked for the host hardware."""
@@ -749,7 +750,10 @@ def get_compatible_catalog(
     items: list[dict[str, Any]] = []
 
     for entry in CURATED_CATALOG:
-        if task and entry.task_type != task:
+        if task == "music_suite":
+            if entry.task_type not in {"music", "stem", "svc"}:
+                continue
+        elif task and entry.task_type != task:
             continue
         if entry.hide_if_accelerators and accels.intersection(
             {a.lower() for a in entry.hide_if_accelerators}

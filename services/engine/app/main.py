@@ -36,6 +36,7 @@ from .core.pool import ModelPool
 from .core.queue import PriorityJobQueue
 from .db.database import Database
 from .db.models import ApiKeyRecord, SettingRecord
+from .hf.downloader import DownloadRegistry
 from .mcp.server import build_mcp_asgi_app, create_mcp_server
 from .security import SecurityMiddleware, SecurityRuntimeState
 from .workers.manager import EnvProvisioner
@@ -149,6 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             idle_unload_sec=cfg.idle_unload_sec,
         )
         provisioner = EnvProvisioner(cfg)
+        downloads = DownloadRegistry()
 
         app.state.settings = cfg
         app.state.configured_port = configured_port
@@ -159,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.queue = queue
         app.state.pool = pool
         app.state.provisioner = provisioner
+        app.state.downloads = downloads
         app.state.mcp_server = mcp_server
 
         queue.start()

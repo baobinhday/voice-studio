@@ -458,6 +458,8 @@ def search_hf_models_sync(
         pipeline_filters = ["text-to-audio"]
     elif task in {"stem", "svc"}:
         pipeline_filters = ["audio-to-audio"]
+    elif task == "music_suite":
+        pipeline_filters = ["text-to-audio", "audio-to-audio"]
     else:
         pipeline_filters = ["text-to-speech", "automatic-speech-recognition", "text-to-audio", "audio-to-audio"]
 
@@ -500,7 +502,11 @@ def search_hf_models_sync(
         likes = int(getattr(model, "likes", 0) or 0)
         tags = list(getattr(model, "tags", []) or [])
         task_type = _classify_task(repo_id, pipeline_tag, tags, {})
-        if task in {"tts", "stt", "music", "stem", "svc"} and task_type != task:
+        if task == "music_suite":
+            if task_type not in {"music", "stem", "svc"}:
+                filtered_out_count += 1
+                continue
+        elif task in {"tts", "stt", "music", "stem", "svc"} and task_type != task:
             filtered_out_count += 1
             continue
         est_ram = estimate_ram_from_metadata(repo_id, tags)

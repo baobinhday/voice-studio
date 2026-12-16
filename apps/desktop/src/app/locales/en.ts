@@ -832,6 +832,15 @@ export const enDict = {
   musicStemsDoneToast: "Stems separated",
   musicSendToTimelineBtn: "Send to Editor",
   musicSentToTimelineToast: "Added track to Audio Editor",
+
+  modelsPaused: "Paused",
+  modelsPauseBtn: "Pause download",
+  modelsResumeBtn: "Resume download",
+  modelsCancelDownloadBtn: "Cancel download",
+  toastDownloadPaused: "Download paused",
+  toastDownloadCancelled: "Download cancelled",
+  navBarDownloadsTitle: "Downloads",
+  navBarOpenModelsBtn: "Open Model Hub",
 } as const;
 
 export type DictKey = keyof typeof enDict;

@@ -819,4 +819,13 @@ export const jaDict: LocaleDict = {
   musicStemsDoneToast: "ステム分離が完了しました",
   musicSendToTimelineBtn: "エディターへ送る",
   musicSentToTimelineToast: "オーディオエディターに追加しました",
+
+  modelsPaused: "一時停止中",
+  modelsPauseBtn: "ダウンロードを一時停止",
+  modelsResumeBtn: "ダウンロードを再開",
+  modelsCancelDownloadBtn: "ダウンロードをキャンセル",
+  toastDownloadPaused: "ダウンロードを一時停止しました",
+  toastDownloadCancelled: "ダウンロードをキャンセルしました",
+  navBarDownloadsTitle: "ダウンロード",
+  navBarOpenModelsBtn: "モデルハブを開く",
 };

@@ -828,4 +828,13 @@ export const frDict: LocaleDict = {
   musicStemsDoneToast: "Stems séparés",
   musicSendToTimelineBtn: "Envoyer vers l'éditeur",
   musicSentToTimelineToast: "Piste ajoutée à l'éditeur audio",
+
+  modelsPaused: "En pause",
+  modelsPauseBtn: "Mettre en pause",
+  modelsResumeBtn: "Reprendre le téléchargement",
+  modelsCancelDownloadBtn: "Annuler le téléchargement",
+  toastDownloadPaused: "Téléchargement mis en pause",
+  toastDownloadCancelled: "Téléchargement annulé",
+  navBarDownloadsTitle: "Téléchargements",
+  navBarOpenModelsBtn: "Ouvrir Model Hub",
 };

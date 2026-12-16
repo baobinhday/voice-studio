@@ -819,4 +819,13 @@ export const koDict: LocaleDict = {
   musicStemsDoneToast: "스템 분리가 완료되었습니다",
   musicSendToTimelineBtn: "오디오 편집기로 보내기",
   musicSentToTimelineToast: "오디오 편집기에 추가되었습니다",
+
+  modelsPaused: "일시정지됨",
+  modelsPauseBtn: "다운로드 일시정지",
+  modelsResumeBtn: "다운로드 재개",
+  modelsCancelDownloadBtn: "다운로드 취소",
+  toastDownloadPaused: "다운로드가 일시정지되었습니다",
+  toastDownloadCancelled: "다운로드가 취소되었습니다",
+  navBarDownloadsTitle: "다운로드",
+  navBarOpenModelsBtn: "모델 허브 열기",
 };

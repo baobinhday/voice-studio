@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Dropdown, Label, Popover, Spinner, Tooltip, toast } from "@heroui/react";
+import { Button, Chip, Dropdown, Label, Popover, ProgressBar, Spinner, Tooltip, toast } from "@heroui/react";
 import {
   Activity,
   AudioLines,
@@ -14,10 +14,13 @@ import {
   Mic,
   Moon,
   Music2,
+  Pause,
+  Play,
   Plus,
   Scissors,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 
 import { type Locale, SUPPORTED_LOCALES, translate, useT } from "../app/i18n";
@@ -27,11 +30,14 @@ import { AboutModal } from "./AboutModal";
 import { LocaleFlag } from "./LocaleFlag";
 import {
   apiFetch,
+  cancelHfDownload,
   formatBytes,
   getDesktopSidecarStatus,
   type InstalledModel,
   isTauriRuntime,
+  pauseHfDownload,
   restartDesktopEngine,
+  resumeHfDownload,
   type SystemStatus,
   useDownloadStore,
   useModelLoadStore,
@@ -75,9 +81,11 @@ export function TopNavBar() {
   const queryClient = useQueryClient();
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [metricsOpen, setMetricsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [downloadBusyRepo, setDownloadBusyRepo] = useState<string | null>(null);
   const notifiedUpdateRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -261,11 +269,15 @@ export function TopNavBar() {
 
   useEffect(() => {
     if (!sys || downloadsList.length === 0) return;
-    const activeInstallRepos = new Set(
-      activeInstallJobs
-        .map((j) => j.meta?.repo_id?.toLowerCase())
-        .filter((r): r is string => Boolean(r)),
-    );
+    const activeInstallRepos = new Set<string>();
+    for (const j of activeInstallJobs) {
+      if (j.meta?.repo_id) {
+        activeInstallRepos.add(j.meta.repo_id.toLowerCase());
+      }
+      for (const id of j.meta?.repo_ids ?? []) {
+        activeInstallRepos.add(id.toLowerCase());
+      }
+    }
     useDownloadStore.getState().pruneStale(activeInstallRepos, activeInstallJobs.length > 0);
   }, [activeInstallJobs, downloadsList.length, sys]);
 
@@ -500,36 +512,188 @@ export function TopNavBar() {
           </Popover.Content>
         </Popover>
 
-        {/* Active Downloads Pill & Background Tasks Chip */}
-        {downloadsList.length > 0 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-label={
-              downloadsList[0].status === "provisioning"
-                ? t("modelsProvisioningEnv")
-                : downloadsList[0].status === "finalizing"
-                  ? t("modelsFinalizing")
-                  : t("modelsDownloading")
-            }
-            onPress={() => setActiveTab("models")}
-            className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-accent"
-          >
-            <Download className="h-3.5 w-3.5 animate-pulse" />
-            <span className="max-w-28 truncate">
-              {downloadsList[0].bundle_total && downloadsList[0].bundle_total > 1
-                ? `(${downloadsList[0].bundle_step ?? 1}/${downloadsList[0].bundle_total}) ${shortRepoName(downloadsList[0].repo_id)}`
-                : shortRepoName(downloadsList[0].repo_id)}
-            </span>
-            <span className="tabular-nums font-semibold">
-              {downloadsList[0].status === "provisioning"
-                ? t("modelsProvisioningEnv")
-                : downloadsList[0].status === "finalizing"
-                  ? t("modelsFinalizing")
-                  : `${Math.round(downloadsList[0].progress * 100)}%`}
-            </span>
-          </Button>
-        )}
+        {/* Active Downloads Popover & Background Tasks Chip */}
+        {downloadsList.length > 0 && (() => {
+          const primary = downloadsList[0];
+          const hasRunning = downloadsList.some((d) => d.status !== "paused");
+          const allPaused = !hasRunning;
+          return (
+            <Popover isOpen={downloadsOpen} onOpenChange={setDownloadsOpen}>
+              <Popover.Trigger
+                aria-label={t("navBarDownloadsTitle")}
+                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-surface-secondary px-2.5 text-xs font-medium transition-colors hover:bg-surface-secondary/80 ${allPaused ? "text-amber-500" : "text-accent"}`}
+              >
+                {primary.status === "paused" ? (
+                  <Pause className="h-3.5 w-3.5" />
+                ) : (
+                  <Download className={`h-3.5 w-3.5 ${hasRunning ? "animate-pulse" : ""}`} />
+                )}
+                <span className="max-w-28 truncate">
+                  {primary.bundle_total && primary.bundle_total > 1
+                    ? `(${primary.bundle_step ?? 1}/${primary.bundle_total}) ${shortRepoName(primary.repo_id)}`
+                    : shortRepoName(primary.repo_id)}
+                </span>
+                <span className="tabular-nums font-semibold">
+                  {primary.status === "provisioning"
+                    ? t("modelsProvisioningEnv")
+                    : primary.status === "finalizing"
+                      ? t("modelsFinalizing")
+                      : primary.status === "paused"
+                        ? t("modelsPaused")
+                        : `${Math.round(primary.progress * 100)}%`}
+                </span>
+                {downloadsList.length > 1 && (
+                  <span className="rounded bg-background/60 px-1 font-mono text-[10px] text-foreground">
+                    +{downloadsList.length - 1}
+                  </span>
+                )}
+              </Popover.Trigger>
+              <Popover.Content placement="bottom start" offset={8} className="w-[380px] max-w-[calc(100vw-2rem)]">
+                <Popover.Dialog className="space-y-3 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Popover.Heading className="text-sm font-semibold">
+                      {t("navBarDownloadsTitle")}
+                    </Popover.Heading>
+                    <Chip size="sm" variant="soft" color={allPaused ? "warning" : "accent"}>
+                      {downloadsList.length}
+                    </Chip>
+                  </div>
+
+                  <div className="max-h-72 space-y-2.5 overflow-y-auto pr-0.5">
+                    {downloadsList.map((dl) => {
+                      const pct = Math.round(dl.progress * 100);
+                      const isPaused = dl.status === "paused";
+                      const canControl = dl.status === "downloading" || isPaused;
+                      const busy = downloadBusyRepo === dl.repo_id;
+                      const dlLabel =
+                        dl.bundle_total && dl.bundle_total > 1
+                          ? `(${dl.bundle_step ?? 1}/${dl.bundle_total}) ${shortRepoName(dl.repo_id)}`
+                          : shortRepoName(dl.repo_id);
+                      const sizeLine =
+                        dl.total_bytes && dl.total_bytes > 0
+                          ? `${formatBytes(dl.downloaded_bytes ?? 0)} / ${formatBytes(dl.total_bytes)}${
+                              dl.speed_bytes_per_sec && dl.speed_bytes_per_sec > 0 && !isPaused
+                                ? ` · ${formatBytes(dl.speed_bytes_per_sec)}/s`
+                                : ""
+                            }`
+                          : "";
+                      return (
+                        <div
+                          key={dl.repo_id}
+                          className="space-y-1.5 rounded-xl border border-separator/70 bg-surface-secondary/40 p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-foreground">
+                                {dlLabel}
+                              </p>
+                              <p className="font-mono text-[11px] tabular-nums text-muted">
+                                {isPaused
+                                  ? `${t("modelsPaused")} · ${pct}%`
+                                  : dl.status === "provisioning"
+                                    ? t("modelsProvisioningEnv")
+                                    : dl.status === "finalizing"
+                                      ? t("modelsFinalizing")
+                                      : `${pct}%`}
+                                {sizeLine ? ` · ${sizeLine}` : ""}
+                              </p>
+                            </div>
+                            {canControl && (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Tooltip delay={300}>
+                                  <Button
+                                    isIconOnly
+                                    size="sm"
+                                    variant="secondary"
+                                    isDisabled={busy}
+                                    aria-label={isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                                    onPress={async () => {
+                                      setDownloadBusyRepo(dl.repo_id);
+                                      try {
+                                        if (isPaused) {
+                                          await resumeHfDownload(dl.repo_id);
+                                        } else {
+                                          await pauseHfDownload(dl.repo_id);
+                                        }
+                                      } catch (err) {
+                                        toast.danger(t("toastErrorTitle"), {
+                                          description: (err as Error)?.message || "Download action failed",
+                                        });
+                                      } finally {
+                                        setDownloadBusyRepo(null);
+                                      }
+                                    }}
+                                    className="h-7 w-7 min-w-7"
+                                  >
+                                    {isPaused ? (
+                                      <Play className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Pause className="h-3.5 w-3.5" />
+                                    )}
+                                  </Button>
+                                  <Tooltip.Content>
+                                    {isPaused ? t("modelsResumeBtn") : t("modelsPauseBtn")}
+                                  </Tooltip.Content>
+                                </Tooltip>
+                                <Tooltip delay={300}>
+                                  <Button
+                                    isIconOnly
+                                    size="sm"
+                                    variant="danger-soft"
+                                    isDisabled={busy}
+                                    aria-label={t("modelsCancelDownloadBtn")}
+                                    onPress={async () => {
+                                      setDownloadBusyRepo(dl.repo_id);
+                                      try {
+                                        await cancelHfDownload(dl.repo_id);
+                                      } catch (err) {
+                                        toast.danger(t("toastErrorTitle"), {
+                                          description: (err as Error)?.message || "Cancel failed",
+                                        });
+                                      } finally {
+                                        setDownloadBusyRepo(null);
+                                      }
+                                    }}
+                                    className="h-7 w-7 min-w-7"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Tooltip.Content>{t("modelsCancelDownloadBtn")}</Tooltip.Content>
+                                </Tooltip>
+                              </div>
+                            )}
+                          </div>
+                          <ProgressBar
+                            aria-label={dl.repo_id}
+                            value={pct}
+                            color={isPaused ? "warning" : "accent"}
+                            size="sm"
+                          >
+                            <ProgressBar.Track>
+                              <ProgressBar.Fill />
+                            </ProgressBar.Track>
+                          </ProgressBar>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={() => {
+                      setDownloadsOpen(false);
+                      setActiveTab("models");
+                    }}
+                  >
+                    {t("navBarOpenModelsBtn")}
+                  </Button>
+                </Popover.Dialog>
+              </Popover.Content>
+            </Popover>
+          );
+        })()}
         {nonDownloadJobsCount > 0 && (
           <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
             <Activity className="h-3.5 w-3.5 animate-pulse" />

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import os
+import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -31,6 +34,8 @@ from .inspector import HFInspectResult, inspect_repo_sync
 
 logger = logging.getLogger(__name__)
 
+_ORIG_SNAPSHOT_DOWNLOAD = snapshot_download
+
 _XET_FALLBACK_LOCK = threading.Lock()
 _XET_FALLBACK_REFCOUNT = 0
 _XET_ORIG_DISABLED = False
@@ -38,6 +43,29 @@ _XET_ORIG_DISABLED = False
 
 class SecurityApprovalRequiredError(ValueError):
     """Raised when a model requires trust_remote_code approval from the user."""
+
+
+class _DownloadInterrupted(Exception):
+    """Internal signal raised when an active download is paused or cancelled."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _SubprocessWorkerError(RuntimeError):
+    """Wraps a structured error returned by `app.hf.download_worker`."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        error_type: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_type = error_type
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -66,10 +94,13 @@ def _disable_xet_temporarily() -> Iterator[None]:
 
 def _is_non_retryable_hf_error(exc: Exception) -> bool:
     """Return True for auth/not-found errors that HTTP fallback cannot resolve."""
-    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    status_code = getattr(exc, "status_code", None) or getattr(
+        getattr(exc, "response", None), "status_code", None
+    )
     if status_code in {401, 403, 404}:
         return True
-    return type(exc).__name__ in {
+    err_name = str(getattr(exc, "error_type", None) or type(exc).__name__)
+    return err_name in {
         "RepositoryNotFoundError",
         "GatedRepoError",
         "RevisionNotFoundError",
@@ -99,6 +130,257 @@ class _NullTqdmFile:
 _NULL_TQDM_FILE = _NullTqdmFile()
 
 
+def cleanup_incomplete_hf_cache(hf_home: Path, repo_id: str) -> int:
+    """Remove `.incomplete` partial downloads for `repo_id` and empty orphaned repo dirs."""
+    repo_folder = f"models--{repo_id.replace('/', '--')}"
+    candidates = [hf_home / repo_folder, hf_home / "hub" / repo_folder]
+    removed = 0
+    for repo_dir in candidates:
+        if not repo_dir.exists():
+            continue
+        for inc_file in list(repo_dir.rglob("*.incomplete")):
+            if inc_file.is_file():
+                with contextlib.suppress(OSError):
+                    inc_file.unlink()
+                    removed += 1
+        snapshots_dir = repo_dir / "snapshots"
+        has_snapshots = snapshots_dir.exists() and any(snapshots_dir.iterdir())
+        if not has_snapshots:
+            shutil.rmtree(repo_dir, ignore_errors=True)
+    return removed
+
+
+class DownloadRegistry:
+    """Thread-safe registry tracking active subprocesses and paused HF downloads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active: dict[str, dict[str, Any]] = {}
+        self._paused: dict[str, dict[str, Any]] = {}
+
+    def register_active(
+        self,
+        repo_id: str,
+        *,
+        initial_snapshot: dict[str, Any],
+        resume_spec: dict[str, Any],
+        hf_home: Path,
+        job_id: str | None = None,
+    ) -> object:
+        """Register an active download and clear any matching paused entry."""
+        token = object()
+        with self._lock:
+            self._paused.pop(repo_id, None)
+            self._active[repo_id] = {
+                "token": token,
+                "repo_id": repo_id,
+                "proc": None,
+                "cancel_reason": None,
+                "latest_snapshot": dict(initial_snapshot),
+                "resume_spec": copy.deepcopy(resume_spec),
+                "hf_home": hf_home,
+                "job_id": job_id,
+            }
+        return token
+
+    def attach_job_id(self, repo_id: str, job_id: str) -> None:
+        """Associate a PriorityJobQueue job_id with an active download entry."""
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is not None:
+                entry["job_id"] = job_id
+
+    def attach_process(self, repo_id: str, proc: asyncio.subprocess.Process) -> None:
+        """Attach subprocess handle and terminate immediately if already paused/cancelled."""
+        should_kill = False
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is None:
+                should_kill = True
+            else:
+                entry["proc"] = proc
+                if entry.get("cancel_reason") in {"pause", "cancel"}:
+                    should_kill = True
+        if should_kill:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+
+    def update_snapshot(self, repo_id: str, snapshot: dict[str, Any]) -> None:
+        """Update latest known download progress payload for an active repo."""
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is not None and entry.get("cancel_reason") is None:
+                entry["latest_snapshot"] = dict(snapshot)
+
+    def get_cancel_reason(self, repo_id: str) -> str | None:
+        """Return `'pause'`, `'cancel'`, or None for an active download."""
+        with self._lock:
+            entry = self._active.get(repo_id)
+            return str(entry["cancel_reason"]) if entry and entry.get("cancel_reason") else None
+
+    def unregister_active(self, repo_id: str, token: object | None = None) -> str | None:
+        """Remove an active download entry matching `token` and return its cancel_reason."""
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is None:
+                return None
+            if token is not None and entry.get("token") is not token:
+                return None
+            self._active.pop(repo_id, None)
+            reason = entry.get("cancel_reason")
+            return str(reason) if reason else None
+
+    def is_active(self, repo_id: str) -> bool:
+        with self._lock:
+            return repo_id in self._active
+
+    def is_paused(self, repo_id: str) -> bool:
+        with self._lock:
+            return repo_id in self._paused
+
+    def list_downloads(self) -> list[dict[str, Any]]:
+        """Return snapshots for all currently paused and active downloads."""
+        with self._lock:
+            paused = [dict(v["snapshot"]) for v in self._paused.values()]
+            active = [dict(v["latest_snapshot"]) for v in self._active.values()]
+            return active + paused
+
+    def get_resume_spec(self, repo_id: str) -> dict[str, Any] | None:
+        """Return a deep copy of the stored resume specification for a paused download."""
+        with self._lock:
+            paused = self._paused.get(repo_id)
+            if paused is None:
+                return None
+            return copy.deepcopy(paused["resume_spec"])
+
+    def mark_resumed(self, repo_id: str) -> None:
+        """Remove a paused download record after resume starts."""
+        with self._lock:
+            self._paused.pop(repo_id, None)
+
+    async def pause(
+        self,
+        repo_id: str,
+        *,
+        event_bus: EventBus | None = None,
+        queue: PriorityJobQueue | None = None,
+    ) -> dict[str, Any] | None:
+        """Signal pause, terminate subprocess, preserve incomplete blobs, and emit paused snapshot."""
+        proc: asyncio.subprocess.Process | None = None
+        job_id: str | None = None
+        paused_snap: dict[str, Any] | None = None
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is None:
+                paused = self._paused.get(repo_id)
+                return dict(paused["snapshot"]) if paused is not None else None
+            entry["cancel_reason"] = "pause"
+            proc = entry.get("proc")
+            job_id = entry.get("job_id")
+            paused_snap = {
+                **entry["latest_snapshot"],
+                "status": "paused",
+                "speed_bytes_per_sec": 0.0,
+            }
+            self._paused[repo_id] = {
+                "repo_id": repo_id,
+                "snapshot": paused_snap,
+                "resume_spec": copy.deepcopy(entry["resume_spec"]),
+                "hf_home": entry["hf_home"],
+            }
+        if proc is not None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+        if queue is not None and job_id:
+            queue.cancel(job_id)
+            await asyncio.sleep(0)
+        if event_bus is not None and paused_snap is not None:
+            event_bus.publish("download.progress", paused_snap)
+        return dict(paused_snap)
+
+    async def cancel(
+        self,
+        repo_id: str,
+        *,
+        hf_home: Path | None = None,
+        event_bus: EventBus | None = None,
+        queue: PriorityJobQueue | None = None,
+    ) -> dict[str, Any] | None:
+        """Terminate download, remove partial `.incomplete` files, and emit cancelled status."""
+        proc: asyncio.subprocess.Process | None = None
+        job_id: str | None = None
+        target_hf_home: Path | None = hf_home
+        snapshot_meta: dict[str, Any] = {}
+        found = False
+        with self._lock:
+            entry = self._active.get(repo_id)
+            if entry is not None:
+                found = True
+                entry["cancel_reason"] = "cancel"
+                proc = entry.get("proc")
+                job_id = entry.get("job_id")
+                target_hf_home = entry.get("hf_home") or hf_home
+                snapshot_meta = dict(entry.get("latest_snapshot") or {})
+            paused = self._paused.pop(repo_id, None)
+            if paused is not None:
+                found = True
+                target_hf_home = paused.get("hf_home") or target_hf_home
+                if not snapshot_meta:
+                    snapshot_meta = dict(paused.get("snapshot") or {})
+
+        if not found:
+            return None
+
+        if proc is not None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+
+        if queue is not None and job_id:
+            queue.cancel(job_id)
+
+        removed_files = 0
+        if target_hf_home is not None:
+            removed_files = await asyncio.to_thread(
+                cleanup_incomplete_hf_cache, target_hf_home, repo_id
+            )
+
+        cancelled_payload: dict[str, Any] = {
+            **{
+                k: snapshot_meta[k]
+                for k in ("bundle_id", "bundle_name", "bundle_step", "bundle_total", "revision_sha")
+                if k in snapshot_meta
+            },
+            "repo_id": repo_id,
+            "status": "cancelled",
+            "progress": 0.0,
+            "downloaded_bytes": 0,
+            "total_bytes": int(snapshot_meta.get("total_bytes") or 0),
+            "speed_bytes_per_sec": 0.0,
+        }
+        if event_bus is not None:
+            event_bus.publish("download.progress", cancelled_payload)
+
+        return {
+            "repo_id": repo_id,
+            "status": "cancelled",
+            "removed_files": removed_files,
+        }
+
+
 class _DownloadProgressTracker:
     """Thread-safe per-bar byte & file progress aggregator publishing staged SSE updates."""
 
@@ -111,6 +393,7 @@ class _DownloadProgressTracker:
         event_bus: EventBus,
         loop: asyncio.AbstractEventLoop,
         bundle_meta: dict[str, Any] | None = None,
+        on_snapshot: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._repo_id = repo_id
         self._revision_sha = revision_sha
@@ -118,6 +401,7 @@ class _DownloadProgressTracker:
         self._event_bus = event_bus
         self._loop = loop
         self._bundle_meta = dict(bundle_meta) if bundle_meta else {}
+        self._on_snapshot = on_snapshot
         self._lock = threading.Lock()
 
         self._bars: dict[int | str, tuple[str, int, int]] = {}
@@ -133,6 +417,23 @@ class _DownloadProgressTracker:
         self._last_speed_bytes = 0
         self._speed_bps = 0.0
         self._closed = False
+        self._last_payload: dict[str, Any] = {
+            **self._bundle_meta,
+            "repo_id": self._repo_id,
+            "revision_sha": self._revision_sha,
+            "status": "downloading",
+            "progress": 0.0,
+            "downloaded_bytes": 0,
+            "total_bytes": self._estimated_total_bytes,
+            "speed_bytes_per_sec": 0.0,
+            "files_done": 0,
+            "files_total": 0,
+        }
+
+    def last_payload(self) -> dict[str, Any]:
+        """Return the latest merged download progress snapshot."""
+        with self._lock:
+            return dict(self._last_payload)
 
     def allocate_bar_id(self) -> int:
         """Return a unique bar ID for a tqdm instance."""
@@ -166,6 +467,10 @@ class _DownloadProgressTracker:
             return
         if self._bundle_meta:
             payload = {**self._bundle_meta, **payload}
+        with self._lock:
+            self._last_payload = dict(payload)
+        if self._on_snapshot is not None:
+            self._on_snapshot(payload)
 
         if immediate:
             same_loop = False
@@ -321,6 +626,22 @@ class _DownloadProgressTracker:
                 self._last_speed_ts = now
                 self._last_speed_bytes = network_bytes
 
+            snapshot_payload = {
+                **self._bundle_meta,
+                "repo_id": self._repo_id,
+                "revision_sha": self._revision_sha,
+                "status": status,
+                "progress": progress,
+                "downloaded_bytes": downloaded_bytes,
+                "total_bytes": total_bytes,
+                "speed_bytes_per_sec": round(self._speed_bps, 1),
+                "files_done": files_done,
+                "files_total": files_total,
+            }
+            self._last_payload = dict(snapshot_payload)
+            if self._on_snapshot is not None:
+                self._on_snapshot(snapshot_payload)
+
             emit_dt = now - self._last_emit_ts
             progress_jump = progress - self._last_emitted_progress
             status_changed = status != self._status
@@ -345,7 +666,10 @@ class _DownloadProgressTracker:
         self._emit(payload)
 
 
-def _make_progress_tqdm_class(tracker: _DownloadProgressTracker) -> type[StdTqdm]:
+def _make_progress_tqdm_class(
+    tracker: _DownloadProgressTracker,
+    cancel_reason_fn: Callable[[], str | None] | None = None,
+) -> type[StdTqdm]:
     """Create a headless StdTqdm subclass hooked into `_DownloadProgressTracker`."""
 
     class _TrackedTqdm(StdTqdm):
@@ -379,6 +703,10 @@ def _make_progress_tqdm_class(tracker: _DownloadProgressTracker) -> type[StdTqdm
             )
 
         def update(self, n: float | None = 1) -> bool | None:
+            if cancel_reason_fn is not None:
+                reason = cancel_reason_fn()
+                if reason is not None:
+                    raise _DownloadInterrupted(reason)
             res = super().update(n)
             tracker.on_bar_update(
                 self._bar_kind,
@@ -389,6 +717,10 @@ def _make_progress_tqdm_class(tracker: _DownloadProgressTracker) -> type[StdTqdm
             return res
 
         def refresh(self, *args: Any, **kwargs: Any) -> None:
+            if cancel_reason_fn is not None:
+                reason = cancel_reason_fn()
+                if reason is not None:
+                    raise _DownloadInterrupted(reason)
             super().refresh(*args, **kwargs)
             tracker.on_bar_update(
                 self._bar_kind,
@@ -423,6 +755,137 @@ async def _run_snapshot_with_watchdog(
     return await task
 
 
+async def _run_snapshot_subprocess(
+    *,
+    repo_id: str,
+    revision: str,
+    cache_dir: str,
+    token: str | None,
+    allow_patterns: list[str] | None,
+    disable_xet: bool,
+    tracker: _DownloadProgressTracker,
+    stall_timeout_sec: float,
+    downloads: DownloadRegistry | None,
+) -> str:
+    """Run `app.hf.download_worker` in an interruptible subprocess and stream bar updates."""
+    engine_root = str(Path(__file__).resolve().parents[2])
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "app.hf.download_worker",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=engine_root,
+    )
+    if downloads is not None:
+        downloads.attach_process(repo_id, proc)
+
+    job_payload = json.dumps(
+        {
+            "repo_id": repo_id,
+            "revision": revision,
+            "cache_dir": cache_dir,
+            "token": token,
+            "allow_patterns": allow_patterns,
+            "disable_xet": disable_xet,
+        }
+    ).encode("utf-8")
+
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    proc.stdin.write(job_payload + b"\n")
+    await proc.stdin.drain()
+    proc.stdin.close()
+
+    stderr_task: asyncio.Task[bytes] = asyncio.create_task(proc.stderr.read())
+    poll_interval = min(5.0, max(0.05, stall_timeout_sec / 4.0))
+    local_path: str | None = None
+    worker_error: dict[str, Any] | None = None
+
+    try:
+        while True:
+            if downloads is not None:
+                reason = downloads.get_cancel_reason(repo_id)
+                if reason is not None:
+                    raise asyncio.CancelledError(reason)
+
+            try:
+                raw_line = await asyncio.wait_for(
+                    proc.stdout.readline(),
+                    timeout=poll_interval,
+                )
+            except TimeoutError:
+                if downloads is not None:
+                    reason = downloads.get_cancel_reason(repo_id)
+                    if reason is not None:
+                        raise asyncio.CancelledError(reason) from None
+                if tracker.idle_seconds() >= stall_timeout_sec:
+                    raise TimeoutError(
+                        f"Download stalled with no progress for {int(stall_timeout_sec)}s"
+                    ) from None
+                continue
+
+            if not raw_line:
+                break
+
+            try:
+                msg = json.loads(raw_line.decode("utf-8", errors="replace").strip())
+            except json.JSONDecodeError:
+                continue
+
+            msg_type = msg.get("type")
+            if msg_type == "bar":
+                tracker.on_bar_update(
+                    str(msg.get("bar_kind", "transfer")),
+                    float(msg.get("n", 0) or 0),
+                    float(msg.get("total", 0) or 0),
+                    bar_id=int(msg["bar_id"]) if msg.get("bar_id") is not None else None,
+                )
+            elif msg_type == "done":
+                local_path = str(msg.get("local_path") or "")
+            elif msg_type == "error":
+                worker_error = msg
+
+        returncode = await proc.wait()
+        stderr_bytes = await stderr_task
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+        if not stderr_task.done():
+            stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await stderr_task
+
+    if downloads is not None:
+        reason = downloads.get_cancel_reason(repo_id)
+        if reason is not None:
+            raise asyncio.CancelledError(reason)
+
+    if local_path:
+        return local_path
+    if worker_error is not None:
+        raise _SubprocessWorkerError(
+            str(worker_error.get("error") or "Download worker failed"),
+            status_code=worker_error.get("status_code"),
+            error_type=worker_error.get("error_type"),
+        )
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    raise RuntimeError(
+        f"Download worker exited with code {returncode}"
+        + (f": {stderr_text[:500]}" if stderr_text else "")
+    )
+
+
 async def _download_and_register_single_repo(
     *,
     inspect_res: HFInspectResult,
@@ -435,6 +898,9 @@ async def _download_and_register_single_repo(
     hf_token: str | None = None,
     provisioner: Any | None = None,
     bundle_meta: dict[str, Any] | None = None,
+    downloads: DownloadRegistry | None = None,
+    resume_spec: dict[str, Any] | None = None,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute single-repo snapshot download, DB upsert, and optional runtime provisioning."""
     chosen_driver = driver_override or inspect_res.recommended_driver
@@ -448,14 +914,44 @@ async def _download_and_register_single_repo(
         event_bus=event_bus,
         loop=loop,
         bundle_meta=bundle_meta,
+        on_snapshot=(
+            (lambda snap: downloads.update_snapshot(inspect_res.repo_id, snap))
+            if downloads is not None
+            else None
+        ),
     )
+
+    active_token: object | None = None
+    if downloads is not None:
+        effective_resume_spec = resume_spec or {
+            "kind": "single",
+            "repo_id": inspect_res.repo_id,
+            "driver_override": driver_override,
+            "trust_remote_code_approved": trust_remote_code_approved,
+            "hf_token": hf_token,
+        }
+        active_token = downloads.register_active(
+            inspect_res.repo_id,
+            initial_snapshot=tracker.last_payload(),
+            resume_spec=effective_resume_spec,
+            hf_home=settings.hf_home,
+            job_id=job_id,
+        )
+
     tracker.emit_initial()
     stall_timeout = float(
         os.environ.get("VOICE_STUDIO_DOWNLOAD_STALL_TIMEOUT_SEC", "90") or 90
     )
 
+    catalog_entry = find_catalog_entry(inspect_res.repo_id)
+    allow_patterns = catalog_entry.allow_patterns if catalog_entry else None
+    cancel_reason_fn = (
+        (lambda: downloads.get_cancel_reason(inspect_res.repo_id))
+        if downloads is not None
+        else None
+    )
+
     def _invoke_snapshot() -> str:
-        catalog_entry = find_catalog_entry(inspect_res.repo_id)
         snapshot_kwargs: dict[str, Any] = {
             "repo_id": inspect_res.repo_id,
             "revision": inspect_res.revision_sha,
@@ -463,23 +959,48 @@ async def _download_and_register_single_repo(
             "token": hf_token or settings.hf_token,
             "max_workers": 4,
             "etag_timeout": 20.0,
-            "tqdm_class": _make_progress_tqdm_class(tracker),
+            "tqdm_class": _make_progress_tqdm_class(tracker, cancel_reason_fn=cancel_reason_fn),
         }
-        if catalog_entry and catalog_entry.allow_patterns:
-            snapshot_kwargs["allow_patterns"] = catalog_entry.allow_patterns
+        if allow_patterns:
+            snapshot_kwargs["allow_patterns"] = allow_patterns
         return str(snapshot_download(**snapshot_kwargs))
 
     def _invoke_http_fallback() -> str:
         with _disable_xet_temporarily():
             return _invoke_snapshot()
 
+    async def _execute_attempt(*, fallback_http: bool) -> str:
+        if downloads is not None and downloads.get_cancel_reason(inspect_res.repo_id):
+            raise asyncio.CancelledError(downloads.get_cancel_reason(inspect_res.repo_id))
+        use_subprocess = snapshot_download is _ORIG_SNAPSHOT_DOWNLOAD
+        if use_subprocess:
+            return await _run_snapshot_subprocess(
+                repo_id=inspect_res.repo_id,
+                revision=inspect_res.revision_sha,
+                cache_dir=str(settings.hf_home),
+                token=hf_token or settings.hf_token,
+                allow_patterns=allow_patterns,
+                disable_xet=fallback_http or _env_xet_disabled(),
+                tracker=tracker,
+                stall_timeout_sec=stall_timeout,
+                downloads=downloads,
+            )
+        fn = _invoke_http_fallback if fallback_http else _invoke_snapshot
+        return await _run_snapshot_with_watchdog(fn, tracker, stall_timeout)
+
     try:
         try:
-            local_path_str = await _run_snapshot_with_watchdog(
-                _invoke_snapshot, tracker, stall_timeout
-            )
+            local_path_str = await _execute_attempt(fallback_http=False)
+        except _DownloadInterrupted as intr:
+            raise asyncio.CancelledError(intr.reason) from intr
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            if _is_non_retryable_hf_error(exc) or _env_xet_disabled():
+            if (
+                _is_non_retryable_hf_error(exc)
+                or _env_xet_disabled()
+                or (downloads is not None and downloads.get_cancel_reason(inspect_res.repo_id))
+            ):
                 raise
             logger.warning(
                 "Primary HF download attempt failed for %s (%s); retrying via HTTP fallback",
@@ -487,9 +1008,13 @@ async def _download_and_register_single_repo(
                 exc,
             )
             tracker.reset_for_fallback()
-            local_path_str = await _run_snapshot_with_watchdog(
-                _invoke_http_fallback, tracker, stall_timeout
-            )
+            try:
+                local_path_str = await _execute_attempt(fallback_http=True)
+            except _DownloadInterrupted as intr:
+                raise asyncio.CancelledError(intr.reason) from intr
+
+        if downloads is not None and downloads.get_cancel_reason(inspect_res.repo_id):
+            raise asyncio.CancelledError(downloads.get_cancel_reason(inspect_res.repo_id))
 
         tracker.emit_finalizing()
         local_path = Path(local_path_str)
@@ -517,6 +1042,8 @@ async def _download_and_register_single_repo(
             }
 
         if provisioner is not None:
+            if downloads is not None and downloads.get_cancel_reason(inspect_res.repo_id):
+                raise asyncio.CancelledError(downloads.get_cancel_reason(inspect_res.repo_id))
             driver_spec = load_driver_registry(settings).get(chosen_driver)
             if driver_spec is not None and not provisioner.is_env_ready(driver_spec):
                 tracker.emit_provisioning()
@@ -547,6 +1074,37 @@ async def _download_and_register_single_repo(
             },
         )
         return payload
+    except asyncio.CancelledError:
+        tracker.close()
+        reason = downloads.get_cancel_reason(inspect_res.repo_id) if downloads is not None else None
+        if reason == "pause":
+            if downloads is not None and not downloads.is_paused(inspect_res.repo_id):
+                await downloads.pause(inspect_res.repo_id, event_bus=event_bus)
+            elif downloads is None:
+                snap = tracker.last_payload()
+                snap["status"] = "paused"
+                snap["speed_bytes_per_sec"] = 0.0
+                event_bus.publish("download.progress", snap)
+        else:
+            await asyncio.to_thread(
+                cleanup_incomplete_hf_cache, settings.hf_home, inspect_res.repo_id
+            )
+            if reason is None:
+                snap = tracker.last_payload()
+                event_bus.publish(
+                    "download.progress",
+                    {
+                        **(bundle_meta or {}),
+                        "repo_id": inspect_res.repo_id,
+                        "revision_sha": inspect_res.revision_sha,
+                        "status": "cancelled",
+                        "progress": 0.0,
+                        "downloaded_bytes": 0,
+                        "total_bytes": int(snap.get("total_bytes") or 0),
+                        "speed_bytes_per_sec": 0.0,
+                    },
+                )
+        raise
     except Exception as exc:
         tracker.close()
         event_bus.publish(
@@ -563,6 +1121,8 @@ async def _download_and_register_single_repo(
         raise
     finally:
         tracker.close()
+        if downloads is not None:
+            downloads.unregister_active(inspect_res.repo_id, token=active_token)
 
 
 async def install_hf_model_job(
@@ -577,6 +1137,7 @@ async def install_hf_model_job(
     queue: PriorityJobQueue,
     hf_token: str | None = None,
     provisioner: Any | None = None,
+    downloads: DownloadRegistry | None = None,
 ) -> tuple[str, asyncio.Future[dict[str, Any]]]:
     """Inspect repo, validate security gate, and run resumable background download."""
     inspect_res: HFInspectResult = await asyncio.to_thread(
@@ -591,6 +1152,8 @@ async def install_hf_model_job(
             "Repository requires trust_remote_code=True; explicit user approval is mandatory."
         )
 
+    job_id_ref: list[str] = []
+
     async def _run_download() -> dict[str, Any]:
         return await _download_and_register_single_repo(
             inspect_res=inspect_res,
@@ -602,6 +1165,8 @@ async def install_hf_model_job(
             hardware=hardware,
             hf_token=hf_token,
             provisioner=provisioner,
+            downloads=downloads,
+            job_id=job_id_ref[0] if job_id_ref else None,
         )
 
     job_state, future = queue.submit_background(
@@ -610,6 +1175,9 @@ async def install_hf_model_job(
         meta={"repo_id": inspect_res.repo_id},
         dedupe_key=f"hf_install:{inspect_res.repo_id.lower()}",
     )
+    job_id_ref.append(job_state.id)
+    if downloads is not None:
+        downloads.attach_job_id(inspect_res.repo_id, job_state.id)
     return job_state.id, future
 
 
@@ -626,6 +1194,7 @@ async def install_bundle_job(
     queue: PriorityJobQueue,
     hf_token: str | None = None,
     provisioner: Any | None = None,
+    downloads: DownloadRegistry | None = None,
 ) -> tuple[str, asyncio.Future[dict[str, Any]]]:
     """Inspect all repos in a dependency bundle and install them sequentially in one job."""
     if not plan:
@@ -647,9 +1216,18 @@ async def install_bundle_job(
         inspected.append(res)
 
     total = len(inspected)
+    job_id_ref: list[str] = []
 
     async def _run_bundle() -> dict[str, Any]:
         installed_models: list[dict[str, Any]] = []
+        bundle_resume_spec = {
+            "kind": "bundle",
+            "plan": copy.deepcopy(plan),
+            "bundle_id": bundle_id,
+            "bundle_name": bundle_name,
+            "trust_remote_code_approved": trust_remote_code_approved,
+            "hf_token": hf_token,
+        }
         for idx, inspect_res in enumerate(inspected, start=1):
             async with db.session_factory() as session:
                 existing = (
@@ -677,6 +1255,9 @@ async def install_bundle_job(
                 hf_token=hf_token,
                 provisioner=provisioner,
                 bundle_meta=bundle_meta,
+                downloads=downloads,
+                resume_spec=bundle_resume_spec,
+                job_id=job_id_ref[0] if job_id_ref else None,
             )
             installed_models.append(payload)
 
@@ -693,6 +1274,7 @@ async def install_bundle_job(
         },
         dedupe_key=f"hf_bundle:{bundle_id}:{','.join(r.repo_id.lower() for r in inspected)}",
     )
+    job_id_ref.append(job_state.id)
     return job_state.id, future
 
 

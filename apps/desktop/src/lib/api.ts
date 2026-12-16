@@ -55,6 +55,7 @@ export interface SystemStatus {
     error_message: string | null;
     meta?: {
       repo_id?: string;
+      repo_ids?: string[];
     };
   }>;
 }
@@ -94,6 +95,7 @@ export interface HardwareSummary {
 }
 
 export type ModelTaskType = "tts" | "stt" | "music" | "stem" | "svc";
+export type CatalogTaskFilter = ModelTaskType | "music_suite";
 
 export interface CatalogModelItem {
   repo_id: string;
@@ -524,6 +526,7 @@ interface DownloadProgressState {
     progress: number,
     meta?: Partial<Omit<DownloadProgressItem, "repo_id" | "status" | "progress">>,
   ) => void;
+  hydrateDownloads: (items: DownloadProgressItem[]) => void;
   clearProgress: (repoId: string) => void;
   pruneStale: (
     activeInstallRepos: Set<string>,
@@ -551,6 +554,19 @@ export const useDownloadStore = create<DownloadProgressState>((set) => ({
         },
       };
     }),
+  hydrateDownloads: (items) =>
+    set((s) => {
+      const next: Record<string, DownloadProgressItem> = { ...s.active };
+      for (const item of items) {
+        if (!item?.repo_id) continue;
+        next[item.repo_id] = {
+          ...next[item.repo_id],
+          ...item,
+          updated_at: Date.now(),
+        };
+      }
+      return { active: next };
+    }),
   clearProgress: (repoId) =>
     set((s) => {
       const targetLower = repoId.toLowerCase();
@@ -571,6 +587,10 @@ export const useDownloadStore = create<DownloadProgressState>((set) => ({
       let changed = false;
       const next: Record<string, DownloadProgressItem> = {};
       for (const [key, item] of Object.entries(s.active)) {
+        if (item.status === "paused") {
+          next[key] = item;
+          continue;
+        }
         const ageMs = now - (item.updated_at ?? 0);
         const repoMissing =
           !hasAnyActiveInstallJob ||
@@ -902,6 +922,37 @@ export function installHfBundle(payload: {
   return apiFetch("/api/v1/hf/install-bundle", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function fetchHfDownloads(): Promise<{ downloads: DownloadProgressItem[] }> {
+  return apiFetch<{ downloads: DownloadProgressItem[] }>("/api/v1/hf/downloads");
+}
+
+export function pauseHfDownload(
+  repoId: string,
+): Promise<{ status: string; download: DownloadProgressItem }> {
+  return apiFetch("/api/v1/hf/downloads/pause", {
+    method: "POST",
+    body: JSON.stringify({ repo_id: repoId }),
+  });
+}
+
+export function resumeHfDownload(
+  repoId: string,
+): Promise<{ job_id: string; status: string; repo_id: string }> {
+  return apiFetch("/api/v1/hf/downloads/resume", {
+    method: "POST",
+    body: JSON.stringify({ repo_id: repoId }),
+  });
+}
+
+export function cancelHfDownload(
+  repoId: string,
+): Promise<{ repo_id: string; status: string; removed_files: number }> {
+  return apiFetch("/api/v1/hf/downloads/cancel", {
+    method: "POST",
+    body: JSON.stringify({ repo_id: repoId }),
   });
 }
 
@@ -1395,6 +1446,14 @@ export function useEngineEvents() {
   }, []);
 
   useEffect(() => {
+    void fetchHfDownloads()
+      .then((res) => {
+        if (res.downloads?.length) {
+          useDownloadStore.getState().hydrateDownloads(res.downloads);
+        }
+      })
+      .catch(() => {});
+
     const es = new EventSource(`${baseUrl}/api/v1/events`);
 
     es.addEventListener("pool.status", () => {
@@ -1460,7 +1519,7 @@ export function useEngineEvents() {
           }
         } else if (job?.job_type === "hf_install") {
           if (job.status !== "running" && job.status !== "queued") {
-            if (job.meta?.repo_id) {
+            if (job.status !== "cancelled" && job.meta?.repo_id) {
               clearProgress(job.meta.repo_id);
             }
             queryClient.invalidateQueries({ queryKey: ["models"] });
@@ -1564,7 +1623,13 @@ export function useEngineEvents() {
           description: `${shortName}: ${error || "Download failed"}`,
           timeout: 6000,
         });
+      } else if (status === "cancelled") {
+        clearProgress(repo_id);
+        queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
+        toast(translate("toastDownloadCancelled"), { description: shortName });
       } else {
+        const prevStatus = useDownloadStore.getState().active[repo_id]?.status;
         setProgress(repo_id, status, progress, {
           downloaded_bytes,
           total_bytes,
@@ -1576,6 +1641,9 @@ export function useEngineEvents() {
           bundle_step,
           bundle_total,
         });
+        if (status === "paused" && prevStatus !== "paused") {
+          toast(translate("toastDownloadPaused"), { description: shortName });
+        }
       }
     });
 

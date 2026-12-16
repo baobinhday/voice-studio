@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import struct
 import sys
+import threading
+import time
 import wave
 import zipfile
 from pathlib import Path
@@ -628,3 +631,200 @@ class Adapter(BaseSVCAdapter):
         del_res = await client.delete(f"/api/v1/music/tracks/{track_id}")
         assert del_res.status_code == 200
         assert del_res.json()["deleted"] is True
+
+
+@pytest.mark.asyncio
+async def test_catalog_music_suite_filter(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            suite_res = await client.get("/api/v1/hf/catalog", params={"task": "music_suite"})
+            assert suite_res.status_code == 200
+            suite_items = suite_res.json()["items"]
+            assert len(suite_items) >= 3
+            suite_tasks = {item["task_type"] for item in suite_items}
+            assert suite_tasks <= {"music", "stem", "svc"}
+            assert {"music", "stem", "svc"} <= suite_tasks
+
+            tts_res = await client.get("/api/v1/hf/catalog", params={"task": "tts"})
+            assert tts_res.status_code == 200
+            tts_items = tts_res.json()["items"]
+            assert len(tts_items) >= 1
+            assert all(item["task_type"] == "tts" for item in tts_items)
+
+            music_res = await client.get("/api/v1/hf/catalog", params={"task": "music"})
+            assert music_res.status_code == 200
+            music_items = music_res.json()["items"]
+            assert len(music_items) >= 1
+            assert all(item["task_type"] == "music" for item in music_items)
+
+
+@pytest.mark.asyncio
+async def test_download_pause_resume_and_cancel_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.hf.catalog import ModelCompatibility
+    from app.hf.inspector import HFInspectResult, HFSecurityReport
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    pause_incomplete = cfg.hf_home / "models--org--demo-pause" / "blobs" / "part.incomplete"
+    pause_incomplete.parent.mkdir(parents=True, exist_ok=True)
+    pause_incomplete.write_bytes(b"partial-bytes")
+
+    cancel_incomplete = cfg.hf_home / "models--org--demo-cancel" / "blobs" / "blob.incomplete"
+    cancel_incomplete.parent.mkdir(parents=True, exist_ok=True)
+    cancel_incomplete.write_bytes(b"partial-bytes")
+
+    def _fake_inspect(
+        repo_id: str,
+        hardware: HardwareProfile | None = None,
+        hf_token: str | None = None,
+    ) -> HFInspectResult:
+        return HFInspectResult(
+            repo_id=repo_id,
+            revision_sha="rev123",
+            pipeline_tag="text-to-speech",
+            task_type="tts",
+            recommended_driver="transformers",
+            driver_reason="test",
+            estimated_disk_bytes=1024 * 1024,
+            estimated_ram_bytes=1024 * 1024,
+            files_count=2,
+            security=HFSecurityReport(
+                badge="verified_safe",
+                requires_trust_remote_code=False,
+                summary="safe",
+            ),
+            compatibility=ModelCompatibility(
+                tier="compatible",
+                compatible=True,
+                smooth=True,
+                reason_code="compatible_device",
+                estimated_ram_bytes=1024 * 1024,
+                device_budget_bytes=10 * 1024 * 1024,
+            ),
+        )
+
+    monkeypatch.setattr("app.hf.downloader.inspect_repo_sync", _fake_inspect)
+
+    pause_attempts = 0
+    attempt_lock = threading.Lock()
+
+    def _fake_snapshot_download(**kwargs: object) -> str:
+        repo_id = str(kwargs["repo_id"])
+        tqdm_cls = kwargs.get("tqdm_class")
+        bar = tqdm_cls(total=1024 * 1024, unit="B", desc="Downloading") if tqdm_cls else None
+
+        if repo_id == "org/demo-pause":
+            with attempt_lock:
+                nonlocal pause_attempts
+                pause_attempts += 1
+                attempt = pause_attempts
+            if attempt == 1:
+                for _ in range(80):
+                    if bar is not None:
+                        bar.update(1024)
+                    time.sleep(0.05)
+                raise AssertionError("Expected first attempt of org/demo-pause to be paused")
+            target = tmp_path / "hf_snap" / "org_demo_pause"
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "config.json").write_text("{}", encoding="utf-8")
+            return str(target)
+
+        if repo_id == "org/demo-cancel":
+            for _ in range(80):
+                if bar is not None:
+                    bar.update(1024)
+                time.sleep(0.05)
+            raise AssertionError("Expected org/demo-cancel to be cancelled")
+
+        raise AssertionError(f"Unexpected repo_id: {repo_id}")
+
+    monkeypatch.setattr("app.hf.downloader.snapshot_download", _fake_snapshot_download)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            # 1. Start pauseable download and wait until active in /hf/downloads
+            start_res = await client.post("/api/v1/hf/install", json={"repo_id": "org/demo-pause"})
+            assert start_res.status_code == 200
+
+            for _ in range(50):
+                dl_res = await client.get("/api/v1/hf/downloads")
+                assert dl_res.status_code == 200
+                active = [d for d in dl_res.json()["downloads"] if d["repo_id"] == "org/demo-pause"]
+                if active:
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError("org/demo-pause did not become active in /hf/downloads")
+
+            # 2. Pause preserves .incomplete blobs and records paused status
+            pause_res = await client.post(
+                "/api/v1/hf/downloads/pause",
+                json={"repo_id": "org/demo-pause"},
+            )
+            assert pause_res.status_code == 200
+            assert pause_res.json()["status"] == "paused"
+            assert pause_incomplete.is_file()
+
+            dl_after_pause = await client.get("/api/v1/hf/downloads")
+            paused_items = [
+                d for d in dl_after_pause.json()["downloads"] if d["repo_id"] == "org/demo-pause"
+            ]
+            assert len(paused_items) == 1
+            assert paused_items[0]["status"] == "paused"
+
+            # 3. Resume completes installation and registers model in DB
+            resume_res = await client.post(
+                "/api/v1/hf/downloads/resume",
+                json={"repo_id": "org/demo-pause"},
+            )
+            assert resume_res.status_code == 200
+
+            for _ in range(50):
+                models_res = await client.get("/api/v1/models")
+                assert models_res.status_code == 200
+                repos = {m["hf_repo_id"] for m in models_res.json()["models"]}
+                if "org/demo-pause" in repos:
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError("Resumed org/demo-pause did not finish installing")
+
+            # 4. Start second download and cancel -> cleans .incomplete blobs and repo dir
+            cancel_start = await client.post(
+                "/api/v1/hf/install",
+                json={"repo_id": "org/demo-cancel"},
+            )
+            assert cancel_start.status_code == 200
+
+            for _ in range(50):
+                dl_res = await client.get("/api/v1/hf/downloads")
+                if any(d["repo_id"] == "org/demo-cancel" for d in dl_res.json()["downloads"]):
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError("org/demo-cancel did not become active in /hf/downloads")
+
+            cancel_res = await client.post(
+                "/api/v1/hf/downloads/cancel",
+                json={"repo_id": "org/demo-cancel"},
+            )
+            assert cancel_res.status_code == 200
+            cancel_body = cancel_res.json()
+            assert cancel_body["status"] == "cancelled"
+            assert cancel_body["removed_files"] >= 1
+            assert not cancel_incomplete.exists()
+            assert not (cfg.hf_home / "models--org--demo-cancel").exists()
+
+            final_downloads = await client.get("/api/v1/hf/downloads")
+            assert not any(
+                d["repo_id"] == "org/demo-cancel" for d in final_downloads.json()["downloads"]
+            )
