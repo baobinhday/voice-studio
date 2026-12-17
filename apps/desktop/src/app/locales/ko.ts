@@ -848,4 +848,8 @@ export const koDict: LocaleDict = {
   modelsRescanCacheBtn: "로컬 캐시 스캔",
   toastRescanFound: "캐시된 모델 {count}개를 찾았습니다",
   toastRescanNone: "새로 발견된 캐시 모델이 없습니다",
+
+  musicAiLyricsToggle: "AI 자동 작사 (5Hz-LM)",
+  musicAiLyricsHint:
+    "메모리 절약(약 6 GB)을 위해 기본 꺼짐. 짧은 아이디어로 가사를 자동 구성할 때 켜세요(+4 GB RAM).",
 };

@@ -848,4 +848,8 @@ export const zhDict: LocaleDict = {
   modelsRescanCacheBtn: "扫描本地缓存",
   toastRescanFound: "已识别 {count} 个本地缓存模型",
   toastRescanNone: "未发现新的本地缓存模型",
+
+  musicAiLyricsToggle: "AI 自动写词 (5Hz-LM)",
+  musicAiLyricsHint:
+    "默认关闭以节省内存（约 6 GB）。开启后可根据简短想法自动规划完整歌词（额外占用约 4 GB 内存）。",
 };

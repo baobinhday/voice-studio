@@ -1028,6 +1028,7 @@ export function generateMusicTrack(payload: {
   musical_key?: string | null;
   duration_sec?: number;
   seed?: number | null;
+  use_lm_planner?: boolean;
 }): Promise<{ job_id: string; track: MusicTrackItem }> {
   return apiFetch("/api/v1/music/generate", {
     method: "POST",

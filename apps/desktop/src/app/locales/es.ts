@@ -857,4 +857,8 @@ export const esDict: LocaleDict = {
   modelsRescanCacheBtn: "Escanear caché local",
   toastRescanFound: "Se encontraron {count} modelo(s) en caché",
   toastRescanNone: "No se encontraron nuevos modelos en caché",
+
+  musicAiLyricsToggle: "Letras IA (5Hz-LM)",
+  musicAiLyricsHint:
+    "Desactivado por defecto para ahorrar RAM (~6 GB). Actívalo para generar letras completas (+4 GB RAM).",
 };

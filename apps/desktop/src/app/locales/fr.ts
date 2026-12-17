@@ -857,4 +857,8 @@ export const frDict: LocaleDict = {
   modelsRescanCacheBtn: "Scanner le cache local",
   toastRescanFound: "{count} modèle(s) en cache détecté(s)",
   toastRescanNone: "Aucun nouveau modèle trouvé dans le cache",
+
+  musicAiLyricsToggle: "Paroles IA (5Hz-LM)",
+  musicAiLyricsHint:
+    "Désactivé par défaut pour économiser la RAM (~6 Go). Activez-le pour rédiger les paroles (+4 Go RAM).",
 };

@@ -269,6 +269,7 @@ async def run_music_generate_pipeline(
     musical_key: str | None = None,
     duration_sec: float = 60.0,
     seed: int | None = None,
+    use_lm_planner: bool = False,
 ) -> dict[str, Any]:
     """Generate an original music track (Simple, Custom, or Instrumental) via an isolated worker."""
     req_caps: tuple[str, ...] = ("instrumental",) if instrumental else ()
@@ -306,6 +307,7 @@ async def run_music_generate_pipeline(
                 "duration_sec": duration_sec,
                 "seed": seed,
                 "output_path": str(out_wav),
+                "extra_params": {"use_lm_planner": use_lm_planner},
             },
             timeout=900.0,
         )

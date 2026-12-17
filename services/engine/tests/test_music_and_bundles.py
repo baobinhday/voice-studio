@@ -1008,6 +1008,7 @@ def test_ace_step_adapter_load_sets_offline_env_and_checks_status(
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 64 * 1024**3)
 
     adapter = mod.Adapter()
     adapter.load(str(hf_ace), "mlx", {})
@@ -1032,6 +1033,7 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import importlib.util
+    import os
     from types import ModuleType
 
     hf_ace = tmp_path / "hf_ace_oom"
@@ -1041,7 +1043,9 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
         (sub_dir / "config.json").write_text("{}", encoding="utf-8")
 
     init_calls: list[dict[str, object]] = []
-    state: dict[str, bool] = {"fail_mps": True, "fail_lm": False}
+    lm_init_calls: list[dict[str, object]] = []
+    gen_calls: list[dict[str, object]] = []
+    state: dict[str, object] = {"fail_mps_count": 0, "fail_lm": False}
 
     class _FakeHandler:
         def initialize_service(
@@ -1050,22 +1054,27 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
             checkpoint_dir: str,
             config_path: str,
             device: str,
+            dtype: str = "float32",
             offload_to_cpu: bool = False,
             offload_dit_to_cpu: bool = False,
-            use_mlx_dit: bool = False,
+            use_mlx_dit: bool = True,
             compile_model: bool = False,
             **kwargs: object,
         ) -> tuple[str, bool]:
             init_calls.append(
                 {
                     "device": device,
+                    "dtype": dtype,
+                    "env_dtype": os.environ.get("ACESTEP_DTYPE"),
                     "offload_to_cpu": offload_to_cpu,
                     "offload_dit_to_cpu": offload_dit_to_cpu,
                     "use_mlx_dit": use_mlx_dit,
                     "compile_model": compile_model,
                 }
             )
-            if state["fail_mps"] and device == "mps":
+            rem = int(state["fail_mps_count"])
+            if rem > 0 and device == "mps":
+                state["fail_mps_count"] = rem - 1
                 return (
                     "Error initializing model: MPS backend out of memory (MPS allocated: 10.66 GiB)",
                     False,
@@ -1074,51 +1083,151 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
 
     class _FakeLLM:
         def initialize(self, **kwargs: object) -> tuple[str, bool]:
+            lm_init_calls.append(dict(kwargs))
             if state["fail_lm"]:
                 return ("MPS backend out of memory during LM load", False)
             return ("ok", True)
+
+    from dataclasses import dataclass
+
+    @dataclass
+    class _FakeGenParams:
+        task_type: str = ""
+        caption: str = ""
+        lyrics: str = ""
+        instrumental: bool = False
+        vocal_language: str = "unknown"
+        bpm: int | None = None
+        keyscale: str = ""
+        duration: float = 60.0
+        seed: int = -1
+        inference_steps: int = 8
+        shift: float = 3.0
+        infer_method: str = "ode"
+        use_tiled_decode: bool = True
+        thinking: bool = False
+        use_cot_caption: bool = False
+        use_cot_metas: bool = False
+        src_audio: str | None = None
+        audio_cover_strength: float = 0.65
+        repainting_start: float | None = None
+        repainting_end: float | None = None
+
+        @property
+        def kwargs(self) -> dict[str, object]:
+            return {
+                "task_type": self.task_type,
+                "caption": self.caption,
+                "inference_steps": self.inference_steps,
+                "shift": self.shift,
+                "infer_method": self.infer_method,
+                "use_tiled_decode": self.use_tiled_decode,
+                "thinking": self.thinking,
+            }
+
+    class _FakeGenConfig:
+        def __init__(self, batch_size: int = 1, audio_format: str = "wav", **kwargs: object) -> None:
+            self.kwargs = {"batch_size": batch_size, "audio_format": audio_format, **kwargs}
+
+    def _fake_generate(dit: object, lm: object, params: _FakeGenParams, cfg: _FakeGenConfig, save_dir: str) -> object:
+        gen_calls.append({"lm": lm, **params.kwargs})
+        out_wav = Path(save_dir) / "song.wav"
+        with wave.open(str(out_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<" + "h" * 1600, *([150] * 1600)))
+        return SimpleNamespace(success=True, audios=[{"path": str(out_wav), "seed": 7}])
 
     acestep_pkg = ModuleType("acestep")
     handler_mod = ModuleType("acestep.handler")
     handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
     llm_mod = ModuleType("acestep.llm_inference")
     llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    inf_mod = ModuleType("acestep.inference")
+    inf_mod.GenerationParams = _FakeGenParams  # type: ignore[attr-defined]
+    inf_mod.GenerationConfig = _FakeGenConfig  # type: ignore[attr-defined]
+    inf_mod.generate_music = _fake_generate  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
     monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
     monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+    monkeypatch.setitem(sys.modules, "acestep.inference", inf_mod)
 
     adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
     spec = importlib.util.spec_from_file_location("ace_step_adapter_oom_test", adapter_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 16 * 1024**3)
 
-    # 1. MPS OOM automatically retries on CPU offload and succeeds with MLX DiT flags
+    # 1. 24 GiB M4 Mac: single-copy bfloat16 on MPS (no MLX DiT duplicate, no preloaded LM)
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 24 * 1024**3)
     adapter = mod.Adapter()
     adapter.load(str(hf_ace), "mlx", {})
     try:
-        assert len(init_calls) == 2
+        assert len(init_calls) == 1
         assert init_calls[0] == {
             "device": "mps",
-            "offload_to_cpu": True,
-            "offload_dit_to_cpu": True,
-            "use_mlx_dit": True,
+            "dtype": "bfloat16",
+            "env_dtype": "bfloat16",
+            "offload_to_cpu": False,
+            "offload_dit_to_cpu": False,
+            "use_mlx_dit": False,
             "compile_model": False,
         }
-        assert init_calls[1]["device"] == "cpu"
-        assert init_calls[1]["offload_to_cpu"] is True
+        assert lm_init_calls == []
         assert adapter._lm is None
+
+        # Default generation: Turbo 8 steps + tiled decode + no LM planner
+        out1 = tmp_path / "out1.wav"
+        adapter.generate_music(
+            MusicGenerationRequest(prompt="Lofi chill beat", output_path=str(out1))
+        )
+        assert out1.is_file()
+        assert gen_calls[-1]["lm"] is None
+        assert gen_calls[-1]["thinking"] is False
+        assert gen_calls[-1]["inference_steps"] == 8
+        assert gen_calls[-1]["shift"] == 3.0
+        assert gen_calls[-1]["use_tiled_decode"] is True
+
+        # Optional AI Auto-Lyrics enabled -> lazily creates ephemeral LM & cleans up
+        out2 = tmp_path / "out2.wav"
+        adapter.generate_music(
+            MusicGenerationRequest(
+                prompt="Summer pop song",
+                output_path=str(out2),
+                extra_params={"use_lm_planner": True},
+            )
+        )
+        assert len(lm_init_calls) == 1
+        assert gen_calls[-1]["lm"] is not None
+        assert gen_calls[-1]["thinking"] is True
+        assert adapter._lm is None
+
+        # If ephemeral LM hits OOM, falls back cleanly to DiT-only without raising
+        state["fail_lm"] = True
+        out3 = tmp_path / "out3.wav"
+        adapter.generate_music(
+            MusicGenerationRequest(
+                prompt="Rock ballad",
+                output_path=str(out3),
+                extra_params={"use_lm_planner": True},
+            )
+        )
+        assert gen_calls[-1]["lm"] is None
+        assert gen_calls[-1]["thinking"] is False
     finally:
         adapter.unload()
 
-    # 2. On low-RAM host when MPS DiT succeeds with offload, LM OOM falls back cleanly to DiT-only
-    state["fail_mps"] = False
-    state["fail_lm"] = True
+    # 2. MPS OOM cascade: (mps, offload=False) -> (mps, offload=True) -> (cpu, offload=True)
+    init_calls.clear()
+    state["fail_mps_count"] = 2
     adapter2 = mod.Adapter()
     adapter2.load(str(hf_ace), "mlx", {})
     try:
-        assert adapter2._dit is not None
-        assert adapter2._lm is None
+        assert [(c["device"], c["offload_to_cpu"]) for c in init_calls] == [
+            ("mps", False),
+            ("mps", True),
+            ("cpu", True),
+        ]
     finally:
         adapter2.unload()

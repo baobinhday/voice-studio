@@ -101,6 +101,7 @@ export function MusicComposerPanel({
   // Create state
   const [customMode, setCustomMode] = useState(false);
   const [instrumental, setInstrumental] = useState(false);
+  const [useLmPlanner, setUseLmPlanner] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [styleTags, setStyleTags] = useState("");
   const [lyrics, setLyrics] = useState("");
@@ -170,6 +171,7 @@ export function MusicComposerPanel({
         musical_key: musicalKey.trim() || null,
         duration_sec: durationSec,
         seed: parsedSeed !== null && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        use_lm_planner: !customMode && !effectiveInstrumental && useLmPlanner,
       });
     },
     onSuccess: (res) => {
@@ -368,6 +370,21 @@ export function MusicComposerPanel({
                         </button>
                       ))}
                     </div>
+                    {!effectiveInstrumental && (
+                      <div className="space-y-1 rounded-xl border border-separator bg-surface px-3 py-2">
+                        <Switch isSelected={useLmPlanner} onChange={setUseLmPlanner}>
+                          <Switch.Content>
+                            <Switch.Control>
+                              <Switch.Thumb />
+                            </Switch.Control>
+                            <Label className="text-xs font-medium">{t("musicAiLyricsToggle")}</Label>
+                          </Switch.Content>
+                        </Switch>
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          {t("musicAiLyricsHint")}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">

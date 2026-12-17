@@ -42,6 +42,7 @@ class MusicGenerateRequest(BaseModel):
     musical_key: str | None = Field(default=None, max_length=32)
     duration_sec: float = Field(default=60.0, ge=10.0, le=360.0)
     seed: int | None = None
+    use_lm_planner: bool = False
 
 
 class MusicRepaintRequest(BaseModel):
@@ -252,6 +253,7 @@ async def generate_music(payload: MusicGenerateRequest, request: Request) -> dic
             musical_key=payload.musical_key,
             duration_sec=payload.duration_sec,
             seed=payload.seed,
+            use_lm_planner=payload.use_lm_planner,
         )
     except _HANDLED_MUSIC_ERRORS as exc:
         _raise_music_http_error(exc)

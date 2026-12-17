@@ -861,6 +861,10 @@ export const enDict = {
   modelsRescanCacheBtn: "Scan Local Cache",
   toastRescanFound: "Found {count} cached model(s)",
   toastRescanNone: "All cached models are already listed",
+
+  musicAiLyricsToggle: "AI Auto-Lyrics (5Hz-LM)",
+  musicAiLyricsHint:
+    "Off by default to keep RAM low (~6 GB). Turn on to auto-plan full lyrics from a short idea (+4 GB RAM).",
 } as const;
 
 export type DictKey = keyof typeof enDict;

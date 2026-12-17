@@ -848,4 +848,8 @@ export const jaDict: LocaleDict = {
   modelsRescanCacheBtn: "ローカルキャッシュをスキャン",
   toastRescanFound: "{count} 件のキャッシュ済みモデルを検出しました",
   toastRescanNone: "新しいキャッシュ済みモデルは見つかりませんでした",
+
+  musicAiLyricsToggle: "AI 自動作詞 (5Hz-LM)",
+  musicAiLyricsHint:
+    "省メモリ（約 6 GB）のため標準オフ。短いアイデアから歌詞を自動構成したい時にオン（+4 GB RAM）。",
 };
