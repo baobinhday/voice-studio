@@ -1159,7 +1159,7 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # 1. 24 GiB M4 Mac: single-copy bfloat16 on MPS (no MLX DiT duplicate, no preloaded LM)
+    # 1. 24 GiB M4 Mac: single-copy bfloat16 on MPS (no MLX DiT duplicate, offload text/vae, persistent DiT, no LM preload)
     monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 24 * 1024**3)
     adapter = mod.Adapter()
     adapter.load(str(hf_ace), "mlx", {})
@@ -1169,11 +1169,14 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
             "device": "mps",
             "dtype": "bfloat16",
             "env_dtype": "bfloat16",
-            "offload_to_cpu": False,
+            "offload_to_cpu": True,
             "offload_dit_to_cpu": False,
             "use_mlx_dit": False,
             "compile_model": False,
         }
+        assert os.environ.get("ACESTEP_SAVE_MEMORY") == "1"
+        assert os.environ.get("ACESTEP_MLX_VAE_FP16") == "1"
+        assert os.environ.get("ACESTEP_MLX_VAE_CHUNK") == "256"
         assert lm_init_calls == []
         assert adapter._lm is None
 
@@ -1218,16 +1221,175 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
     finally:
         adapter.unload()
 
-    # 2. MPS OOM cascade: (mps, offload=False) -> (mps, offload=True) -> (cpu, offload=True)
+    # 2. MPS OOM cascade: (mps, offload=True, offload_dit=False) -> (mps, True, True) -> (cpu, True, True)
     init_calls.clear()
     state["fail_mps_count"] = 2
     adapter2 = mod.Adapter()
     adapter2.load(str(hf_ace), "mlx", {})
     try:
-        assert [(c["device"], c["offload_to_cpu"]) for c in init_calls] == [
-            ("mps", False),
-            ("mps", True),
-            ("cpu", True),
+        assert [(c["device"], c["offload_to_cpu"], c["offload_dit_to_cpu"]) for c in init_calls] == [
+            ("mps", True, False),
+            ("mps", True, True),
+            ("cpu", True, True),
+        ]
+    finally:
+        adapter2.unload()
+
+
+def test_ace_step_mps_bf16_hook_and_generate_oom_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify MPS bfloat16 handler subclass hook and generate_music() OOM / NaN fallback recovery."""
+    import importlib.util
+    from dataclasses import dataclass
+    from types import ModuleType
+
+    hf_ace = tmp_path / "hf_ace_rt"
+    (hf_ace / "acestep-v15-turbo").mkdir(parents=True)
+    (hf_ace / "vae").mkdir(parents=True)
+
+    init_calls: list[dict[str, object]] = []
+    gen_outcomes: list[object] = [
+        SimpleNamespace(success=False, error="MPS backend out of memory (MPS allocated: 9.37 GiB)"),
+        SimpleNamespace(success=False, error="MPS backend out of memory on retry"),
+        "ok",
+        RuntimeError("Generation produced NaN or Inf latents (dtype=torch.bfloat16)"),
+        "ok",
+    ]
+    observed_dtypes_at_load: list[object] = []
+
+    class _FakeHandler:
+        def __init__(self) -> None:
+            self.dtype = "float32"
+            self.device = "cpu"
+            self.offload_to_cpu = False
+            self.offload_dit_to_cpu = False
+
+        def initialize_service(
+            self,
+            device: str = "cpu",
+            offload_to_cpu: bool = False,
+            offload_dit_to_cpu: bool = False,
+            **kwargs: object,
+        ) -> tuple[str, bool]:
+            self.device = device
+            self.dtype = "float32"  # Mimic upstream hardcoding float32 on MPS
+            self.offload_to_cpu = offload_to_cpu
+            self.offload_dit_to_cpu = offload_dit_to_cpu
+            self._load_main_model_from_checkpoint()
+            init_calls.append(
+                {
+                    "device": device,
+                    "dtype": self.dtype,
+                    "offload_to_cpu": offload_to_cpu,
+                    "offload_dit_to_cpu": offload_dit_to_cpu,
+                }
+            )
+            return ("ok", True)
+
+        def _load_main_model_from_checkpoint(self) -> None:
+            observed_dtypes_at_load.append(self.dtype)
+
+    class _FakeLLM:
+        def initialize(self, **kwargs: object) -> tuple[str, bool]:
+            return ("ok", True)
+
+    @dataclass
+    class _FakeGenParams:
+        task_type: str = ""
+        caption: str = ""
+        lyrics: str = ""
+        instrumental: bool = False
+        vocal_language: str = "unknown"
+        thinking: bool = False
+        use_cot_caption: bool = False
+        use_cot_metas: bool = False
+        use_cot_language: bool = False
+
+    class _FakeGenConfig:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    def _fake_generate(dit: _FakeHandler, lm: object, params: _FakeGenParams, cfg: _FakeGenConfig, save_dir: str) -> object:
+        outcome = gen_outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome != "ok":
+            return outcome
+        out_wav = Path(save_dir) / "song.wav"
+        with wave.open(str(out_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<" + "h" * 1600, *([150] * 1600)))
+        return SimpleNamespace(success=True, audios=[{"path": str(out_wav), "seed": 11}])
+
+    fake_torch = ModuleType("torch")
+    fake_torch.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "float32"  # type: ignore[attr-defined]
+    acestep_pkg = ModuleType("acestep")
+    handler_mod = ModuleType("acestep.handler")
+    handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
+    llm_mod = ModuleType("acestep.llm_inference")
+    llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    inf_mod = ModuleType("acestep.inference")
+    inf_mod.GenerationParams = _FakeGenParams  # type: ignore[attr-defined]
+    inf_mod.GenerationConfig = _FakeGenConfig  # type: ignore[attr-defined]
+    inf_mod.generate_music = _fake_generate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
+    monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
+    monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+    monkeypatch.setitem(sys.modules, "acestep.inference", inf_mod)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_rt_fallback_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 24 * 1024**3)
+
+    # 1. Initial load switches self.dtype -> bfloat16 via _make_handler_instance, then
+    # generate_music() OOMs twice and recovers: (mps, T, F, bf16) -> (mps, T, T, bf16) -> (cpu, T, T, fp32)
+    adapter = mod.Adapter()
+    adapter.load(str(hf_ace), "mlx", {})
+    try:
+        assert observed_dtypes_at_load[0] == "bfloat16"
+        out1 = tmp_path / "rt_oom.wav"
+        res1 = adapter.generate_music(
+            MusicGenerationRequest(
+                prompt="Acoustic ballad",
+                lyrics="[Verse]\nHello world",
+                output_path=str(out1),
+            )
+        )
+        assert out1.is_file()
+        assert res1.seed == 11
+        assert [(c["device"], c["dtype"], c["offload_to_cpu"], c["offload_dit_to_cpu"]) for c in init_calls] == [
+            ("mps", "bfloat16", True, False),
+            ("mps", "bfloat16", True, True),
+            ("cpu", "float32", True, True),
+        ]
+    finally:
+        adapter.unload()
+
+    # 2. MPS bfloat16 NaN/Inf error during generate_music() retries cleanly on MPS float32 + full offload
+    init_calls.clear()
+    adapter2 = mod.Adapter()
+    adapter2.load(str(hf_ace), "mlx", {})
+    try:
+        out2 = tmp_path / "rt_nan.wav"
+        adapter2.generate_music(
+            MusicGenerationRequest(
+                prompt="Acoustic ballad",
+                lyrics="[Verse]\nNaN recovery",
+                output_path=str(out2),
+            )
+        )
+        assert out2.is_file()
+        assert [(c["device"], c["dtype"], c["offload_to_cpu"], c["offload_dit_to_cpu"]) for c in init_calls] == [
+            ("mps", "bfloat16", True, False),
+            ("mps", "float32", True, True),
         ]
     finally:
         adapter2.unload()

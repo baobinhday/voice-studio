@@ -201,6 +201,47 @@ def _is_oom_error(exc_or_msg: Any) -> bool:
     )
 
 
+def _is_mps_bf16_error(exc_or_msg: Any) -> bool:
+    """Return True when an error indicates MPS bfloat16 incompatibility or numeric overflow."""
+    msg = str(exc_or_msg).lower()
+    return (
+        "nan or inf latents" in msg
+        or "not implemented for 'bfloat16'" in msg
+        or "bfloat16" in msg
+        or "zero latents" in msg
+    )
+
+
+def _cap_mlx_cache(limit_bytes: int = 256 * 1024 * 1024) -> None:
+    """Limit MLX buffer cache growth to avoid excessive Metal memory retention."""
+    with contextlib.suppress(ImportError, AttributeError, RuntimeError):
+        import mlx.core as mx  # type: ignore[import-not-found]
+
+        if hasattr(mx, "set_cache_limit"):
+            mx.set_cache_limit(limit_bytes)
+
+
+def _make_handler_instance(handler_cls: Any, target_device: str, dtype: str) -> Any:
+    """Instantiate AceStepHandler, forcing MPS bfloat16 before DiT/text/silence loading."""
+    if (
+        target_device == "mps"
+        and dtype == "bfloat16"
+        and isinstance(handler_cls, type)
+        and hasattr(handler_cls, "_load_main_model_from_checkpoint")
+    ):
+
+        class _MpsBf16AceStepHandler(handler_cls):  # type: ignore[valid-type, misc]
+            def _load_main_model_from_checkpoint(self, *args: Any, **kwargs: Any) -> Any:
+                import torch  # type: ignore[import-not-found]
+
+                # Override initialize_service()'s hardcoded float32 on MPS before loading weights.
+                self.dtype = torch.bfloat16
+                return super()._load_main_model_from_checkpoint(*args, **kwargs)
+
+        return _MpsBf16AceStepHandler()
+    return handler_cls()
+
+
 def _probe_wav_meta(path: Path) -> tuple[int, float]:
     with wave.open(str(path), "rb") as wf:
         sr = int(wf.getframerate() or 44100)
@@ -245,12 +286,56 @@ class Adapter(BaseMusicAdapter):
         self._model_dir: str = ""
         self._ckpt_link: Path | None = None
         self._workspace_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._project_root: Path | None = None
         self._ckpt_root: Path | None = None
         self._dit_config: str = "acestep-v15-turbo"
         self._lm_model_name: str | None = None
         self._low_memory: bool = False
         self._effective_torch_device: str = "cpu"
+        self._effective_dtype: str = "float32"
         self._offload_to_cpu: bool = False
+        self._offload_dit_to_cpu: bool = False
+
+    def _init_dit(
+        self,
+        target_device: str,
+        offload_to_cpu: bool,
+        offload_dit_to_cpu: bool,
+        dtype: str,
+    ) -> Any:
+        """Instantiate and initialize AceStepHandler with offline cache enforcement."""
+        if self._project_root is None or self._ckpt_root is None:
+            raise RuntimeError("ACE-Step project workspace is not initialized")
+
+        has_local_core = (
+            (self._ckpt_root / self._dit_config).is_dir() and (self._ckpt_root / "vae").is_dir()
+        )
+        offline_ctx = (
+            _temp_env({"HF_HUB_OFFLINE": "1"}) if has_local_core else contextlib.nullcontext()
+        )
+        os.environ["ACESTEP_DTYPE"] = dtype
+        with offline_ctx:
+            from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
+
+            handler = _make_handler_instance(AceStepHandler, target_device, dtype)
+            init_kwargs = _filter_supported_kwargs(
+                handler.initialize_service,
+                {
+                    "project_root": str(self._project_root),
+                    "checkpoint_dir": str(self._ckpt_root),
+                    "config_path": self._dit_config,
+                    "device": target_device,
+                    "dtype": dtype,
+                    "use_flash_attention": False,
+                    "compile_model": False,
+                    "offload_to_cpu": offload_to_cpu,
+                    "offload_dit_to_cpu": offload_dit_to_cpu,
+                    "use_mlx_dit": False,
+                },
+            )
+            res = handler.initialize_service(**init_kwargs)
+            _check_init_result(res, "DiT")
+            return handler
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         _cleanup_workspace(self._ckpt_link, self._workspace_dir)
@@ -272,7 +357,8 @@ class Adapter(BaseMusicAdapter):
             or (total_vram_gib > 0.0 and total_vram_gib <= 16.0)
             or device == "cpu"
         )
-        offload_to_cpu = (
+        offload_to_cpu = low_memory
+        offload_dit_to_cpu = (
             (total_ram_gib > 0.0 and total_ram_gib <= 18.0)
             or (total_vram_gib > 0.0 and total_vram_gib <= 12.0)
             or device == "cpu"
@@ -282,82 +368,81 @@ class Adapter(BaseMusicAdapter):
             _, dit_config, lm_model_name = _resolve_checkpoint_layout(
                 project_root, low_memory=low_memory
             )
+            self._project_root = project_root
+            self._ckpt_root = ckpt_root
+            self._dit_config = dit_config
+            self._lm_model_name = lm_model_name
+
             os.environ["ACESTEP_PROJECT_ROOT"] = str(project_root)
             os.environ["ACESTEP_CHECKPOINT_DIR"] = str(ckpt_root)
             os.environ["ACESTEP_DTYPE"] = target_dtype
+            os.environ["ACESTEP_SAVE_MEMORY"] = "1"
+            if torch_device == "mps" or device == "mlx":
+                os.environ["ACESTEP_MLX_VAE_FP16"] = "1"
+                if low_memory:
+                    os.environ["ACESTEP_MLX_VAE_CHUNK"] = "256"
+                if device == "mlx":
+                    _cap_mlx_cache()
+
+            effective_torch_device = torch_device
+            effective_dtype = target_dtype
+            effective_offload = offload_to_cpu
+            effective_offload_dit = offload_dit_to_cpu
+            try:
+                self._dit = self._init_dit(
+                    torch_device, offload_to_cpu, offload_dit_to_cpu, target_dtype
+                )
+            except Exception as dit_exc:
+                if torch_device in {"mps", "cuda"} and _is_oom_error(dit_exc):
+                    logger.warning(
+                        "ACE-Step %s out of memory during DiT init; retrying fallback: %s",
+                        torch_device.upper(),
+                        dit_exc,
+                    )
+                    self._dit = None
+                    _clear_torch_memory()
+                    if not (offload_to_cpu and offload_dit_to_cpu):
+                        try:
+                            effective_offload = True
+                            effective_offload_dit = True
+                            self._dit = self._init_dit(torch_device, True, True, target_dtype)
+                        except Exception as offload_exc:
+                            if _is_oom_error(offload_exc):
+                                self._dit = None
+                                _clear_torch_memory()
+                                effective_torch_device = "cpu"
+                                effective_dtype = "float32"
+                                effective_offload = True
+                                effective_offload_dit = True
+                                self._dit = self._init_dit("cpu", True, True, "float32")
+                            else:
+                                raise
+                    else:
+                        effective_torch_device = "cpu"
+                        effective_dtype = "float32"
+                        effective_offload = True
+                        effective_offload_dit = True
+                        self._dit = self._init_dit("cpu", True, True, "float32")
+                else:
+                    raise
+
+            self._low_memory = low_memory
+            self._effective_torch_device = effective_torch_device
+            self._effective_dtype = effective_dtype
+            self._offload_to_cpu = effective_offload
+            self._offload_dit_to_cpu = effective_offload_dit
+            self._device = device
+            self._model_dir = model_dir
 
             has_local_core = (ckpt_root / dit_config).is_dir() and (ckpt_root / "vae").is_dir()
             offline_ctx = (
                 _temp_env({"HF_HUB_OFFLINE": "1"}) if has_local_core else contextlib.nullcontext()
             )
-            with offline_ctx:
-                from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
-                from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
+            self._lm = None
+            if lm_model_name and not low_memory:
+                with offline_ctx:
+                    from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
 
-                def _init_dit(target_device: str, offload: bool, dtype: str) -> Any:
-                    os.environ["ACESTEP_DTYPE"] = dtype
-                    handler = AceStepHandler()
-                    # Single-copy PyTorch MPS bfloat16 avoids duplicating weights across PyTorch+MLX.
-                    init_kwargs = _filter_supported_kwargs(
-                        handler.initialize_service,
-                        {
-                            "project_root": str(project_root),
-                            "checkpoint_dir": str(ckpt_root),
-                            "config_path": dit_config,
-                            "device": target_device,
-                            "dtype": dtype,
-                            "use_flash_attention": False,
-                            "compile_model": False,
-                            "offload_to_cpu": offload,
-                            "offload_dit_to_cpu": offload,
-                            "use_mlx_dit": False,
-                        },
-                    )
-                    res = handler.initialize_service(**init_kwargs)
-                    _check_init_result(res, "DiT")
-                    return handler
-
-                effective_torch_device = torch_device
-                effective_offload = offload_to_cpu
-                try:
-                    self._dit = _init_dit(torch_device, offload_to_cpu, target_dtype)
-                except Exception as dit_exc:
-                    if torch_device in {"mps", "cuda"} and _is_oom_error(dit_exc):
-                        logger.warning(
-                            "ACE-Step %s out of memory during DiT init; retrying fallback: %s",
-                            torch_device.upper(),
-                            dit_exc,
-                        )
-                        _clear_torch_memory()
-                        if not offload_to_cpu:
-                            try:
-                                effective_offload = True
-                                self._dit = _init_dit(torch_device, True, target_dtype)
-                            except Exception as offload_exc:
-                                if _is_oom_error(offload_exc):
-                                    _clear_torch_memory()
-                                    effective_torch_device = "cpu"
-                                    self._dit = _init_dit("cpu", True, "float32")
-                                else:
-                                    raise
-                        else:
-                            effective_torch_device = "cpu"
-                            effective_offload = True
-                            self._dit = _init_dit("cpu", True, "float32")
-                    else:
-                        raise
-
-                self._ckpt_root = ckpt_root
-                self._dit_config = dit_config
-                self._lm_model_name = lm_model_name
-                self._low_memory = low_memory
-                self._effective_torch_device = effective_torch_device
-                self._offload_to_cpu = effective_offload
-                self._device = device
-                self._model_dir = model_dir
-
-                self._lm = None
-                if lm_model_name and not low_memory:
                     try:
                         lm = LLMHandler()
                         lm_backend = "mlx" if device == "mlx" else "pt"
@@ -390,6 +475,7 @@ class Adapter(BaseMusicAdapter):
             _cleanup_workspace(self._ckpt_link, self._workspace_dir)
             self._ckpt_link = None
             self._workspace_dir = None
+            self._project_root = None
             self._ckpt_root = None
             raise
 
@@ -403,11 +489,7 @@ class Adapter(BaseMusicAdapter):
             from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
 
             if self._device == "mlx":
-                with contextlib.suppress(ImportError, AttributeError, RuntimeError):
-                    import mlx.core as mx  # type: ignore[import-not-found]
-
-                    if hasattr(mx, "set_cache_limit"):
-                        mx.set_cache_limit(256 * 1024 * 1024)
+                _cap_mlx_cache()
 
             lm = LLMHandler()
             lm_backend = "mlx" if self._device == "mlx" else "pt"
@@ -464,30 +546,6 @@ class Adapter(BaseMusicAdapter):
         use_lm = active_lm is not None and prompt_only_vocal and (want_lm_planner or not self._low_memory)
         is_turbo = "turbo" in self._dit_config.lower()
 
-        raw_params: dict[str, Any] = {
-            "task_type": task_type,
-            "caption": caption,
-            "lyrics": lyrics,
-            "instrumental": req.instrumental,
-            "vocal_language": req.language or "unknown",
-            "bpm": req.bpm,
-            "keyscale": req.musical_key or "",
-            "duration": float(req.duration_sec),
-            "seed": req.seed if req.seed is not None else -1,
-            "inference_steps": 8 if is_turbo else 32,
-            "shift": 3.0 if is_turbo else 1.0,
-            "infer_method": "ode",
-            "use_tiled_decode": True,
-            "thinking": use_lm,
-            "use_cot_caption": use_lm,
-            "use_cot_metas": use_lm,
-            "src_audio": req.source_audio_path,
-            "audio_cover_strength": float(req.cover_strength),
-            "repainting_start": req.repaint_start_sec,
-            "repainting_end": req.repaint_end_sec,
-        }
-        params = GenerationParams(**_filter_supported_kwargs(GenerationParams, raw_params))
-
         raw_cfg: dict[str, Any] = {
             "batch_size": 1,
             "audio_format": "wav",
@@ -499,45 +557,131 @@ class Adapter(BaseMusicAdapter):
         out_path = Path(req.output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with tempfile.TemporaryDirectory(prefix="acestep_out_") as tmp_dir:
-                result = run_acestep_generate(
-                    self._dit,
-                    active_lm,
-                    params,
-                    gen_cfg,
-                    save_dir=tmp_dir,
-                )
-                if not getattr(result, "success", True):
-                    raise RuntimeError(str(getattr(result, "error", "ACE-Step generation failed")))
+            for _attempt in range(3):
+                raw_params: dict[str, Any] = {
+                    "task_type": task_type,
+                    "caption": caption,
+                    "lyrics": lyrics,
+                    "instrumental": req.instrumental,
+                    "vocal_language": req.language or "unknown",
+                    "bpm": req.bpm,
+                    "keyscale": req.musical_key or "",
+                    "duration": float(req.duration_sec),
+                    "seed": req.seed if req.seed is not None else -1,
+                    "inference_steps": 8 if is_turbo else 32,
+                    "shift": 3.0 if is_turbo else 1.0,
+                    "infer_method": "ode",
+                    "use_tiled_decode": True,
+                    "thinking": use_lm,
+                    "use_cot_caption": use_lm,
+                    "use_cot_metas": use_lm,
+                    "use_cot_language": use_lm,
+                    "src_audio": req.source_audio_path,
+                    "audio_cover_strength": float(req.cover_strength),
+                    "repainting_start": req.repaint_start_sec,
+                    "repainting_end": req.repaint_end_sec,
+                }
+                params = GenerationParams(**_filter_supported_kwargs(GenerationParams, raw_params))
 
-                audios = getattr(result, "audios", None) or []
-                if not audios:
-                    raise RuntimeError("ACE-Step produced no output audio")
-                first_audio = audios[0]
-                generated_path = Path(
-                    first_audio["path"] if isinstance(first_audio, dict) else str(first_audio)
-                )
-                if not generated_path.is_file():
-                    raise RuntimeError(f"ACE-Step output file missing: {generated_path}")
+                try:
+                    with tempfile.TemporaryDirectory(prefix="acestep_out_") as tmp_dir:
+                        result = run_acestep_generate(
+                            self._dit,
+                            active_lm,
+                            params,
+                            gen_cfg,
+                            save_dir=tmp_dir,
+                        )
+                        if not getattr(result, "success", True):
+                            raise RuntimeError(
+                                str(getattr(result, "error", "ACE-Step generation failed"))
+                            )
 
-                sr, dur = _save_as_pcm16_wav(generated_path, out_path)
-                meta = first_audio if isinstance(first_audio, dict) else {}
-                extra_meta = meta.get("params") if isinstance(meta.get("params"), dict) else {}
+                        audios = getattr(result, "audios", None) or []
+                        if not audios:
+                            raise RuntimeError("ACE-Step produced no output audio")
+                        first_audio = audios[0]
+                        generated_path = Path(
+                            first_audio["path"] if isinstance(first_audio, dict) else str(first_audio)
+                        )
+                        if not generated_path.is_file():
+                            raise RuntimeError(f"ACE-Step output file missing: {generated_path}")
 
-                resolved_seed = meta.get("seed", req.seed)
-                if isinstance(resolved_seed, float):
-                    resolved_seed = int(resolved_seed)
+                        sr, dur = _save_as_pcm16_wav(generated_path, out_path)
+                        meta = first_audio if isinstance(first_audio, dict) else {}
+                        extra_meta = (
+                            meta.get("params") if isinstance(meta.get("params"), dict) else {}
+                        )
 
-                return MusicGenerationResult(
-                    audio_path=str(out_path),
-                    sample_rate=sr,
-                    duration_sec=dur,
-                    seed=resolved_seed if isinstance(resolved_seed, int) else None,
-                    lyrics=str(extra_meta.get("lyrics") or meta.get("lyrics") or lyrics),
-                    style_tags=str(extra_meta.get("caption") or meta.get("caption") or caption),
-                    bpm=extra_meta.get("bpm") or req.bpm,
-                    musical_key=str(extra_meta.get("keyscale") or req.musical_key or "") or None,
-                )
+                        resolved_seed = meta.get("seed", req.seed)
+                        if isinstance(resolved_seed, float):
+                            resolved_seed = int(resolved_seed)
+
+                        return MusicGenerationResult(
+                            audio_path=str(out_path),
+                            sample_rate=sr,
+                            duration_sec=dur,
+                            seed=resolved_seed if isinstance(resolved_seed, int) else None,
+                            lyrics=str(extra_meta.get("lyrics") or meta.get("lyrics") or lyrics),
+                            style_tags=str(
+                                extra_meta.get("caption") or meta.get("caption") or caption
+                            ),
+                            bpm=extra_meta.get("bpm") or req.bpm,
+                            musical_key=str(extra_meta.get("keyscale") or req.musical_key or "")
+                            or None,
+                        )
+                except Exception as exc:
+                    if _is_oom_error(exc):
+                        active_lm = None
+                        ephemeral_lm = None
+                        use_lm = False
+                        self._dit = None
+                        _clear_torch_memory()
+                        if self._effective_torch_device in {"mps", "cuda"} and not (
+                            self._offload_to_cpu and self._offload_dit_to_cpu
+                        ):
+                            logger.warning(
+                                "ACE-Step %s OOM during generation; reloading with full CPU offload: %s",
+                                self._effective_torch_device.upper(),
+                                exc,
+                            )
+                            self._dit = self._init_dit(
+                                self._effective_torch_device, True, True, self._effective_dtype
+                            )
+                            self._offload_to_cpu = True
+                            self._offload_dit_to_cpu = True
+                            continue
+                        if self._effective_torch_device != "cpu":
+                            logger.warning(
+                                "ACE-Step %s OOM during generation; falling back to CPU float32: %s",
+                                self._effective_torch_device.upper(),
+                                exc,
+                            )
+                            self._dit = self._init_dit("cpu", True, True, "float32")
+                            self._effective_torch_device = "cpu"
+                            self._effective_dtype = "float32"
+                            self._offload_to_cpu = True
+                            self._offload_dit_to_cpu = True
+                            continue
+                        raise
+                    if (
+                        self._effective_torch_device == "mps"
+                        and self._effective_dtype == "bfloat16"
+                        and _is_mps_bf16_error(exc)
+                    ):
+                        logger.warning(
+                            "ACE-Step MPS bfloat16 runtime issue; reloading on MPS float32 with full offload: %s",
+                            exc,
+                        )
+                        self._dit = None
+                        _clear_torch_memory()
+                        self._dit = self._init_dit("mps", True, True, "float32")
+                        self._effective_dtype = "float32"
+                        self._offload_to_cpu = True
+                        self._offload_dit_to_cpu = True
+                        continue
+                    raise
+            raise RuntimeError("ACE-Step generation exhausted fallback attempts")
         finally:
             active_lm = None
             ephemeral_lm = None
@@ -546,6 +690,7 @@ class Adapter(BaseMusicAdapter):
     def unload(self) -> None:
         self._dit = None
         self._lm = None
+        self._project_root = None
         self._ckpt_root = None
         _cleanup_workspace(self._ckpt_link, self._workspace_dir)
         self._ckpt_link = None

@@ -147,7 +147,8 @@ def test_sanitized_env_and_vieneu_adapter_low_ram(
     env = build_sanitized_env(cfg)
     assert env["TOKENIZERS_PARALLELISM"] == "false"
     if sys.platform == "darwin":
-        assert env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] == "0.6"
+        assert env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] == "0.7"
+        assert env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] == "0.35"
 
     # Verify EnvProvisioner triggers rebuild when manifest version != .provisioned marker
     venv_dir = cfg.envs_dir / "vieneu-tts"
