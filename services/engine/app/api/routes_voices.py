@@ -7,15 +7,16 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
+from ..core.model_voices import collect_installed_preset_voices
 from ..db.models import VoiceProfile, VoiceSample
 from ..media.audio_ops import normalize_voice_sample
 
@@ -98,6 +99,7 @@ def _prune_stale_design_previews(previews_dir: Path) -> None:
 def _serialize_voice(profile: VoiceProfile, samples: list[VoiceSample]) -> dict[str, object]:
     return {
         "id": profile.id,
+        "type": "cloned",
         "name": profile.name,
         "language": profile.language,
         "description": profile.description,
@@ -120,9 +122,15 @@ def _serialize_voice(profile: VoiceProfile, samples: list[VoiceSample]) -> dict[
 
 
 @router.get("/voices")
-async def list_voices(request: Request) -> dict[str, object]:
-    """List all voice profiles with their reference samples."""
-    async with request.app.state.db.session_factory() as session:
+async def list_voices(
+    request: Request,
+    include: Literal["cloned", "all", "presets"] = Query(default="cloned"),
+    include_presets: bool = Query(default=True),
+    model_id: str | None = Query(default=None),
+) -> dict[str, object]:
+    """List cloned voice profiles and built-in preset voices of currently installed TTS models."""
+    state = request.app.state
+    async with state.db.session_factory() as session:
         profiles = (
             await session.execute(select(VoiceProfile).order_by(VoiceProfile.created_at.desc()))
         ).scalars().all()
@@ -132,8 +140,24 @@ async def list_voices(request: Request) -> dict[str, object]:
     for sample in samples:
         samples_by_voice.setdefault(sample.voice_id, []).append(sample)
 
+    cloned_voices = [_serialize_voice(p, samples_by_voice.get(p.id, [])) for p in profiles]
+    should_collect_presets = include_presets or include in {"all", "presets"}
+    preset_voices: list[dict[str, object]] = (
+        list(await collect_installed_preset_voices(state, model_id_or_repo=model_id))
+        if should_collect_presets
+        else []
+    )
+
+    if include == "presets":
+        voices: list[dict[str, object]] = preset_voices
+    elif include == "all":
+        voices = [*cloned_voices, *preset_voices]
+    else:
+        voices = cloned_voices
+
     return {
-        "voices": [_serialize_voice(p, samples_by_voice.get(p.id, [])) for p in profiles],
+        "voices": voices,
+        "preset_voices": preset_voices,
     }
 
 

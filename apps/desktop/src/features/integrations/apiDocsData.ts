@@ -304,6 +304,20 @@ export const API_GROUPS: ApiGroupDoc[] = [
           ),
       },
       {
+        id: "openai-voices",
+        method: "GET",
+        path: "/v1/audio/voices",
+        titleEn: "List Usable Voices (OpenAI)",
+        titleVi: "Danh sách giọng khả dụng (/v1/audio/voices)",
+        descEn: "Lists both cloned voice profiles and built-in preset voices of installed TTS models.",
+        descVi: "Trả về toàn bộ giọng clone lẫn giọng mẫu có sẵn của các TTS model đang cài đặt.",
+        openaiSupported: true,
+        params: [
+          { name: "model", type: "string", descEn: "Optional model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
+        ],
+        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/v1/audio/voices"),
+      },
+      {
         id: "native-tts-generate",
         method: "POST",
         path: "/api/v1/tts/generate",
@@ -398,10 +412,15 @@ export const API_GROUPS: ApiGroupDoc[] = [
         id: "list-voices",
         method: "GET",
         path: "/api/v1/voices",
-        titleEn: "List Voice Profiles",
-        titleVi: "Danh sách giọng đã lưu",
-        descEn: "Returns all saved voice profiles and attached reference audio samples.",
-        descVi: "Trả về toàn bộ hồ sơ giọng đọc cùng các đoạn âm thanh mẫu đã tải lên.",
+        titleEn: "List Voice Profiles & Presets",
+        titleVi: "Danh sách giọng đã lưu & giọng mẫu",
+        descEn: "Returns cloned voice profiles (`voices`) plus installed TTS model preset voices (`preset_voices`). Pass ?include=all to merge both.",
+        descVi: "Trả về giọng nhân bản (`voices`) cùng giọng mẫu của các TTS model đã cài (`preset_voices`). Truyền ?include=all để gộp chung.",
+        params: [
+          { name: "include", type: "string", descEn: "cloned (default), all, or presets", descVi: "cloned (mặc định), all hoặc presets" },
+          { name: "include_presets", type: "boolean", descEn: "Include installed model preset_voices (default true)", descVi: "Kèm preset_voices của model đã cài (mặc định true)" },
+          { name: "model_id", type: "string", descEn: "Optional TTS model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
+        ],
         buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/voices"),
       },
       {
@@ -691,9 +710,9 @@ export const MCP_TOOLS_REFERENCE: McpToolDoc[] = [
   },
   {
     name: "list_voices",
-    params: "()",
-    descEn: "List saved voice profiles and attached sample counts.",
-    descVi: "Xem toàn bộ giọng đọc nhân bản đã lưu cùng số lượng mẫu.",
+    params: "(model_id?, include_presets?)",
+    descEn: "List cloned voice profiles and built-in preset voices of currently installed TTS models.",
+    descVi: "Xem toàn bộ giọng nhân bản và giọng mẫu có sẵn của các TTS model đã cài đặt.",
   },
   {
     name: "clone_voice",

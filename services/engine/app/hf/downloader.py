@@ -25,6 +25,7 @@ from tqdm.std import tqdm as StdTqdm
 from ..config import Settings
 from ..core.events import EventBus
 from ..core.hardware import HardwareProfile
+from ..core.model_voices import cleanup_model_preset_assets
 from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord, SettingRecord
@@ -1809,6 +1810,12 @@ async def sync_local_hf_cache_report(
             for item in pruned:
                 stale = await session.get(ModelRecord, item["id"])
                 if stale is not None:
+                    await cleanup_model_preset_assets(
+                        session=session,
+                        record=stale,
+                        settings=settings,
+                        pool=None,
+                    )
                     await session.delete(stale)
 
             for item in repairs:

@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
-from ..db.models import ModelRecord
+from ..core.model_voices import collect_installed_preset_voices
+from ..db.models import ModelRecord, VoiceProfile
 from ..media.audio_ops import (
     convert_wav_to_format,
     format_segments_as_srt,
@@ -61,6 +62,39 @@ async def openai_list_models(request: Request) -> dict[str, object]:
             }
             for m in rows
         ],
+    }
+
+
+@router.get("/audio/voices")
+async def openai_list_voices(
+    request: Request,
+    model: str | None = Query(default=None),
+) -> dict[str, object]:
+    """List all usable voices (cloned profiles + installed model presets) for TTS callers."""
+    state = request.app.state
+    async with state.db.session_factory() as session:
+        profiles = (
+            await session.execute(select(VoiceProfile).order_by(VoiceProfile.created_at.desc()))
+        ).scalars().all()
+
+    cloned_items: list[dict[str, object]] = [
+        {
+            "id": p.id,
+            "voice_id": p.id,
+            "type": "cloned",
+            "name": p.name,
+            "language": p.language,
+            "description": p.description,
+            "model_id": p.default_model_id,
+        }
+        for p in profiles
+    ]
+    preset_items = list(await collect_installed_preset_voices(state, model_id_or_repo=model))
+    all_voices = [*cloned_items, *preset_items]
+    return {
+        "object": "list",
+        "voices": all_voices,
+        "data": all_voices,
     }
 
 

@@ -14,6 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
 from ..core.inference import run_stt_pipeline, run_tts_pipeline
+from ..core.model_voices import collect_installed_preset_voices
 from ..core.production import (
     AudiobookChapter,
     DialogueLine,
@@ -106,8 +107,11 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         return {"installed": True, "job_id": job_id, "status": "queued"}
 
     @mcp.tool()
-    async def list_voices() -> dict[str, Any]:
-        """List all saved Voice Profiles and their sample counts."""
+    async def list_voices(
+        model_id: str | None = None,
+        include_presets: bool = True,
+    ) -> dict[str, Any]:
+        """List saved cloned voices and built-in preset voices of installed TTS models."""
         state = app_getter().state
         async with state.db.session_factory() as session:
             profiles = (
@@ -117,17 +121,30 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         counts: dict[str, int] = {}
         for sample in samples:
             counts[sample.voice_id] = counts.get(sample.voice_id, 0) + 1
+        cloned_voices = [
+            {
+                "id": p.id,
+                "voice_id": p.id,
+                "type": "cloned",
+                "name": p.name,
+                "language": p.language,
+                "description": p.description,
+                "samples_count": counts.get(p.id, 0),
+                "model_id": p.default_model_id,
+            }
+            for p in profiles
+        ]
+        preset_voices = (
+            await collect_installed_preset_voices(state, model_id_or_repo=model_id)
+            if include_presets
+            else []
+        )
         return {
-            "voices": [
-                {
-                    "id": p.id,
-                    "name": p.name,
-                    "language": p.language,
-                    "description": p.description,
-                    "samples_count": counts.get(p.id, 0),
-                }
-                for p in profiles
-            ]
+            "voices": [*cloned_voices, *preset_voices],
+            "cloned_voices": cloned_voices,
+            "preset_voices": preset_voices,
+            "cloned_count": len(cloned_voices),
+            "preset_count": len(preset_voices),
         }
 
     @mcp.tool()
@@ -191,7 +208,7 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         speed: float = 1.0,
         language: str | None = None,
     ) -> dict[str, Any]:
-        """Synthesize text (supports [pause Xs] / emotion tags) to a local WAV file."""
+        """Synthesize text ([pause Xs]/emotion tags) using cloned voices or preset:<id> / preset names."""
         return await run_tts_pipeline(
             app_getter().state,
             model_id_or_repo=model_id,

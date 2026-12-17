@@ -28,6 +28,7 @@ from ..media.audio_ops import (
 )
 from ..media.text_processor import prepare_speech_segments
 from ..workers.manager import DriverSpec, load_driver_registry
+from .model_voices import collect_installed_preset_voices
 
 
 class ResourceNotFoundError(LookupError):
@@ -76,6 +77,77 @@ async def resolve_voice_reference(
         sample_stmt = select(VoiceSample).where(VoiceSample.voice_id == profile.id)
         sample = (await session.execute(sample_stmt)).scalars().first()
         return profile, sample
+
+
+async def resolve_preset_voice(
+    state: Any,
+    voice_id_or_name: str,
+    *,
+    model_id_or_repo: str | None = None,
+) -> tuple[ModelRecord | None, str | None]:
+    """Resolve a built-in preset voice (`preset:<id>`, `preset:<model>:<id>`, or bare ID/name)."""
+    raw = voice_id_or_name.strip()
+    if not raw:
+        return None, None
+
+    if raw.startswith("preset:"):
+        body = raw.removeprefix("preset:").strip()
+        if not body:
+            return None, None
+        if ":" in body:
+            maybe_model, maybe_vid = body.split(":", 1)
+            maybe_model_clean = maybe_model.strip().lower()
+            maybe_vid_clean = maybe_vid.strip()
+            if maybe_model_clean and maybe_vid_clean:
+                async with state.db.session_factory() as session:
+                    tts_rows = (
+                        await session.execute(select(ModelRecord).where(ModelRecord.task_type == "tts"))
+                    ).scalars().all()
+                matched_model = next(
+                    (
+                        r
+                        for r in tts_rows
+                        if r.id.lower() == maybe_model_clean
+                        or r.hf_repo_id.strip().lower() == maybe_model_clean
+                    ),
+                    None,
+                )
+                if matched_model is not None:
+                    return matched_model, maybe_vid_clean
+
+        if model_id_or_repo:
+            presets = await collect_installed_preset_voices(state, model_id_or_repo=model_id_or_repo)
+            matched = next(
+                (p for p in presets if str(p["voice_id"]).lower() == body.lower()),
+                None,
+            ) or next((p for p in presets if str(p["name"]).lower() == body.lower()), None)
+            return None, str(matched["voice_id"]) if matched is not None else body
+
+        presets = await collect_installed_preset_voices(state)
+        matched = next(
+            (p for p in presets if str(p["voice_id"]).lower() == body.lower()),
+            None,
+        ) or next((p for p in presets if str(p["name"]).lower() == body.lower()), None)
+        if matched is not None:
+            async with state.db.session_factory() as session:
+                owner = await session.get(ModelRecord, str(matched["model_id"]))
+            return owner, str(matched["voice_id"])
+        return None, body
+
+    if raw.lower() in {"default", "__default__"}:
+        return None, None
+
+    presets = await collect_installed_preset_voices(state, model_id_or_repo=model_id_or_repo)
+    matched = next(
+        (p for p in presets if str(p["voice_id"]).lower() == raw.lower()),
+        None,
+    ) or next((p for p in presets if str(p["name"]).lower() == raw.lower()), None)
+    if matched is None:
+        return None, None
+
+    async with state.db.session_factory() as session:
+        owner = await session.get(ModelRecord, str(matched["model_id"]))
+    return owner, str(matched["voice_id"])
 
 
 async def resolve_effective_driver(state: Any, record: ModelRecord) -> DriverSpec:
@@ -198,8 +270,6 @@ async def synthesize_to_wav_unlocked(
     on_chunk_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Synthesize speech directly inside an already-queued worker context (avoids nested queue deadlock)."""
-    record = await resolve_model(state, model_id_or_repo, task_type="tts")
-    driver = await resolve_effective_driver(state, record)
     params_payload = dict(extra_params or {})
     sentence_pause_sec = _coerce_pause_sec(params_payload.get("sentence_pause_sec"))
     newline_pause_sec = _coerce_pause_sec(params_payload.get("newline_pause_sec"))
@@ -210,14 +280,30 @@ async def synthesize_to_wav_unlocked(
         if k not in {"sentence_pause_sec", "newline_pause_sec", "lock_default_voice"}
     }
 
+    preset_model: ModelRecord | None = None
+    preset_id: str | None = None
     if voice_id_or_name and voice_id_or_name.startswith("preset:"):
-        preset_id = voice_id_or_name.removeprefix("preset:")
-        if preset_id:
-            params_payload.setdefault("preset_voice_id", preset_id)
-            worker_extra_params.setdefault("preset_voice_id", preset_id)
+        preset_model, preset_id = await resolve_preset_voice(
+            state, voice_id_or_name, model_id_or_repo=model_id_or_repo
+        )
         voice_profile, voice_sample = None, None
     else:
         voice_profile, voice_sample = await resolve_voice_reference(state, voice_id_or_name)
+        if voice_profile is None and voice_id_or_name:
+            preset_model, preset_id = await resolve_preset_voice(
+                state, voice_id_or_name, model_id_or_repo=model_id_or_repo
+            )
+
+    if preset_id:
+        params_payload.setdefault("preset_voice_id", preset_id)
+        worker_extra_params.setdefault("preset_voice_id", preset_id)
+
+    record = (
+        preset_model
+        if preset_model is not None
+        else await resolve_model(state, model_id_or_repo, task_type="tts")
+    )
+    driver = await resolve_effective_driver(state, record)
 
     segments = prepare_speech_segments(
         text,

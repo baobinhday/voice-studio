@@ -11,8 +11,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from sqlalchemy import select
+
 from ..config import Settings
-from ..db.models import ModelRecord
+from ..db.models import ModelRecord, SettingRecord
 from .pool import ModelPool
 
 _KOKORO_LANG_MAP: dict[str, tuple[str, str]] = {
@@ -875,13 +877,13 @@ def apply_voice_override(
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
-    pool: ModelPool,
+    pool: ModelPool | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Discover built-in voices: live worker first, then authoritative SDK asset/manifest (0 RAM)."""
     source = "none"
     raw_voices: list[dict[str, Any]] = []
 
-    worker = pool.get_loaded_worker(record.id)
+    worker = pool.get_loaded_worker(record.id) if pool is not None else None
     if worker is not None:
         with contextlib.suppress(Exception):
             res = await worker.call("list_voices", {}, timeout=15.0)
@@ -912,3 +914,154 @@ async def discover_model_voices(
         if isinstance(item, dict)
     ]
     return source, normalized
+
+
+async def load_preset_overrides(session: Any) -> dict[str, dict[str, Any]]:
+    """Load persisted preset voice metadata overrides and favorites from SQLite."""
+    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
+    if row is None or not row.value_json:
+        return {}
+    try:
+        parsed = json.loads(row.value_json)
+        if isinstance(parsed, dict):
+            return {str(k): dict(v) for k, v in parsed.items() if isinstance(v, dict)}
+    except ValueError:
+        pass
+    return {}
+
+
+async def save_preset_overrides(
+    session: Any,
+    overrides: dict[str, dict[str, Any]],
+) -> None:
+    """Persist preset voice overrides into the current SQLAlchemy session without committing."""
+    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
+    payload_json = json.dumps(overrides, ensure_ascii=False)
+    if row is None:
+        session.add(SettingRecord(key=VOICE_PRESET_OVERRIDES_SETTING_KEY, value_json=payload_json))
+    else:
+        row.value_json = payload_json
+
+
+def merge_voice_overrides(
+    voices: list[dict[str, Any]],
+    hf_repo_id: str,
+    overrides: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Apply saved metadata overrides and favorites onto normalized preset voices."""
+    return [
+        apply_voice_override(
+            v,
+            overrides.get(preset_override_key(hf_repo_id, str(v.get("id") or ""))),
+        )
+        for v in voices
+    ]
+
+
+async def collect_installed_preset_voices(
+    state: Any,
+    *,
+    model_id_or_repo: str | None = None,
+) -> list[dict[str, Any]]:
+    """Collect built-in preset voices across installed TTS models (Zero-RAM)."""
+    model_filter = (model_id_or_repo or "").strip().lower()
+    async with state.db.session_factory() as session:
+        rows = (
+            await session.execute(
+                select(ModelRecord)
+                .where(ModelRecord.task_type == "tts")
+                .order_by(ModelRecord.created_at.desc())
+            )
+        ).scalars().all()
+        if model_filter:
+            rows = [
+                r
+                for r in rows
+                if r.id.lower() == model_filter or r.hf_repo_id.strip().lower() == model_filter
+            ]
+        overrides = await load_preset_overrides(session)
+
+    pool = getattr(state, "pool", None)
+    collected: list[dict[str, Any]] = []
+    for record in rows:
+        _, raw_voices = await discover_model_voices(record, state.settings, pool)
+        if not raw_voices:
+            continue
+        merged = merge_voice_overrides(raw_voices, record.hf_repo_id, overrides)
+        merged.sort(key=lambda v: (not bool(v.get("favorite")), not bool(v.get("is_default"))))
+        for v in merged:
+            raw_vid = str(v.get("id") or "").strip()
+            if not raw_vid:
+                continue
+            collected.append(
+                {
+                    "id": f"preset:{raw_vid}",
+                    "voice_id": raw_vid,
+                    "scoped_id": f"preset:{record.id}:{raw_vid}",
+                    "type": "preset",
+                    "name": str(v.get("name") or raw_vid),
+                    "description": str(v.get("description") or ""),
+                    "language": str(v.get("language") or ""),
+                    "gender": str(v.get("gender") or ""),
+                    "age": str(v.get("age") or ""),
+                    "accent": str(v.get("accent") or ""),
+                    "style": str(v.get("style") or ""),
+                    "favorite": bool(v.get("favorite", False)),
+                    "is_default": bool(v.get("is_default", False)),
+                    "is_customized": bool(v.get("is_customized", False)),
+                    "preview_audio_url": v.get("preview_audio_url"),
+                    "preview_cached": bool(v.get("preview_cached", False)),
+                    "model_id": record.id,
+                    "hf_repo_id": record.hf_repo_id,
+                    "driver_id": record.driver_id,
+                }
+            )
+    return collected
+
+
+async def cleanup_model_preset_assets(
+    *,
+    session: Any,
+    record: ModelRecord,
+    settings: Settings,
+    pool: ModelPool | None = None,
+) -> int:
+    """Remove saved preset overrides and preview WAV caches when a model is deleted/pruned."""
+    repo_lower = record.hf_repo_id.strip().lower()
+    rows = (await session.execute(select(ModelRecord))).scalars().all()
+    has_other_same_repo = any(
+        r.id != record.id and r.hf_repo_id.strip().lower() == repo_lower for r in rows
+    )
+    if has_other_same_repo:
+        return 0
+
+    discovered_voices: list[dict[str, Any]] = []
+    with contextlib.suppress(Exception):
+        _, discovered_voices = await discover_model_voices(record, settings, pool)
+
+    overrides = await load_preset_overrides(session)
+    prefix = f"{repo_lower}::"
+    removed_keys = [k for k in overrides if k.startswith(prefix)]
+    if removed_keys:
+        remaining = {k: v for k, v in overrides.items() if not k.startswith(prefix)}
+        await save_preset_overrides(session, remaining)
+
+    voice_ids: set[str] = {"__default__"}
+    for v in discovered_voices:
+        vid = str(v.get("id") or "").strip()
+        if vid:
+            voice_ids.add(vid)
+    for k in removed_keys:
+        vid = k[len(prefix) :].strip()
+        if vid:
+            voice_ids.add(vid)
+
+    cleaned = len(removed_keys)
+    cache_dir = voice_preview_cache_dir(settings)
+    for vid in voice_ids:
+        cache_path = cache_dir / f"{voice_preview_cache_key(record.hf_repo_id, vid)}.wav"
+        if cache_path.is_file():
+            with contextlib.suppress(OSError):
+                cache_path.unlink(missing_ok=True)
+                cleaned += 1
+    return cleaned

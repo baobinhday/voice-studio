@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,15 +17,18 @@ from sqlalchemy import select
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
     CUSTOMIZABLE_VOICE_META_FIELDS,
-    VOICE_PRESET_OVERRIDES_SETTING_KEY,
     apply_voice_override,
+    cleanup_model_preset_assets,
     discover_model_voices,
     find_bundled_voice_sample,
+    load_preset_overrides,
+    merge_voice_overrides,
     preset_override_key,
+    save_preset_overrides,
     voice_preview_cache_dir,
     voice_preview_cache_key,
 )
-from ..db.models import ModelRecord, SettingRecord
+from ..db.models import ModelRecord
 from ..hf.catalog import (
     FEATURE_BUNDLES,
     CatalogTaskFilter,
@@ -550,46 +552,6 @@ class ModelVoiceMetaPatchRequest(BaseModel):
     reset_meta: bool = False
 
 
-async def _load_preset_overrides(session: Any) -> dict[str, dict[str, Any]]:
-    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
-    if row is None or not row.value_json:
-        return {}
-    try:
-        parsed = json.loads(row.value_json)
-        if isinstance(parsed, dict):
-            return {str(k): dict(v) for k, v in parsed.items() if isinstance(v, dict)}
-    except ValueError:
-        pass
-    return {}
-
-
-async def _save_preset_overrides(
-    session: Any,
-    overrides: dict[str, dict[str, Any]],
-) -> None:
-    row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
-    payload_json = json.dumps(overrides, ensure_ascii=False)
-    if row is None:
-        session.add(SettingRecord(key=VOICE_PRESET_OVERRIDES_SETTING_KEY, value_json=payload_json))
-    else:
-        row.value_json = payload_json
-    await session.commit()
-
-
-def _merge_voice_overrides(
-    voices: list[dict[str, Any]],
-    hf_repo_id: str,
-    overrides: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    return [
-        apply_voice_override(
-            v,
-            overrides.get(preset_override_key(hf_repo_id, str(v.get("id") or ""))),
-        )
-        for v in voices
-    ]
-
-
 @router.get("/models/{model_id}/voices")
 async def list_model_voices(model_id: str, request: Request) -> dict[str, object]:
     """Return built-in preset voices associated with an installed model."""
@@ -598,10 +560,10 @@ async def list_model_voices(model_id: str, request: Request) -> dict[str, object
         record = await session.get(ModelRecord, model_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
-        overrides = await _load_preset_overrides(session)
+        overrides = await load_preset_overrides(session)
 
     source, voices = await discover_model_voices(record, state.settings, state.pool)
-    merged = _merge_voice_overrides(voices, record.hf_repo_id, overrides)
+    merged = merge_voice_overrides(voices, record.hf_repo_id, overrides)
     return {
         "model_id": record.id,
         "hf_repo_id": record.hf_repo_id,
@@ -656,7 +618,7 @@ async def patch_model_voice_meta(
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
 
-        overrides = await _load_preset_overrides(session)
+        overrides = await load_preset_overrides(session)
         key = preset_override_key(record.hf_repo_id, raw_vid)
         entry = dict(overrides.get(key) or {})
 
@@ -681,10 +643,11 @@ async def patch_model_voice_meta(
         else:
             overrides.pop(key, None)
 
-        await _save_preset_overrides(session, overrides)
+        await save_preset_overrides(session, overrides)
+        await session.commit()
 
     _, voices = await discover_model_voices(record, state.settings, state.pool)
-    merged = _merge_voice_overrides(voices, record.hf_repo_id, overrides)
+    merged = merge_voice_overrides(voices, record.hf_repo_id, overrides)
     target = next((v for v in merged if v.get("id") == raw_vid), None)
     if target is None:
         target = apply_voice_override(
@@ -935,14 +898,25 @@ async def unload_all(request: Request) -> dict[str, object]:
 
 @router.delete("/models/{model_id}")
 async def delete_model(model_id: str, request: Request) -> dict[str, object]:
-    """Unload model and remove its SQLite record."""
+    """Unload model, remove its SQLite record, and clean up associated preset voice assets."""
     state = request.app.state
     await state.pool.unload_model(model_id)
     async with state.db.session_factory() as session:
         record = await session.get(ModelRecord, model_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
+        cleaned_assets = await cleanup_model_preset_assets(
+            session=session,
+            record=record,
+            settings=state.settings,
+            pool=state.pool,
+        )
         await mark_repo_dismissed(session, record.hf_repo_id)
         await session.delete(record)
         await session.commit()
-    return {"deleted": True, "model_id": model_id, "note": str(Path(record.local_path))}
+    return {
+        "deleted": True,
+        "model_id": model_id,
+        "note": str(Path(record.local_path)),
+        "cleaned_preset_assets": cleaned_assets,
+    }

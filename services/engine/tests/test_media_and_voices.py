@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import struct
 import sys
@@ -869,3 +870,251 @@ async def test_model_preset_voice_meta_override_favorite_and_reset(tmp_path: Pat
         assert restored["accent"] == "us"
         assert restored["is_customized"] is False
         assert restored["favorite"] is True
+
+
+@pytest.mark.asyncio
+async def test_voices_and_mcp_expose_installed_model_presets_and_cleanup_on_delete(
+    tmp_path: Path,
+) -> None:
+    from app.core.model_voices import (
+        VOICE_PRESET_OVERRIDES_SETTING_KEY,
+        voice_preview_cache_dir,
+        voice_preview_cache_key,
+    )
+    from app.db.models import SettingRecord
+
+    zero_dir = tmp_path / "hf" / "zerotts"
+    for vid, meta in (
+        ("maichi", {"language": "vi", "gender": "female"}),
+        ("minh", {"language": "vi", "gender": "male"}),
+    ):
+        vdir = zero_dir / "voices" / vid
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (vdir / "voice.npz").write_bytes(b"npz")
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+    mcp_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    id="m_zero_presets",
+                    hf_repo_id="zeroweight-ai/ZeroTTS",
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="zerotts",
+                    local_path=str(zero_dir),
+                    size_bytes=512,
+                    trust_remote_code_approved=False,
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        # Zero cloned voices -> /api/v1/voices keeps `voices=[]` and populates `preset_voices`
+        native_res = await client.get("/api/v1/voices")
+        assert native_res.status_code == 200
+        native_body = native_res.json()
+        assert native_body["voices"] == []
+        assert [v["id"] for v in native_body["preset_voices"]] == ["preset:maichi", "preset:minh"]
+        assert native_body["preset_voices"][0]["type"] == "preset"
+        assert native_body["preset_voices"][0]["model_id"] == "m_zero_presets"
+
+        # ?include=all merges presets directly into `voices`
+        merged_res = await client.get("/api/v1/voices?include=all")
+        assert merged_res.status_code == 200
+        assert len(merged_res.json()["voices"]) == 2
+
+        # OpenAI /v1/audio/voices returns installed presets even when no voice is cloned
+        oa_res = await client.get("/v1/audio/voices")
+        assert oa_res.status_code == 200
+        assert oa_res.json()["object"] == "list"
+        assert [v["id"] for v in oa_res.json()["voices"]] == ["preset:maichi", "preset:minh"]
+        assert len(oa_res.json()["data"]) == 2
+
+        # MCP list_voices returns preset voices
+        mcp_res = await client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "list_voices", "arguments": {}},
+            },
+        )
+        assert mcp_res.status_code == 200
+        mcp_raw = mcp_res.text
+        for line in mcp_raw.splitlines():
+            if line.startswith("data:"):
+                mcp_raw = line[5:].strip()
+                break
+        mcp_payload = json.loads(json.loads(mcp_raw)["result"]["content"][0]["text"])
+        assert mcp_payload["cloned_count"] == 0
+        assert mcp_payload["preset_count"] == 2
+        assert [v["id"] for v in mcp_payload["voices"]] == ["preset:maichi", "preset:minh"]
+
+        # Customize preset voice & write cached preview WAV
+        patch_res = await client.patch(
+            "/api/v1/models/m_zero_presets/voices/meta",
+            json={"voice_id": "minh", "name": "Minh Studio", "favorite": True},
+        )
+        assert patch_res.status_code == 200
+
+        cache_dir = voice_preview_cache_dir(cfg)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        preview_wav = cache_dir / f"{voice_preview_cache_key('zeroweight-ai/ZeroTTS', 'minh')}.wav"
+        _write_test_wav(preview_wav, duration_sec=0.1, sr=24000)
+        assert preview_wav.is_file()
+
+        oa_after_patch = await client.get("/v1/audio/voices")
+        assert oa_after_patch.json()["voices"][0]["name"] == "Minh Studio"
+        assert oa_after_patch.json()["voices"][0]["favorite"] is True
+
+        # Delete model -> preset voices disappear everywhere, overrides & preview WAV cleaned up
+        del_res = await client.delete("/api/v1/models/m_zero_presets")
+        assert del_res.status_code == 200
+        assert del_res.json()["cleaned_preset_assets"] >= 2
+        assert not preview_wav.exists()
+
+        assert (await client.get("/api/v1/voices")).json()["preset_voices"] == []
+        assert (await client.get("/v1/audio/voices")).json()["voices"] == []
+
+        mcp_after = await client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "list_voices", "arguments": {}},
+            },
+        )
+        mcp_after_raw = mcp_after.text
+        for line in mcp_after_raw.splitlines():
+            if line.startswith("data:"):
+                mcp_after_raw = line[5:].strip()
+                break
+        mcp_after_payload = json.loads(json.loads(mcp_after_raw)["result"]["content"][0]["text"])
+        assert mcp_after_payload["voices"] == []
+        assert mcp_after_payload["preset_count"] == 0
+
+        async with app.state.db.session_factory() as session:
+            row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
+            saved_overrides = json.loads(row.value_json) if row else {}
+            assert not any(k.startswith("zeroweight-ai/zerotts::") for k in saved_overrides)
+
+
+@pytest.mark.asyncio
+async def test_flexible_preset_voice_resolution_and_auto_model_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.inference import resolve_preset_voice
+
+    zero_dir = tmp_path / "hf" / "zerotts"
+    vdir = zero_dir / "voices" / "maichi"
+    vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / "meta.json").write_text('{"language": "vi", "gender": "female"}', encoding="utf-8")
+    (vdir / "voice.npz").write_bytes(b"npz")
+
+    kokoro_dir = tmp_path / "hf" / "kokoro"
+    kokoro_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add_all(
+                [
+                    ModelRecord(
+                        id="m_zero",
+                        hf_repo_id="zeroweight-ai/ZeroTTS",
+                        revision_sha="main",
+                        task_type="tts",
+                        driver_id="zerotts",
+                        local_path=str(zero_dir),
+                        size_bytes=256,
+                        trust_remote_code_approved=False,
+                        status="ready",
+                    ),
+                    ModelRecord(
+                        id="m_kokoro",
+                        hf_repo_id="hexgrad/Kokoro-82M",
+                        revision_sha="main",
+                        task_type="tts",
+                        driver_id="kokoro",
+                        local_path=str(kokoro_dir),
+                        size_bytes=256,
+                        trust_remote_code_approved=False,
+                        status="ready",
+                    ),
+                ]
+            )
+            await session.commit()
+
+        # Prefix preset:<id>
+        m1, v1 = await resolve_preset_voice(app.state, "preset:af_heart")
+        assert m1 is not None and m1.id == "m_kokoro" and v1 == "af_heart"
+
+        # Bare ID without preset: prefix
+        m2, v2 = await resolve_preset_voice(app.state, "maichi")
+        assert m2 is not None and m2.id == "m_zero" and v2 == "maichi"
+
+        # Bare display name
+        m3, v3 = await resolve_preset_voice(app.state, "Mai Chi")
+        assert m3 is not None and m3.id == "m_zero" and v3 == "maichi"
+
+        # Explicit scoped preset:<model_id>:<voice_id>
+        m4, v4 = await resolve_preset_voice(app.state, "preset:m_zero:maichi")
+        assert m4 is not None and m4.id == "m_zero" and v4 == "maichi"
+
+        # OpenAI /v1/audio/speech without `model` auto-picks owning model for voice="af_heart"
+        captured_calls: list[dict[str, object]] = []
+
+        class _FakeWorker:
+            def __init__(self, model_id: str) -> None:
+                self._model_id = model_id
+
+            async def call(self, method: str, params: dict[str, object], timeout: float = 300.0):
+                captured_calls.append(
+                    {
+                        "model_id": self._model_id,
+                        "method": method,
+                        "extra_params": dict(params.get("extra_params") or {}),
+                    }
+                )
+                out_path = Path(str(params["output_path"]))
+                _write_test_wav(out_path, duration_sec=0.15, sr=24000)
+                return {"audio_path": str(out_path), "sample_rate": 24000, "duration_sec": 0.15}
+
+        async def _fake_ensure_env(*_args, **_kwargs):
+            return Path(sys.executable)
+
+        async def _fake_acquire(*, model_id: str, **_kwargs):
+            return _FakeWorker(model_id)
+
+        monkeypatch.setattr(app.state.provisioner, "ensure_env", _fake_ensure_env)
+        monkeypatch.setattr(app.state.pool, "acquire", _fake_acquire)
+
+        speech_res = await client.post(
+            "/v1/audio/speech",
+            json={"input": "Hello world", "voice": "af_heart", "response_format": "wav"},
+        )
+        assert speech_res.status_code == 200
+        assert len(captured_calls) == 1
+        assert captured_calls[0]["model_id"] == "m_kokoro"
+        assert captured_calls[0]["extra_params"] == {"preset_voice_id": "af_heart"}
