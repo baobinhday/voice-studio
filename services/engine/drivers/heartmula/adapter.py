@@ -2,14 +2,60 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
+import logging
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from voice_studio_sdk import BaseMusicAdapter, MusicGenerationRequest, MusicGenerationResult
+
+logger = logging.getLogger(__name__)
+
+
+def _clear_torch_memory() -> None:
+    """Collect Python garbage and release cached PyTorch CUDA/MPS buffers."""
+    gc.collect()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        return
+    with contextlib.suppress(Exception):
+        cuda = getattr(torch_mod, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
+    with contextlib.suppress(Exception):
+        backends = getattr(torch_mod, "backends", None)
+        mps_backend = getattr(backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available() and hasattr(torch_mod, "mps"):
+            torch_mod.mps.empty_cache()
+
+
+def _is_oom_error(exc_or_msg: Any) -> bool:
+    """Return True when an error indicates CUDA/MPS/ROCm or host memory exhaustion."""
+    msg = str(exc_or_msg).lower()
+    return (
+        "out of memory" in msg
+        or "mps backend out of memory" in msg
+        or "cuda out of memory" in msg
+        or "hip out of memory" in msg
+    )
+
+
+def _select_torch_dtype(torch_mod: Any, torch_dev: Any) -> Any:
+    """Pick optimal half-precision dtype for CUDA/MPS and float32 for CPU."""
+    if torch_dev.type == "cuda":
+        is_bf16 = getattr(torch_mod.cuda, "is_bf16_supported", None)
+        if callable(is_bf16) and not is_bf16():
+            return torch_mod.float16
+        return torch_mod.bfloat16
+    if torch_dev.type == "mps":
+        return torch_mod.bfloat16
+    return torch_mod.float32
 
 
 def _resolve_torch_device(device: str) -> Any:
@@ -30,6 +76,14 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         dst.symlink_to(src, target_is_directory=src.is_dir())
     except OSError:
         if src.is_dir():
+            if os.name == "nt":
+                with contextlib.suppress(subprocess.SubprocessError, OSError):
+                    subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
+                        check=True,
+                        capture_output=True,
+                    )
+                    return
             shutil.copytree(src, dst, dirs_exist_ok=True)
         else:
             shutil.copy2(src, dst)
@@ -79,16 +133,36 @@ class Adapter(BaseMusicAdapter):
         from heartlib import HeartMuLaGenPipeline  # type: ignore[import-not-found]
 
         torch_dev = _resolve_torch_device(device)
-        dtype = torch.bfloat16 if torch_dev.type == "cuda" else torch.float32
+        dtype = _select_torch_dtype(torch, torch_dev)
         ckpt_root = _prepare_heartmula_ckpt_root(Path(model_dir))
 
-        self._pipeline = HeartMuLaGenPipeline.from_pretrained(
-            pretrained_path=str(ckpt_root),
-            device=torch_dev,
-            dtype=dtype,
-            version="3B",
-        )
-        self._device = torch_dev
+        try:
+            self._pipeline = HeartMuLaGenPipeline.from_pretrained(
+                pretrained_path=str(ckpt_root),
+                device=torch_dev,
+                dtype=dtype,
+                version="3B",
+            )
+            self._device = torch_dev
+        except Exception as exc:
+            if torch_dev.type in {"cuda", "mps"} and _is_oom_error(exc):
+                logger.warning(
+                    "HeartMuLa %s out of memory during load; retrying on CPU: %s",
+                    torch_dev.type.upper(),
+                    exc,
+                )
+                _clear_torch_memory()
+                cpu_dev = torch.device("cpu")
+                self._pipeline = HeartMuLaGenPipeline.from_pretrained(
+                    pretrained_path=str(ckpt_root),
+                    device=cpu_dev,
+                    dtype=torch.float32,
+                    version="3B",
+                )
+                self._device = cpu_dev
+            else:
+                raise
+        _clear_torch_memory()
 
     def generate_music(self, req: MusicGenerationRequest) -> MusicGenerationResult:
         if self._pipeline is None:
@@ -96,6 +170,7 @@ class Adapter(BaseMusicAdapter):
 
         import numpy as np  # type: ignore[import-not-found]
         import soundfile as sf  # type: ignore[import-not-found]
+        import torch  # type: ignore[import-not-found]
 
         tags = req.style_tags.strip() or req.prompt.strip() or "pop, melodic"
         lyrics = "[Instrumental]" if req.instrumental else (req.lyrics.strip() or f"[Verse]\n{req.prompt.strip()}")
@@ -108,32 +183,37 @@ class Adapter(BaseMusicAdapter):
             "max_duration": float(req.duration_sec),
         }
         filtered = {k: v for k, v in raw_kwargs.items() if k in call_sig}
-        audio_out = self._pipeline(**filtered)
+        try:
+            with torch.inference_mode():
+                audio_out = self._pipeline(**filtered)
 
-        if hasattr(audio_out, "detach"):
-            arr = audio_out.detach().cpu().numpy()
-        else:
-            arr = np.asarray(audio_out, dtype=np.float32)
-        arr = np.squeeze(arr).astype(np.float32)
-        if arr.ndim == 2 and arr.shape[0] <= 2 and arr.shape[1] > arr.shape[0]:
-            arr = arr.T
-        arr = np.clip(arr, -1.0, 1.0)
+            if hasattr(audio_out, "detach"):
+                arr = audio_out.detach().cpu().numpy()
+            else:
+                arr = np.asarray(audio_out, dtype=np.float32)
+            arr = np.squeeze(arr).astype(np.float32)
+            if arr.ndim == 2 and arr.shape[0] <= 2 and arr.shape[1] > arr.shape[0]:
+                arr = arr.T
+            arr = np.clip(arr, -1.0, 1.0)
 
-        sr = 48000
-        out_path = Path(req.output_path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(str(out_path), arr, sr, subtype="PCM_16")
-        n_frames = arr.shape[0] if arr.ndim >= 1 else len(arr)
-        dur = round(float(n_frames / max(sr, 1)), 3)
-        return MusicGenerationResult(
-            audio_path=str(out_path),
-            sample_rate=sr,
-            duration_sec=dur,
-            seed=req.seed,
-            lyrics=lyrics,
-            style_tags=tags,
-        )
+            sr = 48000
+            out_path = Path(req.output_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(str(out_path), arr, sr, subtype="PCM_16")
+            n_frames = arr.shape[0] if arr.ndim >= 1 else len(arr)
+            dur = round(float(n_frames / max(sr, 1)), 3)
+            return MusicGenerationResult(
+                audio_path=str(out_path),
+                sample_rate=sr,
+                duration_sec=dur,
+                seed=req.seed,
+                lyrics=lyrics,
+                style_tags=tags,
+            )
+        finally:
+            _clear_torch_memory()
 
     def unload(self) -> None:
         self._pipeline = None
-        gc.collect()
+        self._device = None
+        _clear_torch_memory()

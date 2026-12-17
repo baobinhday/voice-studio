@@ -142,6 +142,31 @@ def _detect_total_ram_bytes() -> int:
     return 0
 
 
+def _detect_cuda_vram_bytes() -> int:
+    """Return primary NVIDIA/ROCm GPU VRAM in bytes, or 0 when unavailable."""
+    with contextlib.suppress(ImportError, RuntimeError, OSError, AttributeError):
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            return int(torch.cuda.get_device_properties(0).total_memory)
+    return 0
+
+
+def _select_torch_dtype(torch_device: str) -> str:
+    """Pick optimal dtype per accelerator (bf16 on MPS/Ampere+, fp16 on older CUDA, fp32 on CPU)."""
+    if torch_device == "mps":
+        return "bfloat16"
+    if torch_device == "cuda":
+        with contextlib.suppress(ImportError, RuntimeError, AttributeError):
+            import torch  # type: ignore[import-not-found]
+
+            is_bf16 = getattr(torch.cuda, "is_bf16_supported", None)
+            if callable(is_bf16) and not is_bf16():
+                return "float16"
+        return "bfloat16"
+    return "float32"
+
+
 def _clear_torch_memory() -> None:
     """Collect Python garbage and release cached PyTorch MPS/CUDA and MLX buffers."""
     gc.collect()
@@ -166,9 +191,14 @@ def _clear_torch_memory() -> None:
 
 
 def _is_oom_error(exc_or_msg: Any) -> bool:
-    """Return True when an error indicates MPS/CUDA or host memory exhaustion."""
+    """Return True when an error indicates MPS/CUDA/ROCm or host memory exhaustion."""
     msg = str(exc_or_msg).lower()
-    return "out of memory" in msg or "mps backend out of memory" in msg or "cuda out of memory" in msg
+    return (
+        "out of memory" in msg
+        or "mps backend out of memory" in msg
+        or "cuda out of memory" in msg
+        or "hip out of memory" in msg
+    )
 
 
 def _probe_wav_meta(path: Path) -> tuple[int, float]:
@@ -232,12 +262,21 @@ class Adapter(BaseMusicAdapter):
         self._ckpt_link = ckpt_link
         self._workspace_dir = tmp_dir
         torch_device = "mps" if device == "mlx" else device
-        target_dtype = "bfloat16" if torch_device in {"mps", "cuda"} else "float32"
+        target_dtype = _select_torch_dtype(torch_device)
         total_ram_bytes = _detect_total_ram_bytes()
         total_ram_gib = total_ram_bytes / (1024**3) if total_ram_bytes > 0 else 0.0
-        low_memory = (total_ram_gib > 0.0 and total_ram_gib <= 32.0) or device == "cpu"
-        very_low_memory = (total_ram_gib > 0.0 and total_ram_gib <= 18.0) or device == "cpu"
-        offload_to_cpu = very_low_memory
+        total_vram_bytes = _detect_cuda_vram_bytes() if torch_device == "cuda" else 0
+        total_vram_gib = total_vram_bytes / (1024**3) if total_vram_bytes > 0 else 0.0
+        low_memory = (
+            (total_ram_gib > 0.0 and total_ram_gib <= 32.0)
+            or (total_vram_gib > 0.0 and total_vram_gib <= 16.0)
+            or device == "cpu"
+        )
+        offload_to_cpu = (
+            (total_ram_gib > 0.0 and total_ram_gib <= 18.0)
+            or (total_vram_gib > 0.0 and total_vram_gib <= 12.0)
+            or device == "cpu"
+        )
 
         try:
             _, dit_config, lm_model_name = _resolve_checkpoint_layout(
@@ -255,7 +294,8 @@ class Adapter(BaseMusicAdapter):
                 from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
                 from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
 
-                def _init_dit(target_device: str, offload: bool) -> Any:
+                def _init_dit(target_device: str, offload: bool, dtype: str) -> Any:
+                    os.environ["ACESTEP_DTYPE"] = dtype
                     handler = AceStepHandler()
                     # Single-copy PyTorch MPS bfloat16 avoids duplicating weights across PyTorch+MLX.
                     init_kwargs = _filter_supported_kwargs(
@@ -265,7 +305,7 @@ class Adapter(BaseMusicAdapter):
                             "checkpoint_dir": str(ckpt_root),
                             "config_path": dit_config,
                             "device": target_device,
-                            "dtype": target_dtype,
+                            "dtype": dtype,
                             "use_flash_attention": False,
                             "compile_model": False,
                             "offload_to_cpu": offload,
@@ -280,29 +320,30 @@ class Adapter(BaseMusicAdapter):
                 effective_torch_device = torch_device
                 effective_offload = offload_to_cpu
                 try:
-                    self._dit = _init_dit(torch_device, offload_to_cpu)
+                    self._dit = _init_dit(torch_device, offload_to_cpu, target_dtype)
                 except Exception as dit_exc:
-                    if torch_device == "mps" and _is_oom_error(dit_exc):
+                    if torch_device in {"mps", "cuda"} and _is_oom_error(dit_exc):
                         logger.warning(
-                            "ACE-Step MPS out of memory during DiT init; retrying fallback: %s",
+                            "ACE-Step %s out of memory during DiT init; retrying fallback: %s",
+                            torch_device.upper(),
                             dit_exc,
                         )
                         _clear_torch_memory()
                         if not offload_to_cpu:
                             try:
                                 effective_offload = True
-                                self._dit = _init_dit("mps", True)
+                                self._dit = _init_dit(torch_device, True, target_dtype)
                             except Exception as offload_exc:
                                 if _is_oom_error(offload_exc):
                                     _clear_torch_memory()
                                     effective_torch_device = "cpu"
-                                    self._dit = _init_dit("cpu", True)
+                                    self._dit = _init_dit("cpu", True, "float32")
                                 else:
                                     raise
                         else:
                             effective_torch_device = "cpu"
                             effective_offload = True
-                            self._dit = _init_dit("cpu", True)
+                            self._dit = _init_dit("cpu", True, "float32")
                     else:
                         raise
 

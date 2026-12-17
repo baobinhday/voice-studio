@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -26,18 +26,25 @@ import {
 } from "lucide-react";
 
 import { useT } from "../../app/i18n";
+import {
+  MemoryGuardBanner,
+  MemoryGuardConfirmModal,
+} from "../../components/MemoryGuardAlert";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   type FeatureBundleReadiness,
   type InstalledModel,
   MissingModelsError,
   type MusicTrackItem,
+  type SystemStatus,
   type VoiceProfile,
+  apiFetch,
   coverMusicTrack,
   formatBytes,
   generateMusicTrack,
   swapMusicVoice,
 } from "../../lib/api";
+import { GIB, type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
 
 const GENRE_CHIPS = [
   "V-Pop",
@@ -98,6 +105,18 @@ export function MusicComposerPanel({
   const { locale, t } = useT();
   const queryClient = useQueryClient();
 
+  const statusQuery = useQuery({
+    queryKey: ["system-status"],
+    queryFn: () => apiFetch<SystemStatus>("/api/v1/system/status"),
+    refetchInterval: 5000,
+  });
+
+  const [pendingAction, setPendingAction] = useState<{
+    assessment: MemoryRiskAssessment;
+    actionLabel: string;
+    run: () => void;
+  } | null>(null);
+
   // Create state
   const [customMode, setCustomMode] = useState(false);
   const [instrumental, setInstrumental] = useState(false);
@@ -143,6 +162,59 @@ export function MusicComposerPanel({
     musicModels.some((m) => (m.capabilities ?? []).includes("music_cover"));
   const voiceSwapReady =
     Boolean(bundles.music_voice_swap?.ready) || (stemModels.length > 0 && svcModels.length > 0);
+
+  const systemStatus = statusQuery.data;
+  const willUseLm = !customMode && !effectiveInstrumental && useLmPlanner;
+  const createExtraBytes =
+    (willUseLm ? 3.5 * GIB : 0) + (durationSec >= 180 ? 1.5 * GIB : durationSec >= 120 ? 0.8 * GIB : 0);
+
+  const createAssessment = useMemo(
+    () =>
+      assessMemoryRisk({
+        systemStatus,
+        model: selectedMusicModel,
+        taskType: "music",
+        extraRamBytes: createExtraBytes,
+        isMusicPipeline: true,
+      }),
+    [createExtraBytes, selectedMusicModel, systemStatus],
+  );
+
+  const coverAssessment = useMemo(
+    () =>
+      assessMemoryRisk({
+        systemStatus,
+        model: selectedMusicModel,
+        taskType: "music",
+        extraRamBytes: 0.6 * GIB,
+        isMusicPipeline: true,
+      }),
+    [selectedMusicModel, systemStatus],
+  );
+
+  const voiceSwapAssessment = useMemo(
+    () =>
+      assessMemoryRisk({
+        systemStatus,
+        model: svcModels[0] ?? stemModels[0] ?? null,
+        taskType: "svc",
+        extraRamBytes: 1.0 * GIB,
+        isMusicPipeline: true,
+      }),
+    [stemModels, svcModels, systemStatus],
+  );
+
+  const runWithMemoryGuard = (
+    assessment: MemoryRiskAssessment,
+    actionLabel: string,
+    run: () => void,
+  ) => {
+    if (assessment.level === "critical") {
+      setPendingAction({ assessment, actionLabel, run });
+      return;
+    }
+    run();
+  };
 
   const handleApiError = (err: unknown) => {
     if (err instanceof MissingModelsError) {
@@ -558,6 +630,8 @@ export function MusicComposerPanel({
                   </div>
                 </div>
 
+                <MemoryGuardBanner assessment={createAssessment} compact />
+
                 <Button
                   fullWidth
                   variant="primary"
@@ -566,7 +640,11 @@ export function MusicComposerPanel({
                     (!customMode ? !prompt.trim() : !styleTags.trim() && !lyrics.trim())
                   }
                   isPending={generateMut.isPending}
-                  onPress={() => generateMut.mutate()}
+                  onPress={() =>
+                    runWithMemoryGuard(createAssessment, t("musicGenerateBtn"), () =>
+                      generateMut.mutate(),
+                    )
+                  }
                 >
                   <Sparkles className="h-4 w-4" />
                   {generateMut.isPending ? t("musicGeneratingBtn") : t("musicGenerateBtn")}
@@ -669,6 +747,8 @@ export function MusicComposerPanel({
                   </div>
                 )}
 
+                <MemoryGuardBanner assessment={coverAssessment} compact />
+
                 <Button
                   fullWidth
                   variant="primary"
@@ -678,7 +758,9 @@ export function MusicComposerPanel({
                     (!coverFile && !coverSourceTrackId)
                   }
                   isPending={coverMut.isPending}
-                  onPress={() => coverMut.mutate()}
+                  onPress={() =>
+                    runWithMemoryGuard(coverAssessment, t("musicCoverBtn"), () => coverMut.mutate())
+                  }
                 >
                   <Repeat className="h-4 w-4" />
                   {coverMut.isPending ? t("musicGeneratingBtn") : t("musicCoverBtn")}
@@ -806,6 +888,8 @@ export function MusicComposerPanel({
                   <span>{t("musicVoiceSwapTip")}</span>
                 </div>
 
+                <MemoryGuardBanner assessment={voiceSwapAssessment} compact />
+
                 <Button
                   fullWidth
                   variant="primary"
@@ -813,7 +897,11 @@ export function MusicComposerPanel({
                     voiceSwapMut.isPending || !swapVoiceId || (!swapFile && !swapSourceTrackId)
                   }
                   isPending={voiceSwapMut.isPending}
-                  onPress={() => voiceSwapMut.mutate()}
+                  onPress={() =>
+                    runWithMemoryGuard(voiceSwapAssessment, t("musicVoiceSwapBtn"), () =>
+                      voiceSwapMut.mutate(),
+                    )
+                  }
                 >
                   <Disc3 className="h-4 w-4" />
                   {voiceSwapMut.isPending ? t("musicSwappingBtn") : t("musicVoiceSwapBtn")}
@@ -823,6 +911,18 @@ export function MusicComposerPanel({
           </Tabs.Panel>
         </Tabs>
       </div>
+
+      <MemoryGuardConfirmModal
+        isOpen={pendingAction !== null}
+        assessment={pendingAction?.assessment ?? null}
+        actionLabel={pendingAction?.actionLabel ?? t("memGuardContinueBtn")}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => {
+          const run = pendingAction?.run;
+          setPendingAction(null);
+          run?.();
+        }}
+      />
     </aside>
   );
 }

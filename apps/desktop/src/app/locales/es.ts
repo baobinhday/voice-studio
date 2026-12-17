@@ -861,4 +861,25 @@ export const esDict: LocaleDict = {
   musicAiLyricsToggle: "Letras IA (5Hz-LM)",
   musicAiLyricsHint:
     "Desactivado por defecto para ahorrar RAM (~6 GB). Actívalo para generar letras completas (+4 GB RAM).",
+
+  memGuardWarnTitle: "Aviso de memoria o hardware ajustado",
+  memGuardCritTitle: "RAM/VRAM insuficiente — riesgo de bloqueo del sistema",
+  memGuardStatsLine: "Necesita ~{required} · RAM libre {available} ({percent}% en uso)",
+  memGuardVramStatsLine: "VRAM GPU {vram} (< ~{required} requeridos)",
+  memGuardReasonInsufficientTotal:
+    "La RAM total del equipo está por debajo de la huella base de este modelo.",
+  memGuardReasonLowAvailable:
+    "La RAM disponible es menor que la necesaria. Cierra aplicaciones pesadas primero.",
+  memGuardReasonHighPressure:
+    "El uso de memoria del sistema ya es muy alto y puede causar intercambio lento o bloqueos.",
+  memGuardReasonLowVramOffload:
+    "La VRAM es menor que el modelo; se descargarán capas a la RAM del sistema (más lento).",
+  memGuardReasonCpuOnly:
+    "No se detectó GPU; generar música solo en CPU puede ser bastante lento.",
+  memGuardAutoUnloadNote:
+    "Los modelos activos ({models}) se descargarán automáticamente para liberar memoria antes de iniciar.",
+  memGuardModalSubtitle: "Revisa tu margen de memoria antes de ejecutar este modelo pesado.",
+  memGuardModalRiskHint:
+    "Continuar sin suficiente RAM libre puede ralentizar gravemente tu equipo o colgar la aplicación.",
+  memGuardContinueBtn: "Continuar de todos modos",
 };

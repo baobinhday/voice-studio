@@ -878,4 +878,25 @@ export const viDict: LocaleDict = {
   musicAiLyricsToggle: "AI tự viết lời (5Hz-LM)",
   musicAiLyricsHint:
     "Mặc định tắt để tiết kiệm RAM (~6 GB). Bật khi muốn AI tự sáng tác lời chi tiết từ ý tưởng ngắn (+4 GB RAM).",
+
+  memGuardWarnTitle: "Cảnh báo bộ nhớ & cấu hình khiêm tốn",
+  memGuardCritTitle: "Thiếu RAM/VRAM — nguy cơ giật lag hoặc treo máy",
+  memGuardStatsLine: "Cần khoảng ~{required} · RAM trống {available} (đang dùng {percent}%)",
+  memGuardVramStatsLine: "VRAM GPU {vram} (< ~{required} yêu cầu)",
+  memGuardReasonInsufficientTotal:
+    "Tổng RAM của máy thấp hơn mức tối thiểu mà mô hình này cần.",
+  memGuardReasonLowAvailable:
+    "RAM trống hiện tại thấp hơn mức an toàn. Hãy đóng bớt ứng dụng nặng trước khi chạy.",
+  memGuardReasonHighPressure:
+    "Hệ thống đang chiếm dụng quá nhiều RAM, dễ phải dùng swap gây đơ máy.",
+  memGuardReasonLowVramOffload:
+    "VRAM card đồ họa nhỏ hơn mô hình; hệ thống sẽ tự đẩy bớt sang RAM (chạy chậm hơn).",
+  memGuardReasonCpuOnly:
+    "Không phát hiện GPU tăng tốc; tạo nhạc bằng CPU sẽ mất khá nhiều thời gian.",
+  memGuardAutoUnloadNote:
+    "Các mô hình đang bật ({models}) sẽ được tự động giải phóng để nhường RAM trước khi chạy.",
+  memGuardModalSubtitle: "Kiểm tra lại RAM trống trước khi chạy tác vụ nặng.",
+  memGuardModalRiskHint:
+    "Tiếp tục khi thiếu RAM nghiêm trọng có thể khiến máy bị chậm đột ngột hoặc treo ứng dụng.",
+  memGuardContinueBtn: "Vẫn tiếp tục",
 };

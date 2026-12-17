@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Card,
@@ -35,10 +35,16 @@ import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { AudioWaveformTrimmer } from "../../components/AudioWaveformTrimmer";
 import {
+  MemoryGuardBanner,
+  MemoryGuardConfirmModal,
+} from "../../components/MemoryGuardAlert";
+import {
   type FeatureBundleReadiness,
   type InstalledModel,
   MissingModelsError,
   type MusicTrackItem,
+  type SystemStatus,
+  apiFetch,
   deleteMusicTrack,
   downloadEngineFile,
   exportMusicTrack,
@@ -47,6 +53,7 @@ import {
   separateMusicStems,
   useEngineUrlStore,
 } from "../../lib/api";
+import { type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
 
 interface MusicLibraryPanelProps {
   tracks: MusicTrackItem[];
@@ -103,6 +110,40 @@ export function MusicLibraryPanel({
   const [openLyricsIds, setOpenLyricsIds] = useState<Record<string, boolean>>({});
   const [openStemsIds, setOpenStemsIds] = useState<Record<string, boolean>>({});
   const [repaintTrackId, setRepaintTrackId] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    assessment: MemoryRiskAssessment;
+    actionLabel: string;
+    run: () => void;
+  } | null>(null);
+
+  const statusQuery = useQuery({
+    queryKey: ["system-status"],
+    queryFn: () => apiFetch<SystemStatus>("/api/v1/system/status"),
+    refetchInterval: 5000,
+  });
+
+  const stemAssessment = useMemo(
+    () =>
+      assessMemoryRisk({
+        systemStatus: statusQuery.data,
+        model: stemModels[0] ?? null,
+        taskType: "stem",
+        isMusicPipeline: true,
+      }),
+    [statusQuery.data, stemModels],
+  );
+
+  const runWithMemoryGuard = (
+    assessment: MemoryRiskAssessment,
+    actionLabel: string,
+    run: () => void,
+  ) => {
+    if (assessment.level === "critical") {
+      setPendingAction({ assessment, actionLabel, run });
+      return;
+    }
+    run();
+  };
 
   const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -276,7 +317,9 @@ export function MusicLibraryPanel({
                   onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
                   return;
                 }
-                stemsMut.mutate({ file, stems: 2 });
+                runWithMemoryGuard(stemAssessment, t("musicSeparateUploadBtn"), () =>
+                  stemsMut.mutate({ file, stems: 2 }),
+                );
               }}
             />
             <Button
@@ -511,8 +554,12 @@ export function MusicLibraryPanel({
                         baseUrl={baseUrl}
                         musicModels={musicModels}
                         bundles={bundles}
+                        systemStatus={statusQuery.data}
                         onClose={() => setRepaintTrackId(null)}
                         onRequestBundleInstall={onRequestBundleInstall}
+                        onRequestConfirm={(assessment, actionLabel, run) =>
+                          setPendingAction({ assessment, actionLabel, run })
+                        }
                       />
                     )}
 
@@ -533,7 +580,9 @@ export function MusicLibraryPanel({
                                   onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
                                   return;
                                 }
-                                stemsMut.mutate({ trackId: track.id, stems: 2 });
+                                runWithMemoryGuard(stemAssessment, t("musicSplit2StemsBtn"), () =>
+                                  stemsMut.mutate({ trackId: track.id, stems: 2 }),
+                                );
                               }}
                             >
                               {t("musicSplit2StemsBtn")}
@@ -547,7 +596,9 @@ export function MusicLibraryPanel({
                                   onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
                                   return;
                                 }
-                                stemsMut.mutate({ trackId: track.id, stems: 4 });
+                                runWithMemoryGuard(stemAssessment, t("musicSplit4StemsBtn"), () =>
+                                  stemsMut.mutate({ trackId: track.id, stems: 4 }),
+                                );
                               }}
                             >
                               {t("musicSplit4StemsBtn")}
@@ -610,6 +661,18 @@ export function MusicLibraryPanel({
           </div>
         )}
       </div>
+
+      <MemoryGuardConfirmModal
+        isOpen={pendingAction !== null}
+        assessment={pendingAction?.assessment ?? null}
+        actionLabel={pendingAction?.actionLabel ?? t("memGuardContinueBtn")}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => {
+          const run = pendingAction?.run;
+          setPendingAction(null);
+          run?.();
+        }}
+      />
     </section>
   );
 }
@@ -619,15 +682,19 @@ function InlineRepaintPanel({
   baseUrl,
   musicModels,
   bundles,
+  systemStatus,
   onClose,
   onRequestBundleInstall,
+  onRequestConfirm,
 }: {
   track: MusicTrackItem;
   baseUrl: string;
   musicModels: InstalledModel[];
   bundles: Record<string, FeatureBundleReadiness>;
+  systemStatus: SystemStatus | undefined;
   onClose: () => void;
   onRequestBundleInstall: (featureId: string, title?: string) => void;
+  onRequestConfirm: (assessment: MemoryRiskAssessment, actionLabel: string, run: () => void) => void;
 }) {
   const { t } = useT();
   const queryClient = useQueryClient();
@@ -656,6 +723,19 @@ function InlineRepaintPanel({
   const repaintReady =
     Boolean(bundles.music_repaint?.ready) ||
     musicModels.some((m) => (m.capabilities ?? []).includes("music_repaint"));
+
+  const repaintModel =
+    musicModels.find((m) => (m.capabilities ?? []).includes("music_repaint")) ?? musicModels[0] ?? null;
+  const repaintAssessment = useMemo(
+    () =>
+      assessMemoryRisk({
+        systemStatus,
+        model: repaintModel,
+        taskType: "music",
+        isMusicPipeline: true,
+      }),
+    [repaintModel, systemStatus],
+  );
 
   const repaintMut = useMutation({
     mutationFn: () =>
@@ -758,6 +838,8 @@ function InlineRepaintPanel({
         )}
       </div>
 
+      <MemoryGuardBanner assessment={repaintAssessment} compact />
+
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="secondary" onPress={onClose}>
           {t("installModalCancelBtn")}
@@ -767,7 +849,15 @@ function InlineRepaintPanel({
           variant="primary"
           isDisabled={repaintMut.isPending || endSec <= startSec}
           isPending={repaintMut.isPending}
-          onPress={() => repaintMut.mutate()}
+          onPress={() => {
+            if (repaintAssessment.level === "critical") {
+              onRequestConfirm(repaintAssessment, t("musicRepaintApplyBtn"), () =>
+                repaintMut.mutate(),
+              );
+              return;
+            }
+            repaintMut.mutate();
+          }}
         >
           <Paintbrush className="h-3.5 w-3.5" />
           {t("musicRepaintApplyBtn")}

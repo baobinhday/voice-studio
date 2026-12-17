@@ -852,4 +852,25 @@ export const zhDict: LocaleDict = {
   musicAiLyricsToggle: "AI 自动写词 (5Hz-LM)",
   musicAiLyricsHint:
     "默认关闭以节省内存（约 6 GB）。开启后可根据简短想法自动规划完整歌词（额外占用约 4 GB 内存）。",
+
+  memGuardWarnTitle: "内存或硬件配置偏紧提醒",
+  memGuardCritTitle: "RAM/VRAM 不足 — 存在卡顿或死机风险",
+  memGuardStatsLine: "预计需要 ~{required} · 可用内存 {available}（已用 {percent}%）",
+  memGuardVramStatsLine: "GPU 显存 {vram}（低于建议 ~{required}）",
+  memGuardReasonInsufficientTotal:
+    "设备总内存低于该模型运行所需的基础容量。",
+  memGuardReasonLowAvailable:
+    "当前可用内存低于安全阈值，建议先关闭占用较大的后台应用。",
+  memGuardReasonHighPressure:
+    "系统内存占用率过高，继续运行可能触发大量交换分区读写导致卡顿。",
+  memGuardReasonLowVramOffload:
+    "显卡显存小于模型体积，部分层将卸载到系统内存（速度会变慢）。",
+  memGuardReasonCpuOnly:
+    "未检测到 GPU 加速，仅使用 CPU 生成音乐速度会较慢。",
+  memGuardAutoUnloadNote:
+    "启动前将自动卸载当前已加载的模型（{models}）以释放内存。",
+  memGuardModalSubtitle: "运行重型模型前请先确认可用内存余量。",
+  memGuardModalRiskHint:
+    "在空闲内存严重不足时强行运行可能会导致系统明显卡顿或无响应。",
+  memGuardContinueBtn: "仍然继续",
 };

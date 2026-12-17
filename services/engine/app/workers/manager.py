@@ -54,6 +54,10 @@ def build_sanitized_env(settings: Settings) -> dict[str, str]:
         # Prevent PyTorch MPS unified memory allocator from exhausting macOS system RAM
         env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "0.6"
         env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.3"
+    elif sys.platform == "linux":
+        env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True,max_split_size_mb:128"
+    elif sys.platform == "win32":
+        env["PYTORCH_CUDA_ALLOC_CONF"] = "max_split_size_mb:128"
     return env
 
 

@@ -1231,3 +1231,302 @@ def test_ace_step_mps_oom_and_low_ram_lm_fallback(
         ]
     finally:
         adapter2.unload()
+
+
+def test_ace_step_cuda_vram_offload_preampere_dtype_and_oom_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Windows/Linux CUDA VRAM tiering (64 GB RAM + 8 GB VRAM), float16 pre-Ampere, and OOM cascade."""
+    import importlib.util
+    from types import ModuleType
+
+    hf_ace = tmp_path / "hf_ace_cuda"
+    (hf_ace / "acestep-v15-turbo").mkdir(parents=True)
+    (hf_ace / "vae").mkdir(parents=True)
+    (hf_ace / "acestep-5Hz-lm-1.7B").mkdir(parents=True)
+
+    init_calls: list[dict[str, object]] = []
+    state: dict[str, object] = {"fail_cuda_count": 0, "bf16_supported": False}
+
+    class _FakeHandler:
+        def initialize_service(
+            self,
+            device: str = "cpu",
+            dtype: str = "float32",
+            offload_to_cpu: bool = False,
+            **kwargs: object,
+        ) -> tuple[str, bool]:
+            init_calls.append({"device": device, "dtype": dtype, "offload_to_cpu": offload_to_cpu})
+            rem = int(state["fail_cuda_count"])  # type: ignore[arg-type]
+            if rem > 0 and device == "cuda":
+                state["fail_cuda_count"] = rem - 1
+                return ("CUDA out of memory while loading DiT", False)
+            return ("ok", True)
+
+    class _FakeLLM:
+        def initialize(self, **kwargs: object) -> tuple[str, bool]:
+            return ("ok", True)
+
+    acestep_pkg = ModuleType("acestep")
+    handler_mod = ModuleType("acestep.handler")
+    handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
+    llm_mod = ModuleType("acestep.llm_inference")
+    llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    fake_torch = ModuleType("torch")
+    fake_torch.cuda = SimpleNamespace(  # type: ignore[attr-defined]
+        is_available=lambda: True,
+        is_bf16_supported=lambda: bool(state["bf16_supported"]),
+        get_device_properties=lambda _idx: SimpleNamespace(total_memory=8 * 1024**3),
+        empty_cache=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
+    monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
+    monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_cuda_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. 64 GiB system RAM + 8 GiB pre-Ampere CUDA VRAM -> offload_to_cpu=True, float16, no LM preload
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 64 * 1024**3)
+    adapter = mod.Adapter()
+    adapter.load(str(hf_ace), "cuda", {})
+    try:
+        assert init_calls == [{"device": "cuda", "dtype": "float16", "offload_to_cpu": True}]
+        assert adapter._lm is None
+    finally:
+        adapter.unload()
+
+    # 2. 24 GiB Ampere+ VRAM CUDA OOM cascade: cuda(offload=False) -> cuda(offload=True) -> cpu(float32)
+    init_calls.clear()
+    state["bf16_supported"] = True
+    state["fail_cuda_count"] = 2
+    monkeypatch.setattr(
+        fake_torch.cuda,
+        "get_device_properties",
+        lambda _idx: SimpleNamespace(total_memory=24 * 1024**3),
+    )
+    adapter2 = mod.Adapter()
+    adapter2.load(str(hf_ace), "cuda", {})
+    try:
+        assert init_calls == [
+            {"device": "cuda", "dtype": "bfloat16", "offload_to_cpu": False},
+            {"device": "cuda", "dtype": "bfloat16", "offload_to_cpu": True},
+            {"device": "cpu", "dtype": "float32", "offload_to_cpu": True},
+        ]
+    finally:
+        adapter2.unload()
+
+
+def test_heartmula_cross_platform_dtype_and_oom_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify HeartMuLa uses bfloat16 on MPS, float16 on pre-Ampere CUDA, and falls back to CPU fp32 on OOM."""
+    import importlib.util
+    from types import ModuleType
+
+    model_dir = tmp_path / "hf_heartmula"
+    (model_dir / "HeartCodec-oss").mkdir(parents=True)
+    (model_dir / "HeartMuLa-oss-3B").mkdir(parents=True)
+
+    load_calls: list[dict[str, object]] = []
+    state = {"fail_gpu": False, "mps_avail": True, "cuda_avail": True, "bf16_supported": False}
+
+    class _FakeDev:
+        def __init__(self, dev_type: str) -> None:
+            self.type = dev_type
+
+    class _NoGrad:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    fake_torch = ModuleType("torch")
+    fake_torch.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
+    fake_torch.float16 = "float16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "float32"  # type: ignore[attr-defined]
+    fake_torch.device = _FakeDev  # type: ignore[attr-defined]
+    fake_torch.inference_mode = lambda: _NoGrad()  # type: ignore[attr-defined]
+    fake_torch.cuda = SimpleNamespace(  # type: ignore[attr-defined]
+        is_available=lambda: bool(state["cuda_avail"]),
+        is_bf16_supported=lambda: bool(state["bf16_supported"]),
+        empty_cache=lambda: None,
+    )
+    fake_torch.backends = SimpleNamespace(  # type: ignore[attr-defined]
+        mps=SimpleNamespace(is_available=lambda: bool(state["mps_avail"]))
+    )
+    fake_torch.mps = SimpleNamespace(empty_cache=lambda: None)  # type: ignore[attr-defined]
+
+    class _FakePipeline:
+        @staticmethod
+        def from_pretrained(pretrained_path: str, device: _FakeDev, dtype: str, version: str) -> object:
+            load_calls.append({"device": device.type, "dtype": dtype, "version": version})
+            if state["fail_gpu"] and device.type in {"cuda", "mps"}:
+                raise RuntimeError("CUDA out of memory during HeartMuLa load")
+            return lambda **kwargs: kwargs
+
+    heartlib_mod = ModuleType("heartlib")
+    heartlib_mod.HeartMuLaGenPipeline = _FakePipeline  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "heartlib", heartlib_mod)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "heartmula" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("heartmula_cross_plat_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    adapter = mod.Adapter()
+    # 1. macOS MPS -> bfloat16 (halves unified RAM usage)
+    adapter.load(str(model_dir), "mlx", {})
+    assert load_calls[-1] == {"device": "mps", "dtype": "bfloat16", "version": "3B"}
+    adapter.unload()
+
+    # 2. Pre-Ampere CUDA -> float16
+    adapter.load(str(model_dir), "cuda", {})
+    assert load_calls[-1] == {"device": "cuda", "dtype": "float16", "version": "3B"}
+    adapter.unload()
+
+    # 3. CUDA OOM -> automatic CPU float32 fallback
+    load_calls.clear()
+    state["fail_gpu"] = True
+    adapter.load(str(model_dir), "cuda", {})
+    assert load_calls == [
+        {"device": "cuda", "dtype": "float16", "version": "3B"},
+        {"device": "cpu", "dtype": "float32", "version": "3B"},
+    ]
+    adapter.unload()
+
+
+def test_model_pool_auto_eviction_and_models_ram_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ModelPool evicts warm TTS/STT under tight RAM for stem/svc and preserves dual-slot otherwise."""
+
+    async def _run() -> None:
+        settings = Settings(
+            data_dir=tmp_path / "data",
+            hf_home=tmp_path / "hf",
+            envs_dir=tmp_path / "envs",
+            outputs_dir=tmp_path / "outputs",
+            voices_dir=tmp_path / "voices",
+        )
+        settings.ensure_dirs()
+        bus = EventBus()
+        pool = ModelPool(settings=settings, event_bus=bus, slot_mode="dual", idle_unload_sec=0)
+
+        terminated: list[str] = []
+
+        class _FakeWorker:
+            def __init__(self, python_exe: Path, adapter_path: Path, env: dict[str, str], extra_pythonpath: Path | None = None) -> None:
+                self._alive = False
+                self.label = adapter_path.stem
+
+            @property
+            def is_alive(self) -> bool:
+                return self._alive
+
+            async def start(self) -> None:
+                self._alive = True
+
+            async def call(self, method: str, params: dict[str, object], timeout: float = 120.0) -> dict[str, object]:
+                return {"ok": True}
+
+            async def terminate(self) -> None:
+                self._alive = False
+                terminated.append(self.label)
+
+        monkeypatch.setattr("app.core.pool.WorkerProcess", _FakeWorker)
+        fake_py = tmp_path / "python"
+        fake_py.write_text("", encoding="utf-8")
+
+        # Plentiful RAM: TTS + STT coexist cleanly in dual-slot mode
+        monkeypatch.setattr(
+            "app.core.pool.psutil.virtual_memory",
+            lambda: SimpleNamespace(percent=40.0, available=16 * 1024**3, total=32 * 1024**3),
+        )
+        await pool.acquire(
+            model_id="tts-1",
+            hf_repo_id="hexgrad/Kokoro-82M",
+            task_type="tts",
+            driver_id="kokoro",
+            model_dir=str(tmp_path),
+            device="cpu",
+            python_exe=fake_py,
+            adapter_path=tmp_path / "tts_adapter.py",
+            estimated_ram_bytes=1 * 1024**3,
+        )
+        await pool.acquire(
+            model_id="stt-1",
+            hf_repo_id="Systran/faster-whisper-small",
+            task_type="stt",
+            driver_id="faster-whisper",
+            model_dir=str(tmp_path),
+            device="cpu",
+            python_exe=fake_py,
+            adapter_path=tmp_path / "stt_adapter.py",
+            estimated_ram_bytes=1 * 1024**3,
+        )
+        assert set(pool.status()["slots"].keys()) == {"tts", "stt"}
+
+        # Tight RAM when acquiring Stem/SVC -> auto-evicts TTS & STT first
+        monkeypatch.setattr(
+            "app.core.pool.psutil.virtual_memory",
+            lambda: SimpleNamespace(percent=84.0, available=3 * 1024**3, total=16 * 1024**3),
+        )
+        await pool.acquire(
+            model_id="svc-1",
+            hf_repo_id="amphion/Vevo1.5",
+            task_type="svc",
+            driver_id="amphion-vevo",
+            model_dir=str(tmp_path),
+            device="cpu",
+            python_exe=fake_py,
+            adapter_path=tmp_path / "svc_adapter.py",
+            estimated_ram_bytes=4 * 1024**3,
+        )
+        assert set(pool.status()["slots"].keys()) == {"svc"}
+        assert "tts_adapter" in terminated and "stt_adapter" in terminated
+        await pool.stop()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+async def test_models_endpoint_includes_estimated_ram_bytes(tmp_path: Path) -> None:
+    """Verify GET /api/v1/models returns estimated_ram_bytes for frontend Memory Guard."""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        hf_home=tmp_path / "hf",
+        envs_dir=tmp_path / "envs",
+        outputs_dir=tmp_path / "outputs",
+        voices_dir=tmp_path / "voices",
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    hf_repo_id="ACE-Music/Ace-Step1.5",
+                    revision_sha="main",
+                    task_type="music",
+                    driver_id="ace-step",
+                    local_path=str(tmp_path / "ace"),
+                    size_bytes=int(4.8 * 1024**3),
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            resp = await client.get("/api/v1/models")
+            assert resp.status_code == 200
+            models = resp.json()["models"]
+            assert len(models) == 1
+            assert models[0]["estimated_ram_bytes"] == int(6.0 * 1024**3)

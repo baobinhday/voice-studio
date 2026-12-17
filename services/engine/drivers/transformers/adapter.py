@@ -60,13 +60,43 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
                 if device == "cuda" and torch.cuda.is_available()
                 else ("mps" if device in {"mps", "mlx"} and hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")
             )
+            if target_dev == "cuda":
+                is_bf16 = getattr(torch.cuda, "is_bf16_supported", None)
+                music_dtype = torch.bfloat16 if (callable(is_bf16) and is_bf16()) else torch.float16
+            elif target_dev == "mps":
+                music_dtype = torch.float16
+            else:
+                music_dtype = torch.float32
+
             self._music_processor = AutoProcessor.from_pretrained(model_dir, trust_remote_code=trust_remote)
-            self._music_model = MusicgenForConditionalGeneration.from_pretrained(
-                model_dir,
-                torch_dtype=dtype,
-                trust_remote_code=trust_remote,
-            ).to(target_dev)
-            self._music_device = target_dev
+            try:
+                self._music_model = MusicgenForConditionalGeneration.from_pretrained(
+                    model_dir,
+                    torch_dtype=music_dtype,
+                    low_cpu_mem_usage=True,
+                    trust_remote_code=trust_remote,
+                ).to(target_dev)
+                self._music_device = target_dev
+            except Exception as exc:
+                msg = str(exc).lower()
+                if target_dev in {"cuda", "mps"} and (
+                    "out of memory" in msg or "mps backend out of memory" in msg or "cuda out of memory" in msg or "hip out of memory" in msg
+                ):
+                    gc.collect()
+                    with contextlib.suppress(RuntimeError):
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                            torch.mps.empty_cache()
+                    self._music_model = MusicgenForConditionalGeneration.from_pretrained(
+                        model_dir,
+                        torch_dtype=torch.float32,
+                        low_cpu_mem_usage=True,
+                        trust_remote_code=trust_remote,
+                    ).to("cpu")
+                    self._music_device = "cpu"
+                else:
+                    raise
             self._pipe = None
             return
 
@@ -140,26 +170,28 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         inputs = self._music_processor(text=[prompt_text], padding=True, return_tensors="pt")
         inputs = {k: v.to(self._music_device) for k, v in inputs.items()}
         max_new_tokens = max(256, min(int(float(req.duration_sec) * 50), 1500))
-        with torch.inference_mode():
-            audio_values = self._music_model.generate(**inputs, max_new_tokens=max_new_tokens)
+        try:
+            with torch.inference_mode():
+                audio_values = self._music_model.generate(**inputs, max_new_tokens=max_new_tokens)
 
-        audio = audio_values[0, 0].detach().cpu().numpy()
-        sr = int(getattr(self._music_model.config.audio_encoder, "sampling_rate", 32000))
-        duration = _write_wav(Path(req.output_path), audio, sr)
-        gc.collect()
-        with contextlib.suppress(RuntimeError):
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            elif hasattr(torch, "mps") and torch.backends.mps.is_available():
-                torch.mps.empty_cache()
-        return MusicGenerationResult(
-            audio_path=req.output_path,
-            sample_rate=sr,
-            duration_sec=duration,
-            seed=req.seed,
-            lyrics="",
-            style_tags=prompt_text,
-        )
+            audio = audio_values[0, 0].detach().cpu().numpy()
+            sr = int(getattr(self._music_model.config.audio_encoder, "sampling_rate", 32000))
+            duration = _write_wav(Path(req.output_path), audio, sr)
+            return MusicGenerationResult(
+                audio_path=req.output_path,
+                sample_rate=sr,
+                duration_sec=duration,
+                seed=req.seed,
+                lyrics="",
+                style_tags=prompt_text,
+            )
+        finally:
+            gc.collect()
+            with contextlib.suppress(RuntimeError):
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                    torch.mps.empty_cache()
 
     def unload(self) -> None:
         self._pipe = None

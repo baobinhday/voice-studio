@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import logging
 import os
 import subprocess
 import sys
@@ -13,6 +15,36 @@ from typing import Any
 from voice_studio_sdk import BaseSVCAdapter, VoiceConversionRequest, VoiceConversionResult
 
 AMPHION_REPO_URL = "https://github.com/open-mmlab/Amphion.git"
+
+logger = logging.getLogger(__name__)
+
+
+def _clear_torch_memory() -> None:
+    """Collect Python garbage and release cached PyTorch CUDA/MPS buffers."""
+    gc.collect()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        return
+    with contextlib.suppress(Exception):
+        cuda = getattr(torch_mod, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
+    with contextlib.suppress(Exception):
+        backends = getattr(torch_mod, "backends", None)
+        mps_backend = getattr(backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available() and hasattr(torch_mod, "mps"):
+            torch_mod.mps.empty_cache()
+
+
+def _is_oom_error(exc_or_msg: Any) -> bool:
+    """Return True when an error indicates CUDA/MPS/ROCm or host memory exhaustion."""
+    msg = str(exc_or_msg).lower()
+    return (
+        "out of memory" in msg
+        or "mps backend out of memory" in msg
+        or "cuda out of memory" in msg
+        or "hip out of memory" in msg
+    )
 
 
 def _resolve_torch_device(device: str) -> Any:
@@ -73,6 +105,7 @@ class Adapter(BaseSVCAdapter):
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         repo_dir = _ensure_amphion_repo()
+        import torch  # type: ignore[import-not-found]
         from models.svc.vevosing.vevosing_utils import (  # type: ignore[import-not-found]
             VevosingInferencePipeline,
             save_audio,
@@ -83,16 +116,31 @@ class Adapter(BaseSVCAdapter):
         tok_dir, fmt_dir, voc_dir = _ensure_vevo_checkpoints(Path(model_dir), repo_id)
 
         cfg_root = repo_dir / "models" / "svc" / "vevosing" / "config"
-        self._pipeline = VevosingInferencePipeline(
-            content_style_tokenizer_ckpt_path=str(tok_dir),
-            fmt_cfg_path=str(cfg_root / "fm_emilia101k_singnet7k.json"),
-            fmt_ckpt_path=str(fmt_dir),
-            vocoder_cfg_path=str(cfg_root / "vocoder.json"),
-            vocoder_ckpt_path=str(voc_dir),
-            device=torch_dev,
-        )
+        init_kwargs = {
+            "content_style_tokenizer_ckpt_path": str(tok_dir),
+            "fmt_cfg_path": str(cfg_root / "fm_emilia101k_singnet7k.json"),
+            "fmt_ckpt_path": str(fmt_dir),
+            "vocoder_cfg_path": str(cfg_root / "vocoder.json"),
+            "vocoder_ckpt_path": str(voc_dir),
+        }
+        try:
+            self._pipeline = VevosingInferencePipeline(**init_kwargs, device=torch_dev)
+            self._device = torch_dev
+        except Exception as exc:
+            if torch_dev.type in {"cuda", "mps"} and _is_oom_error(exc):
+                logger.warning(
+                    "Amphion Vevo %s out of memory during load; retrying on CPU: %s",
+                    torch_dev.type.upper(),
+                    exc,
+                )
+                _clear_torch_memory()
+                cpu_dev = torch.device("cpu")
+                self._pipeline = VevosingInferencePipeline(**init_kwargs, device=cpu_dev)
+                self._device = cpu_dev
+            else:
+                raise
         self._save_audio = save_audio
-        self._device = torch_dev
+        _clear_torch_memory()
 
     def convert_voice(self, req: VoiceConversionRequest) -> VoiceConversionResult:
         if self._pipeline is None:
@@ -100,40 +148,51 @@ class Adapter(BaseSVCAdapter):
 
         import numpy as np  # type: ignore[import-not-found]
         import soundfile as sf  # type: ignore[import-not-found]
+        import torch  # type: ignore[import-not-found]
 
         out_path = Path(req.output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         src_path = req.source_audio_path
 
-        with tempfile.TemporaryDirectory(prefix="vevo_svc_") as tmp_dir:
-            if int(req.pitch_shift) != 0:
-                import librosa  # type: ignore[import-not-found]
+        try:
+            with tempfile.TemporaryDirectory(prefix="vevo_svc_") as tmp_dir:
+                if int(req.pitch_shift) != 0:
+                    import librosa  # type: ignore[import-not-found]
 
-                y, sr_in = librosa.load(src_path, sr=None, mono=True)
-                shifted = librosa.effects.pitch_shift(y, sr=sr_in, n_steps=float(req.pitch_shift))
-                shifted_path = Path(tmp_dir) / "shifted_src.wav"
-                sf.write(str(shifted_path), np.clip(shifted, -1.0, 1.0), int(sr_in), subtype="PCM_16")
-                src_path = str(shifted_path)
+                    y, sr_in = librosa.load(src_path, sr=None, mono=True)
+                    shifted = librosa.effects.pitch_shift(y, sr=sr_in, n_steps=float(req.pitch_shift))
+                    shifted_path = Path(tmp_dir) / "shifted_src.wav"
+                    sf.write(
+                        str(shifted_path),
+                        np.clip(shifted, -1.0, 1.0),
+                        int(sr_in),
+                        subtype="PCM_16",
+                    )
+                    src_path = str(shifted_path)
 
-            gen_audio = self._pipeline.inference_fm(
-                src_wav_path=src_path,
-                timbre_ref_wav_path=req.target_voice_path,
-                flow_matching_steps=int(req.diffusion_steps),
+                with torch.inference_mode():
+                    gen_audio = self._pipeline.inference_fm(
+                        src_wav_path=src_path,
+                        timbre_ref_wav_path=req.target_voice_path,
+                        flow_matching_steps=int(req.diffusion_steps),
+                    )
+                if self._save_audio is not None:
+                    self._save_audio(gen_audio, output_path=str(out_path))
+                else:
+                    arr = np.clip(np.asarray(gen_audio, dtype=np.float32).squeeze(), -1.0, 1.0)
+                    sf.write(str(out_path), arr, 24000, subtype="PCM_16")
+
+            info = sf.info(str(out_path))
+            return VoiceConversionResult(
+                audio_path=str(out_path),
+                sample_rate=int(info.samplerate),
+                duration_sec=round(float(info.duration), 3),
             )
-            if self._save_audio is not None:
-                self._save_audio(gen_audio, output_path=str(out_path))
-            else:
-                arr = np.clip(np.asarray(gen_audio, dtype=np.float32).squeeze(), -1.0, 1.0)
-                sf.write(str(out_path), arr, 24000, subtype="PCM_16")
-
-        info = sf.info(str(out_path))
-        return VoiceConversionResult(
-            audio_path=str(out_path),
-            sample_rate=int(info.samplerate),
-            duration_sec=round(float(info.duration), 3),
-        )
+        finally:
+            _clear_torch_memory()
 
     def unload(self) -> None:
         self._pipeline = None
         self._save_audio = None
-        gc.collect()
+        self._device = None
+        _clear_torch_memory()

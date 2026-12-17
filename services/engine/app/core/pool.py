@@ -92,6 +92,24 @@ class ModelPool:
                 return slot.worker
         return None
 
+    def _should_evict_other_slots(
+        self,
+        *,
+        task_type: SlotTaskType,
+        estimated_ram_bytes: int,
+        exclusive: bool,
+    ) -> bool:
+        """Decide whether all other warm slots must be evicted to protect RAM/VRAM."""
+        if exclusive or task_type == "music":
+            return True
+        vm = psutil.virtual_memory()
+        if task_type in {"stem", "svc"}:
+            min_headroom = max(estimated_ram_bytes + 2 * 1024**3, 8 * 1024**3)
+            return float(vm.percent) >= 80.0 or int(vm.available) < min_headroom
+        if estimated_ram_bytes > 0:
+            return int(vm.available) < (estimated_ram_bytes + 1 * 1024**3)
+        return False
+
     async def acquire(
         self,
         *,
@@ -106,23 +124,37 @@ class ModelPool:
         config: dict[str, Any] | None = None,
         extra_pythonpath: Path | None = None,
         exclusive: bool = False,
+        estimated_ram_bytes: int = 0,
     ) -> WorkerProcess:
-        """Acquire a loaded worker for the requested model, evicting LRU or exclusive slots."""
-        is_exclusive = exclusive or task_type == "music"
+        """Acquire a loaded worker for the requested model, evicting LRU or tight-RAM slots."""
+        evict_others = self._should_evict_other_slots(
+            task_type=task_type,
+            estimated_ram_bytes=estimated_ram_bytes,
+            exclusive=exclusive,
+        )
         slot_key = "shared" if self._slot_mode == "single" else task_type
         async with self._lock:
             existing = self._slots.get(slot_key)
             if existing is not None:
                 if existing.model_id == model_id and existing.worker.is_alive:
                     existing.last_used_at = time.monotonic()
+                    if evict_others:
+                        other_keys = [k for k in list(self._slots.keys()) if k != slot_key]
+                        for other_key in other_keys:
+                            await self._evict_slot_unlocked(other_key)
+                        if other_keys:
+                            self._publish_pool_status()
                     return existing.worker
                 await self._evict_slot_unlocked(slot_key)
 
-            if is_exclusive:
+            evicted_any = False
+            if evict_others:
                 for other_key in list(self._slots.keys()):
                     await self._evict_slot_unlocked(other_key)
+                    evicted_any = True
             elif "music" in self._slots and slot_key != "music":
                 await self._evict_slot_unlocked("music")
+                evicted_any = True
 
             worker = WorkerProcess(
                 python_exe=python_exe,
@@ -143,6 +175,8 @@ class ModelPool:
                 )
             except Exception:
                 await worker.terminate()
+                if evicted_any:
+                    self._publish_pool_status()
                 raise
 
             self._slots[slot_key] = LoadedSlot(

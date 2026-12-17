@@ -852,4 +852,25 @@ export const koDict: LocaleDict = {
   musicAiLyricsToggle: "AI 자동 작사 (5Hz-LM)",
   musicAiLyricsHint:
     "메모리 절약(약 6 GB)을 위해 기본 꺼짐. 짧은 아이디어로 가사를 자동 구성할 때 켜세요(+4 GB RAM).",
+
+  memGuardWarnTitle: "메모리 또는 하드웨어 여유 부족",
+  memGuardCritTitle: "RAM/VRAM 부족 — 시스템 멈춤 위험",
+  memGuardStatsLine: "예상 필요 ~{required} · 사용 가능 RAM {available} ({percent}% 사용 중)",
+  memGuardVramStatsLine: "GPU VRAM {vram} (권장 ~{required} 미만)",
+  memGuardReasonInsufficientTotal:
+    "전체 시스템 RAM이 이 모델의 기본 요구 용량보다 작습니다.",
+  memGuardReasonLowAvailable:
+    "현재 여유 RAM이 부족합니다. 백그라운드의 무거운 앱을 먼저 종료하세요.",
+  memGuardReasonHighPressure:
+    "시스템 메모리 점유율이 높아 스왑으로 인한 심각한 지연이나 멈춤이 발생할 수 있습니다.",
+  memGuardReasonLowVramOffload:
+    "GPU VRAM보다 모델이 커서 일부 레이어가 시스템 RAM으로 오프로드됩니다(속도 저하).",
+  memGuardReasonCpuOnly:
+    "GPU 가속기가 감지되지 않아 CPU 전용 음악 생성은 매우 느릴 수 있습니다.",
+  memGuardAutoUnloadNote:
+    "시작 전에 활성화된 모델({models})을 자동으로 언로드해 메모리를 확보합니다.",
+  memGuardModalSubtitle: "무거운 모델을 실행하기 전에 메모리 여유를 확인하세요.",
+  memGuardModalRiskHint:
+    "여유 RAM이 부족한 상태에서 계속 실행하면 컴퓨터가 급격히 느려지거나 응답하지 않을 수 있습니다.",
+  memGuardContinueBtn: "그래도 계속",
 };

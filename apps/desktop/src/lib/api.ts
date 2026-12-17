@@ -211,6 +211,7 @@ export interface InstalledModel {
   trust_remote_code_approved: boolean;
   status: string;
   loaded: boolean;
+  estimated_ram_bytes?: number;
   capabilities?: string[];
   requires_tasks?: string[];
   dependents?: {

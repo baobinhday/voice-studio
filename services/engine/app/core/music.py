@@ -17,7 +17,11 @@ from ..core.inference import (
     resolve_voice_reference,
 )
 from ..db.models import ModelRecord, MusicTrackRecord
-from ..hf.catalog import get_model_capabilities, resolve_feature_readiness
+from ..hf.catalog import (
+    get_model_capabilities,
+    get_model_estimated_ram_bytes,
+    resolve_feature_readiness,
+)
 from ..media.audio_ops import get_wav_duration_sec
 from ..media.music_audio import ensure_wav_input, mix_vocal_and_instrumental
 from ..workers.manager import DriverSpec, load_driver_registry
@@ -128,6 +132,7 @@ async def _acquire_worker(
     python_exe = await state.provisioner.ensure_env(driver, state.hardware)
     if job_id and state.pool.get_loaded_worker(record.id) is None:
         state.queue.update_progress(job_id, 0.2, {"stage": "loading_model"})
+    estimated_ram_bytes = get_model_estimated_ram_bytes(record.hf_repo_id, record.size_bytes)
     return await state.pool.acquire(
         model_id=record.id,
         hf_repo_id=record.hf_repo_id,
@@ -144,6 +149,7 @@ async def _acquire_worker(
         },
         extra_pythonpath=state.settings.sdk_dir / "src",
         exclusive=exclusive,
+        estimated_ram_bytes=estimated_ram_bytes,
     )
 
 

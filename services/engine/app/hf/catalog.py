@@ -459,7 +459,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         languages=["VI", "EN", "ZH", "JA", "KO", "50+ languages"],
         capabilities=["vocals", "instrumental", "music_cover", "music_repaint", "fast"],
         estimated_disk_bytes=int(4.8 * GIB),
-        estimated_ram_bytes=int(7.2 * GIB),
+        estimated_ram_bytes=int(6.0 * GIB),
         featured=True,
         tags=["text-to-audio", "music", "ace-step"],
         aliases=["ACE-Step/Ace-Step1.5"],
@@ -893,6 +893,18 @@ _BOOLEAN_CAPABILITY_KEYS = (
 def find_catalog_entry(repo_id: str) -> CatalogModelEntry | None:
     """Return curated catalog entry by case-insensitive repo ID or alias if present."""
     return _CATALOG_BY_REPO.get(repo_id.strip().lower())
+
+
+def get_model_estimated_ram_bytes(repo_id: str, size_bytes: int | None = None) -> int:
+    """Return estimated runtime RAM/VRAM footprint for an installed or curated repo."""
+    entry = find_catalog_entry(repo_id)
+    if entry is not None:
+        return entry.estimated_ram_bytes
+    for variant in repo_id_variants(repo_id):
+        entry = find_catalog_entry(variant)
+        if entry is not None:
+            return entry.estimated_ram_bytes
+    return estimate_ram_from_metadata(repo_id, [], size_bytes)
 
 
 def repo_id_variants(repo_id: str) -> set[str]:

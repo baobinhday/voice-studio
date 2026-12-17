@@ -852,4 +852,25 @@ export const jaDict: LocaleDict = {
   musicAiLyricsToggle: "AI 自動作詞 (5Hz-LM)",
   musicAiLyricsHint:
     "省メモリ（約 6 GB）のため標準オフ。短いアイデアから歌詞を自動構成したい時にオン（+4 GB RAM）。",
+
+  memGuardWarnTitle: "メモリ・ハードウェア容量の警告",
+  memGuardCritTitle: "RAM/VRAM 不足 — フリーズや強制終了の恐れがあります",
+  memGuardStatsLine: "必要目安 ~{required} · 空き RAM {available}（使用率 {percent}%）",
+  memGuardVramStatsLine: "GPU VRAM {vram}（必要目安 ~{required} 未満）",
+  memGuardReasonInsufficientTotal:
+    "PC の搭載総メモリがこのモデルの最小要件を下回っています。",
+  memGuardReasonLowAvailable:
+    "現在の空きメモリが不足しています。重いアプリを閉じてから実行してください。",
+  memGuardReasonHighPressure:
+    "システムメモリの使用率が非常に高く、スワップによる極端な低速化を招く恐れがあります。",
+  memGuardReasonLowVramOffload:
+    "GPU VRAM よりモデルが大きいため、一部をシステム RAM へ逃がして処理します（低速）。",
+  memGuardReasonCpuOnly:
+    "GPU アクセラレータが見つからないため、CPU 処理となり時間がかかります。",
+  memGuardAutoUnloadNote:
+    "実行前にアクティブなモデル（{models}）を自動でアンロードしメモリを解放します。",
+  memGuardModalSubtitle: "重いモデルを実行する前にメモリ残量を確認してください。",
+  memGuardModalRiskHint:
+    "空きメモリが著しく不足した状態で続行すると、システムが応答しなくなる可能性があります。",
+  memGuardContinueBtn: "このまま続行",
 };

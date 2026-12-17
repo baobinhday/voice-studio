@@ -865,6 +865,27 @@ export const enDict = {
   musicAiLyricsToggle: "AI Auto-Lyrics (5Hz-LM)",
   musicAiLyricsHint:
     "Off by default to keep RAM low (~6 GB). Turn on to auto-plan full lyrics from a short idea (+4 GB RAM).",
+
+  memGuardWarnTitle: "Tight memory or hardware warning",
+  memGuardCritTitle: "Insufficient RAM/VRAM — risk of system freeze",
+  memGuardStatsLine: "Estimated need ~{required} · Free RAM {available} ({percent}% used)",
+  memGuardVramStatsLine: "GPU VRAM {vram} (< ~{required} required)",
+  memGuardReasonInsufficientTotal:
+    "Total system RAM is below this model's baseline footprint.",
+  memGuardReasonLowAvailable:
+    "Available free RAM is lower than needed. Consider closing heavy background apps first.",
+  memGuardReasonHighPressure:
+    "System memory usage is already high, which may trigger heavy swapping or a hang.",
+  memGuardReasonLowVramOffload:
+    "GPU VRAM is smaller than this model; layers will offload to system RAM (slower).",
+  memGuardReasonCpuOnly:
+    "No GPU accelerator detected; CPU-only music inference may be very slow.",
+  memGuardAutoUnloadNote:
+    "Active models ({models}) will be unloaded automatically to free memory before starting.",
+  memGuardModalSubtitle: "Check your memory headroom before running this heavy model.",
+  memGuardModalRiskHint:
+    "Running without enough free RAM can slow down your computer sharply or cause the app to stop responding.",
+  memGuardContinueBtn: "Continue anyway",
 } as const;
 
 export type DictKey = keyof typeof enDict;

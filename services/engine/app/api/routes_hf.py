@@ -34,6 +34,7 @@ from ..hf.catalog import (
     compute_model_dependents,
     get_compatible_catalog,
     get_model_capabilities,
+    get_model_estimated_ram_bytes,
     get_model_requires_tasks,
     repo_id_variants,
     resolve_feature_readiness,
@@ -463,6 +464,7 @@ async def list_models(request: Request) -> dict[str, object]:
                 "trust_remote_code_approved": m.trust_remote_code_approved,
                 "status": m.status,
                 "loaded": m.id in loaded_ids,
+                "estimated_ram_bytes": get_model_estimated_ram_bytes(m.hf_repo_id, m.size_bytes),
                 "capabilities": sorted(
                     get_model_capabilities(
                         repo_id=m.hf_repo_id,
@@ -853,6 +855,7 @@ async def _activate_model_record(
             "trust_remote_code": record.trust_remote_code_approved,
         },
         extra_pythonpath=state.settings.sdk_dir / "src",
+        estimated_ram_bytes=get_model_estimated_ram_bytes(record.hf_repo_id, record.size_bytes),
     )
     return {"loaded": True, "model_id": record.id, "pool": state.pool.status()}
 

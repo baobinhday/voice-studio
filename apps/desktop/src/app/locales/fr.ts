@@ -861,4 +861,25 @@ export const frDict: LocaleDict = {
   musicAiLyricsToggle: "Paroles IA (5Hz-LM)",
   musicAiLyricsHint:
     "Désactivé par défaut pour économiser la RAM (~6 Go). Activez-le pour rédiger les paroles (+4 Go RAM).",
+
+  memGuardWarnTitle: "Avertissement mémoire ou matériel limité",
+  memGuardCritTitle: "RAM/VRAM insuffisante — risque de blocage du système",
+  memGuardStatsLine: "Requis ~{required} · RAM libre {available} ({percent}% utilisée)",
+  memGuardVramStatsLine: "VRAM GPU {vram} (< ~{required} requis)",
+  memGuardReasonInsufficientTotal:
+    "La RAM totale de la machine est inférieure à l'empreinte de base de ce modèle.",
+  memGuardReasonLowAvailable:
+    "La RAM libre est inférieure au seuil conseillé. Fermez les applications lourdes d'abord.",
+  memGuardReasonHighPressure:
+    "L'occupation mémoire est déjà élevée, ce qui peut provoquer du swap ou un gel.",
+  memGuardReasonLowVramOffload:
+    "La VRAM est inférieure à la taille du modèle ; une partie passera sur la RAM système (plus lent).",
+  memGuardReasonCpuOnly:
+    "Aucun GPU détecté ; la génération musicale sur CPU seul peut être très lente.",
+  memGuardAutoUnloadNote:
+    "Les modèles actifs ({models}) seront déchargés automatiquement pour libérer de la mémoire avant le lancement.",
+  memGuardModalSubtitle: "Vérifiez la mémoire disponible avant de lancer ce modèle lourd.",
+  memGuardModalRiskHint:
+    "Poursuivre sans assez de RAM libre peut fortement ralentir votre ordinateur ou figer l'application.",
+  memGuardContinueBtn: "Continuer quand même",
 };

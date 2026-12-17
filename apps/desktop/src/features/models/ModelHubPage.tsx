@@ -49,6 +49,10 @@ import {
 import { type Locale, useT } from "../../app/i18n";
 import { BundleInstallModal } from "../../components/BundleInstallModal";
 import {
+  MemoryGuardConfirmModal,
+  formatMemoryGuardDescription,
+} from "../../components/MemoryGuardAlert";
+import {
   apiFetch,
   formatBytes,
   openExternalUrl,
@@ -63,6 +67,7 @@ import {
   type HFSearchItem,
   type InstalledModel,
   type ModelTaskType,
+  type SystemStatus,
   cancelHfDownload,
   fetchHfBundles,
   pauseHfDownload,
@@ -71,6 +76,7 @@ import {
   useDownloadStore,
   useModelLoadStore,
 } from "../../lib/api";
+import { type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
 
 interface CatalogResponse {
   hardware: HardwareSummary;
@@ -392,8 +398,18 @@ export function ModelHubPage() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [pendingLoadConfirm, setPendingLoadConfirm] = useState<{
+    modelId: string;
+    assessment: MemoryRiskAssessment;
+  } | null>(null);
   const [adapterSourceDir, setAdapterSourceDir] = useState("");
   const [adapterApproved, setAdapterApproved] = useState(false);
+
+  const statusQuery = useQuery({
+    queryKey: ["system-status"],
+    queryFn: () => apiFetch<SystemStatus>("/api/v1/system/status"),
+    refetchInterval: 5000,
+  });
 
   const modelsQuery = useQuery({
     queryKey: ["models"],
@@ -645,6 +661,30 @@ export function ModelHubPage() {
       return;
     }
     deleteModel.mutate(m.id);
+  }
+
+  function requestLoadModel(
+    model: InstalledModel,
+    estimatedRamBytesOverride?: number,
+  ) {
+    const assessment = assessMemoryRisk({
+      systemStatus: statusQuery.data,
+      model,
+      estimatedRamBytes: estimatedRamBytesOverride ?? model.estimated_ram_bytes,
+      isMusicPipeline:
+        model.task_type === "music" || model.task_type === "stem" || model.task_type === "svc",
+    });
+    if (assessment.level === "critical") {
+      setPendingLoadConfirm({ modelId: model.id, assessment });
+      return;
+    }
+    if (assessment.level === "warning") {
+      toast.warning(t("memGuardWarnTitle"), {
+        description: formatMemoryGuardDescription(assessment, t),
+        timeout: 6500,
+      });
+    }
+    loadModel.mutate(model.id);
   }
 
   function openInstallModal(target: ModalTarget) {
@@ -1157,7 +1197,13 @@ export function ModelHubPage() {
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => openInstallModal({ repoId: item.repo_id })}
-                            onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                            onLoad={() =>
+                              installedMatch &&
+                              requestLoadModel(
+                                installedMatch,
+                                item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
+                              )
+                            }
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
                             onPause={() => void handlePauseDownload(dlRepo)}
                             onResume={() => void handleResumeDownload(dlRepo)}
@@ -1247,7 +1293,13 @@ export function ModelHubPage() {
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => openInstallModal({ repoId: item.repo_id })}
-                              onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                              onLoad={() =>
+                                installedMatch &&
+                                requestLoadModel(
+                                  installedMatch,
+                                  item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
+                                )
+                              }
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
@@ -1499,7 +1551,10 @@ export function ModelHubPage() {
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => handleCatalogInstall(item, description)}
-                              onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                              onLoad={() =>
+                                installedMatch &&
+                                requestLoadModel(installedMatch, item.estimated_ram_bytes)
+                              }
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
@@ -1689,7 +1744,7 @@ export function ModelHubPage() {
                               size="sm"
                               variant="primary"
                               isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
-                              onPress={() => loadModel.mutate(m.id)}
+                              onPress={() => requestLoadModel(m, catalogMatch?.estimated_ram_bytes)}
                             >
                               {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
                               {activeModelLoads[m.id]?.stage === "provisioning"
@@ -2126,6 +2181,17 @@ export function ModelHubPage() {
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
+      <MemoryGuardConfirmModal
+        isOpen={pendingLoadConfirm !== null}
+        assessment={pendingLoadConfirm?.assessment ?? null}
+        actionLabel={t("loadModel")}
+        onCancel={() => setPendingLoadConfirm(null)}
+        onConfirm={() => {
+          const id = pendingLoadConfirm?.modelId;
+          setPendingLoadConfirm(null);
+          if (id) loadModel.mutate(id);
+        }}
+      />
     </div>
   );
 }

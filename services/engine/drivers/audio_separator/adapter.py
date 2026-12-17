@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import shutil
+import sys
 import wave
 from pathlib import Path
 from typing import Any
 
 from voice_studio_sdk import BaseStemAdapter, StemSeparationRequest, StemSeparationResult
+
+
+def _clear_torch_memory() -> None:
+    """Collect Python garbage and release cached PyTorch CUDA/MPS buffers."""
+    gc.collect()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        return
+    with contextlib.suppress(Exception):
+        cuda = getattr(torch_mod, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
+    with contextlib.suppress(Exception):
+        backends = getattr(torch_mod, "backends", None)
+        mps_backend = getattr(backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available() and hasattr(torch_mod, "mps"):
+            torch_mod.mps.empty_cache()
 
 DEFAULT_2STEM_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 DEFAULT_4STEM_MODEL = "htdemucs_ft.yaml"
@@ -85,43 +104,48 @@ class Adapter(BaseStemAdapter):
             DEFAULT_4STEM_MODEL if req.stems == 4 else DEFAULT_2STEM_MODEL
         )
 
-        separator = Separator(
-            model_file_dir=self._model_dir,
-            output_dir=str(out_dir),
-            output_format="WAV",
-        )
-        separator.load_model(model_filename=model_filename)
-        self._loaded_filenames.add(model_filename)
-        raw_outputs = separator.separate(req.audio_path)
+        separator: Any = None
+        try:
+            separator = Separator(
+                model_file_dir=self._model_dir,
+                output_dir=str(out_dir),
+                output_format="WAV",
+            )
+            separator.load_model(model_filename=model_filename)
+            self._loaded_filenames.add(model_filename)
+            raw_outputs = separator.separate(req.audio_path)
 
-        canonical_stems: dict[str, str] = {}
-        sr = 44100
-        dur = 0.0
-        for raw_item in raw_outputs:
-            raw_path = Path(raw_item)
-            if not raw_path.is_absolute():
-                raw_path = out_dir / raw_path.name
-            if not raw_path.is_file():
-                continue
+            canonical_stems: dict[str, str] = {}
+            sr = 44100
+            dur = 0.0
+            for raw_item in raw_outputs:
+                raw_path = Path(raw_item)
+                if not raw_path.is_absolute():
+                    raw_path = out_dir / raw_path.name
+                if not raw_path.is_file():
+                    continue
 
-            stem_key = _classify_stem_key(raw_path.name) or raw_path.stem.lower()
-            target_path = out_dir / f"{stem_key}.wav"
-            if raw_path.resolve() != target_path.resolve():
-                shutil.move(str(raw_path), str(target_path))
-            canonical_stems[stem_key] = str(target_path)
-            if dur <= 0.0:
-                sr, dur = _probe_wav_meta(target_path)
+                stem_key = _classify_stem_key(raw_path.name) or raw_path.stem.lower()
+                target_path = out_dir / f"{stem_key}.wav"
+                if raw_path.resolve() != target_path.resolve():
+                    shutil.move(str(raw_path), str(target_path))
+                canonical_stems[stem_key] = str(target_path)
+                if dur <= 0.0:
+                    sr, dur = _probe_wav_meta(target_path)
 
-        if not canonical_stems:
-            raise RuntimeError("Audio Separator produced no stem files")
+            if not canonical_stems:
+                raise RuntimeError("Audio Separator produced no stem files")
 
-        return StemSeparationResult(
-            stems=canonical_stems,
-            sample_rate=sr,
-            duration_sec=dur,
-        )
+            return StemSeparationResult(
+                stems=canonical_stems,
+                sample_rate=sr,
+                duration_sec=dur,
+            )
+        finally:
+            separator = None
+            _clear_torch_memory()
 
     def unload(self) -> None:
         self._model_dir = ""
         self._loaded_filenames.clear()
-        gc.collect()
+        _clear_torch_memory()
