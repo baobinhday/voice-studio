@@ -121,8 +121,13 @@ async def _acquire_worker(
     *,
     task_type: Literal["music", "stem", "svc"],
     exclusive: bool = False,
+    job_id: str | None = None,
 ) -> Any:
+    if job_id and not state.provisioner.is_env_ready(driver):
+        state.queue.update_progress(job_id, 0.08, {"stage": "provisioning_env"})
     python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+    if job_id and state.pool.get_loaded_worker(record.id) is None:
+        state.queue.update_progress(job_id, 0.2, {"stage": "loading_model"})
     return await state.pool.acquire(
         model_id=record.id,
         hf_repo_id=record.hf_repo_id,
@@ -281,9 +286,9 @@ async def run_music_generate_pipeline(
 
     async def _run() -> dict[str, Any]:
         jid = job_ref.get("id")
-        if jid:
-            state.queue.update_progress(jid, 0.1, {"stage": "loading_model"})
-        worker = await _acquire_worker(state, record, driver, task_type="music", exclusive=True)
+        worker = await _acquire_worker(
+            state, record, driver, task_type="music", exclusive=True, job_id=jid
+        )
         if jid:
             state.queue.update_progress(jid, 0.35, {"stage": "generating_audio"})
 
@@ -392,9 +397,9 @@ async def run_music_cover_pipeline(
             prepared_src = await asyncio.to_thread(ensure_wav_input, src_path, tmp_wav)
             dur = get_wav_duration_sec(prepared_src)
 
-            if jid:
-                state.queue.update_progress(jid, 0.2, {"stage": "loading_model"})
-            worker = await _acquire_worker(state, record, driver, task_type="music", exclusive=True)
+            worker = await _acquire_worker(
+                state, record, driver, task_type="music", exclusive=True, job_id=jid
+            )
             if jid:
                 state.queue.update_progress(jid, 0.4, {"stage": "generating_audio"})
 
@@ -421,6 +426,8 @@ async def run_music_cover_pipeline(
                 timeout=900.0,
             )
 
+            if jid:
+                state.queue.update_progress(jid, 0.9, {"stage": "saving"})
             fallback_title = (
                 f"{parent_row.title} (Cover)"
                 if parent_row
@@ -497,9 +504,9 @@ async def run_music_repaint_pipeline(
 
     async def _run() -> dict[str, Any]:
         jid = job_ref.get("id")
-        if jid:
-            state.queue.update_progress(jid, 0.15, {"stage": "loading_model"})
-        worker = await _acquire_worker(state, record, driver, task_type="music", exclusive=True)
+        worker = await _acquire_worker(
+            state, record, driver, task_type="music", exclusive=True, job_id=jid
+        )
         if jid:
             state.queue.update_progress(jid, 0.4, {"stage": "repainting"})
 
@@ -526,6 +533,8 @@ async def run_music_repaint_pipeline(
             timeout=900.0,
         )
 
+        if jid:
+            state.queue.update_progress(jid, 0.9, {"stage": "saving"})
         resolved_title = _derive_track_title(
             title or f"{parent_row.title} (Repaint)",
             effective_tags,
@@ -605,9 +614,9 @@ async def run_music_stems_pipeline(
                 state.queue.update_progress(jid, 0.1, {"stage": "preparing_audio"})
             prepared = await asyncio.to_thread(ensure_wav_input, src_path, tmp_wav)
 
+            worker = await _acquire_worker(state, record, driver, task_type="stem", job_id=jid)
             if jid:
-                state.queue.update_progress(jid, 0.25, {"stage": "separating_stems"})
-            worker = await _acquire_worker(state, record, driver, task_type="stem")
+                state.queue.update_progress(jid, 0.35, {"stage": "separating_stems"})
             res = await worker.call(
                 "separate_stems",
                 {
@@ -736,12 +745,16 @@ async def run_music_voice_swap_pipeline(
 
             if vocal_path is None or instrumental_path is None:
                 if jid:
-                    state.queue.update_progress(jid, 0.15, {"stage": "separating_stems"})
+                    state.queue.update_progress(jid, 0.1, {"stage": "preparing_audio"})
                 prepared = await asyncio.to_thread(ensure_wav_input, src_path, tmp_src_wav)
                 stems_dir = state.settings.outputs_dir / (
                     f"stems_{parent_row.id[:12]}" if parent_row else f"stems_{new_track_id[:12]}"
                 )
-                stem_worker = await _acquire_worker(state, stem_record, stem_driver, task_type="stem")
+                stem_worker = await _acquire_worker(
+                    state, stem_record, stem_driver, task_type="stem", job_id=jid
+                )
+                if jid:
+                    state.queue.update_progress(jid, 0.25, {"stage": "separating_stems"})
                 try:
                     stem_res = await stem_worker.call(
                         "separate_stems",
@@ -772,9 +785,11 @@ async def run_music_voice_swap_pipeline(
             if not vocal_path.is_file() or not instrumental_path.is_file():
                 raise RuntimeError("Failed to obtain separated vocal and instrumental stems")
 
+            svc_worker = await _acquire_worker(
+                state, svc_record, svc_driver, task_type="svc", job_id=jid
+            )
             if jid:
-                state.queue.update_progress(jid, 0.5, {"stage": "converting_vocal"})
-            svc_worker = await _acquire_worker(state, svc_record, svc_driver, task_type="svc")
+                state.queue.update_progress(jid, 0.55, {"stage": "converting_vocal"})
             try:
                 await svc_worker.call(
                     "convert_voice",

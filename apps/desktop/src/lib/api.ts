@@ -704,6 +704,54 @@ const PRODUCTION_JOB_TYPES = new Set<ProductionJobType>([
   "music_voice_swap",
 ]);
 
+const MUSIC_JOB_TYPES = new Set<ProductionJobType>([
+  "music_generate",
+  "music_cover",
+  "music_repaint",
+  "music_stems",
+  "music_voice_swap",
+]);
+
+function musicJobTitleKey(jobType: ProductionJobType) {
+  switch (jobType) {
+    case "music_cover":
+      return "musicStageTitleCover" as const;
+    case "music_repaint":
+      return "musicStageTitleRepaint" as const;
+    case "music_stems":
+      return "musicStageTitleStems" as const;
+    case "music_voice_swap":
+      return "musicStageTitleVoiceSwap" as const;
+    default:
+      return "musicStageTitleCreate" as const;
+  }
+}
+
+function musicStageDescKey(stage: string) {
+  switch (stage) {
+    case "provisioning_env":
+      return "musicStageProvisioning" as const;
+    case "preparing_audio":
+      return "musicStagePreparingAudio" as const;
+    case "loading_model":
+      return "musicStageLoadingModel" as const;
+    case "generating_audio":
+      return "musicStageGenerating" as const;
+    case "repainting":
+      return "musicStageRepainting" as const;
+    case "separating_stems":
+      return "musicStageSeparatingStems" as const;
+    case "converting_vocal":
+      return "musicStageConvertingVocal" as const;
+    case "mixing":
+      return "musicStageMixing" as const;
+    case "saving":
+      return "musicStageSaving" as const;
+    default:
+      return "musicStageStarting" as const;
+  }
+}
+
 export interface ProductionJobProgress {
   jobId: string;
   jobType: ProductionJobType;
@@ -1455,6 +1503,7 @@ export function useEngineEvents() {
       .catch(() => {});
 
     const es = new EventSource(`${baseUrl}/api/v1/events`);
+    const musicToasts = new Map<string, { toastId: string; stage: string }>();
 
     es.addEventListener("pool.status", () => {
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
@@ -1556,7 +1605,8 @@ export function useEngineEvents() {
           }
         } else if (job && PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
           const prodType = job.job_type as ProductionJobType;
-          if (job.status === "running" || job.status === "queued") {
+          const isRunning = job.status === "running" || job.status === "queued";
+          if (isRunning) {
             useProductionProgressStore.getState().setJob({
               jobId: job.id,
               jobType: prodType,
@@ -1570,6 +1620,38 @@ export function useEngineEvents() {
             });
           } else {
             useProductionProgressStore.getState().clearJob(prodType);
+          }
+
+          if (MUSIC_JOB_TYPES.has(prodType)) {
+            if (isRunning) {
+              const stageKey = job.meta?.stage ?? "";
+              const title = translate(musicJobTitleKey(prodType));
+              const description = translate(musicStageDescKey(stageKey));
+              const existing = musicToasts.get(job.id);
+              if (!existing) {
+                const toastId = toast(title, {
+                  description,
+                  isLoading: true,
+                  timeout: 0,
+                  variant: "accent",
+                });
+                musicToasts.set(job.id, { toastId, stage: stageKey });
+              } else if (existing.stage !== stageKey) {
+                toast.update(existing.toastId, title, {
+                  description,
+                  isLoading: true,
+                  timeout: 0,
+                  variant: "accent",
+                });
+                existing.stage = stageKey;
+              }
+            } else {
+              const existing = musicToasts.get(job.id);
+              if (existing) {
+                toast.close(existing.toastId);
+                musicToasts.delete(job.id);
+              }
+            }
           }
         }
       } catch {
@@ -1648,6 +1730,10 @@ export function useEngineEvents() {
     });
 
     return () => {
+      for (const entry of musicToasts.values()) {
+        toast.close(entry.toastId);
+      }
+      musicToasts.clear();
       es.close();
     };
   }, [baseUrl, clearProgress, queryClient, setProgress]);

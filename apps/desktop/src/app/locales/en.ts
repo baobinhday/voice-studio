@@ -841,6 +841,22 @@ export const enDict = {
   toastDownloadCancelled: "Download cancelled",
   navBarDownloadsTitle: "Downloads",
   navBarOpenModelsBtn: "Open Model Hub",
+
+  musicStageTitleCreate: "Creating song",
+  musicStageTitleCover: "Creating cover",
+  musicStageTitleRepaint: "Updating section",
+  musicStageTitleStems: "Splitting stems",
+  musicStageTitleVoiceSwap: "Swapping singing voice",
+  musicStageStarting: "Starting your music task...",
+  musicStageProvisioning: "Setting up the music engine (first time only)...",
+  musicStagePreparingAudio: "Preparing your audio...",
+  musicStageLoadingModel: "Warming up the music model...",
+  musicStageGenerating: "Composing melody and arrangement...",
+  musicStageRepainting: "Rebuilding the selected section...",
+  musicStageSeparatingStems: "Separating vocals and instruments...",
+  musicStageConvertingVocal: "Applying the target singing voice...",
+  musicStageMixing: "Mixing vocals and backing track...",
+  musicStageSaving: "Finalizing and saving your track...",
 } as const;
 
 export type DictKey = keyof typeof enDict;

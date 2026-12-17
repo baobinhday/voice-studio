@@ -828,3 +828,32 @@ async def test_download_pause_resume_and_cancel_routes(
             assert not any(
                 d["repo_id"] == "org/demo-cancel" for d in final_downloads.json()["downloads"]
             )
+
+
+def test_ace_step_prepare_project_root_links_checkpoints(tmp_path: Path) -> None:
+    import importlib.util
+
+    hf_ace = tmp_path / "hf_ace"
+    for sub in ("acestep-v15-turbo", "vae", "Qwen3-Embedding-0.6B", "acestep-5Hz-lm-1.7B"):
+        sub_dir = hf_ace / sub
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        (sub_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_adapter_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    project_root, ckpt_root, ckpt_link, tmp_dir = mod._prepare_project_root(hf_ace)
+    try:
+        assert (project_root / "checkpoints" / "acestep-v15-turbo" / "config.json").is_file()
+        resolved_ckpt, dit_name, lm_name = mod._resolve_checkpoint_layout(project_root)
+        assert resolved_ckpt == ckpt_root
+        assert dit_name == "acestep-v15-turbo"
+        assert lm_name == "acestep-5Hz-lm-1.7B"
+    finally:
+        mod._cleanup_workspace(ckpt_link, tmp_dir)
+
+    assert not project_root.exists()
+    assert (hf_ace / "acestep-v15-turbo" / "config.json").is_file()

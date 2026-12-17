@@ -37,7 +37,6 @@ import {
   formatBytes,
   generateMusicTrack,
   swapMusicVoice,
-  useProductionProgressStore,
 } from "../../lib/api";
 
 const GENRE_CHIPS = [
@@ -98,7 +97,6 @@ export function MusicComposerPanel({
 }: MusicComposerPanelProps) {
   const { locale, t } = useT();
   const queryClient = useQueryClient();
-  const prodActive = useProductionProgressStore((s) => s.active);
 
   // Create state
   const [customMode, setCustomMode] = useState(false);
@@ -234,9 +232,6 @@ export function MusicComposerPanel({
   const insertLyricTag = (tag: string) => {
     setLyrics((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${tag}\n` : `${tag}\n`));
   };
-
-  const activeJob =
-    prodActive.music_generate ?? prodActive.music_cover ?? prodActive.music_voice_swap;
 
   return (
     <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface-secondary/35 lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
@@ -557,11 +552,7 @@ export function MusicComposerPanel({
                   onPress={() => generateMut.mutate()}
                 >
                   <Sparkles className="h-4 w-4" />
-                  {generateMut.isPending
-                    ? activeJob?.stage
-                      ? `${t("musicGeneratingBtn")} (${activeJob.stage})`
-                      : t("musicGeneratingBtn")
-                    : t("musicGenerateBtn")}
+                  {generateMut.isPending ? t("musicGeneratingBtn") : t("musicGenerateBtn")}
                 </Button>
               </>
             )}
