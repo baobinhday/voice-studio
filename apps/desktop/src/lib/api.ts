@@ -1017,6 +1017,8 @@ export function fetchMusicTracks(): Promise<{ tracks: MusicTrackItem[] }> {
   return apiFetch<{ tracks: MusicTrackItem[] }>("/api/v1/music/tracks");
 }
 
+export type MusicVocalStyle = "auto" | "male" | "female" | "duet" | "choir";
+
 export function generateMusicTrack(payload: {
   model_id?: string | null;
   title?: string | null;
@@ -1030,6 +1032,7 @@ export function generateMusicTrack(payload: {
   duration_sec?: number | null;
   seed?: number | null;
   use_lm_planner?: boolean;
+  vocal_style?: MusicVocalStyle | null;
 }): Promise<{ job_id: string; track: MusicTrackItem }> {
   return apiFetch("/api/v1/music/generate", {
     method: "POST",
@@ -1048,6 +1051,7 @@ export async function coverMusicTrack(payload: {
   instrumental?: boolean;
   language?: string | null;
   seed?: number | null;
+  vocal_style?: MusicVocalStyle | null;
 }): Promise<{ job_id: string; track: MusicTrackItem }> {
   const baseUrl = await getEngineBaseUrl();
   const form = new FormData();
@@ -1062,6 +1066,9 @@ export async function coverMusicTrack(payload: {
   form.append("instrumental", String(Boolean(payload.instrumental)));
   if (payload.language) form.append("language", payload.language);
   if (payload.seed !== null && payload.seed !== undefined) form.append("seed", String(payload.seed));
+  if (payload.vocal_style && payload.vocal_style !== "auto") {
+    form.append("vocal_style", payload.vocal_style);
+  }
   if (payload.file) form.append("file", payload.file, payload.file.name);
 
   const res = await fetch(`${baseUrl}/api/v1/music/cover`, { method: "POST", body: form });

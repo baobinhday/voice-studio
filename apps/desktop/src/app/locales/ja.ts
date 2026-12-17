@@ -878,4 +878,11 @@ export const jaDict: LocaleDict = {
   musicDurationCapHint: "この端末の上限: {max}（RAM {ram}）",
   musicDurationAutoCappedHint:
     "歌詞の推定時間（約 {est}）はメモリ保護のため {max} に制限されます。",
+
+  musicVocalStyleLabel: "ボーカル / 声質",
+  musicVocalStyleAuto: "自動",
+  musicVocalStyleMale: "男性ボーカル",
+  musicVocalStyleFemale: "女性ボーカル",
+  musicVocalStyleDuet: "男女デュエット",
+  musicVocalStyleChoir: "合唱 / クワイア",
 };

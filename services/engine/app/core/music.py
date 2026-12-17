@@ -267,6 +267,31 @@ _GIB = 1024**3
 _LONG_SECTION_TAGS = ("intro", "outro", "instrumental", "solo", "interlude")
 _SHORT_SECTION_TAGS = ("verse", "chorus", "bridge", "pre-chorus", "hook")
 
+VOCAL_STYLE_TAGS: dict[str, str] = {
+    "male": "male lead vocal",
+    "female": "female lead vocal",
+    "duet": "male and female duet vocals",
+    "choir": "choir, layered group vocals",
+}
+
+
+def apply_vocal_style_tags(
+    text: str,
+    vocal_style: str | None,
+    *,
+    instrumental: bool = False,
+) -> str:
+    """Append the normalized vocal style tag to prompt/style_tags when applicable."""
+    if instrumental or not vocal_style:
+        return text
+    tag = VOCAL_STYLE_TAGS.get(vocal_style.strip().lower())
+    if not tag:
+        return text
+    trimmed = text.strip()
+    if tag.lower() in trimmed.lower():
+        return text
+    return f"{trimmed}, {tag}" if trimmed else tag
+
 
 def compute_max_music_duration_sec(hardware: Any, driver_id: str = "") -> int:
     """Compute hardware- and model-aware maximum music duration (seconds)."""
@@ -310,11 +335,11 @@ def estimate_lyrics_duration_sec(
     has_intro_or_outro = False
     for raw_tag in re.findall(r"\[([^\]]+)\]", lyrics.lower()):
         if any(tok in raw_tag for tok in _LONG_SECTION_TAGS):
-            tag_sec += 8.0
+            tag_sec += 10.0
             if "intro" in raw_tag or "outro" in raw_tag:
                 has_intro_or_outro = True
         elif any(tok in raw_tag for tok in _SHORT_SECTION_TAGS):
-            tag_sec += 2.5
+            tag_sec += 3.0
 
     lyric_lines: list[str] = []
     total_units = 0
@@ -332,12 +357,12 @@ def estimate_lyrics_duration_sec(
         return default_sec
 
     effective_bpm = max(50, min(200, int(bpm))) if bpm else 100
-    words_per_sec = max(1.4, min(3.4, 2.1 * (effective_bpm / 100.0)))
+    words_per_sec = max(0.9, min(2.6, 1.35 * (effective_bpm / 100.0)))
     vocal_sec = max(
         total_units / words_per_sec,
-        len(lyric_lines) * (2.6 * (100.0 / effective_bpm)),
+        len(lyric_lines) * (4.0 * (100.0 / effective_bpm)),
     )
-    cushion_sec = 0.0 if has_intro_or_outro else 8.0
+    cushion_sec = 0.0 if has_intro_or_outro else 10.0
     raw_sec = tag_sec + vocal_sec + cushion_sec
     rounded = math.ceil(raw_sec / 5.0) * 5.0
     return float(max(floor_sec, min(max_sec, rounded)))
@@ -358,6 +383,7 @@ async def run_music_generate_pipeline(
     duration_sec: float | None = None,
     seed: int | None = None,
     use_lm_planner: bool = False,
+    vocal_style: str | None = None,
 ) -> dict[str, Any]:
     """Generate an original music track (Simple, Custom, or Instrumental) via an isolated worker."""
     req_caps: tuple[str, ...] = ("instrumental",) if instrumental else ()
@@ -380,6 +406,23 @@ async def run_music_generate_pipeline(
     else:
         effective_duration = float(duration_sec)
 
+    if style_tags.strip():
+        effective_style_tags = apply_vocal_style_tags(
+            style_tags, vocal_style, instrumental=instrumental
+        )
+        effective_prompt = prompt
+    elif prompt.strip():
+        tagged_prompt = apply_vocal_style_tags(
+            prompt, vocal_style, instrumental=instrumental
+        )
+        effective_prompt = tagged_prompt
+        effective_style_tags = tagged_prompt
+    else:
+        effective_prompt = prompt
+        effective_style_tags = apply_vocal_style_tags(
+            style_tags, vocal_style, instrumental=instrumental
+        )
+
     track_id = str(uuid4())
     out_wav = state.settings.outputs_dir / f"music_{track_id[:12]}.wav"
     job_ref: dict[str, str] = {}
@@ -396,9 +439,9 @@ async def run_music_generate_pipeline(
             "generate_music",
             {
                 "mode": "create",
-                "prompt": prompt,
+                "prompt": effective_prompt,
                 "lyrics": lyrics,
-                "style_tags": style_tags,
+                "style_tags": effective_style_tags,
                 "instrumental": instrumental,
                 "language": language,
                 "bpm": bpm,
@@ -414,7 +457,7 @@ async def run_music_generate_pipeline(
             state.queue.update_progress(jid, 0.9, {"stage": "saving"})
 
         resolved_lyrics = str(res.get("lyrics") or lyrics)
-        resolved_tags = str(res.get("style_tags") or style_tags)
+        resolved_tags = str(res.get("style_tags") or effective_style_tags)
         resolved_title = _derive_track_title(title or res.get("title"), prompt, resolved_tags, "create")
         resolved_dur = float(res.get("duration_sec") or 0.0)
         if resolved_dur <= 0.0 and out_wav.is_file():
@@ -460,6 +503,7 @@ async def run_music_cover_pipeline(
     instrumental: bool = False,
     language: str | None = None,
     seed: int | None = None,
+    vocal_style: str | None = None,
 ) -> dict[str, Any]:
     """Create a genre-transferred cover/remix preserving melody from source track or uploaded audio."""
     record, driver = await resolve_capable_model(
@@ -509,12 +553,15 @@ async def run_music_cover_pipeline(
                 if lyrics.strip()
                 else (parent_row.lyrics if parent_row is not None and not instrumental else "")
             )
+            effective_style_tags = apply_vocal_style_tags(
+                style_tags, vocal_style, instrumental=instrumental
+            )
             res = await worker.call(
                 "generate_music",
                 {
                     "mode": "cover",
-                    "prompt": style_tags,
-                    "style_tags": style_tags,
+                    "prompt": effective_style_tags,
+                    "style_tags": effective_style_tags,
                     "lyrics": effective_lyrics,
                     "instrumental": instrumental,
                     "language": language,
@@ -534,7 +581,8 @@ async def run_music_cover_pipeline(
                 if parent_row
                 else (source_label or "Music Cover")
             )
-            resolved_title = _derive_track_title(title or fallback_title, style_tags, style_tags, "cover")
+            resolved_tags = str(res.get("style_tags") or effective_style_tags)
+            resolved_title = _derive_track_title(title or fallback_title, style_tags, resolved_tags, "cover")
             track = await _persist_music_track(
                 state,
                 track_id=track_id,
@@ -544,7 +592,7 @@ async def run_music_cover_pipeline(
                 model_id=record.id,
                 prompt=style_tags,
                 lyrics=str(res.get("lyrics") or effective_lyrics),
-                style_tags=str(res.get("style_tags") or style_tags),
+                style_tags=resolved_tags,
                 instrumental=instrumental,
                 language=language,
                 bpm=res.get("bpm"),

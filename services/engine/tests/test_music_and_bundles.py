@@ -1751,6 +1751,34 @@ def test_compute_max_music_duration_and_lyrics_estimator() -> None:
     assert estimate_lyrics_duration_sec(long_song, max_sec=240) == 240.0
     assert estimate_lyrics_duration_sec(long_song, max_sec=180) == 180.0
 
+    # Calibrated singing pace: 20-line ballad (~160 words) at 90 BPM should estimate ~2:20-3:05
+    ballad_20 = "\n".join(
+        ["[Intro]", "[Verse]"]
+        + ["Chiều nay mưa rơi nhẹ trên phố vắng" for _ in range(10)]
+        + ["[Chorus]"]
+        + ["Hát lên đi cho gió cuốn mây trôi" for _ in range(10)]
+        + ["[Outro]"]
+    )
+    ballad_est = estimate_lyrics_duration_sec(ballad_20, bpm=90, max_sec=240)
+    assert 140.0 <= ballad_est <= 185.0
+
+
+def test_apply_vocal_style_tags() -> None:
+    """Verify vocal style tag injection across male/female/duet/choir/auto/instrumental."""
+    from app.core.music import apply_vocal_style_tags
+
+    assert apply_vocal_style_tags("V-Pop ballad", "auto") == "V-Pop ballad"
+    assert apply_vocal_style_tags("V-Pop ballad", None) == "V-Pop ballad"
+    assert apply_vocal_style_tags("V-Pop ballad", "male") == "V-Pop ballad, male lead vocal"
+    assert apply_vocal_style_tags("V-Pop ballad", "female") == "V-Pop ballad, female lead vocal"
+    assert apply_vocal_style_tags("V-Pop ballad", "duet") == "V-Pop ballad, male and female duet vocals"
+    assert apply_vocal_style_tags("V-Pop ballad", "choir") == "V-Pop ballad, choir, layered group vocals"
+    assert apply_vocal_style_tags("V-Pop ballad", "duet", instrumental=True) == "V-Pop ballad"
+    assert (
+        apply_vocal_style_tags("V-Pop, male and female duet vocals", "duet")
+        == "V-Pop, male and female duet vocals"
+    )
+
 
 @pytest.mark.asyncio
 async def test_music_generate_auto_duration_resolves_for_worker(
@@ -1826,8 +1854,11 @@ async def test_music_generate_auto_duration_resolves_for_worker(
                     "instrumental": False,
                     "bpm": 92,
                     "duration_sec": None,
+                    "vocal_style": "duet",
                 },
             )
             assert resp.status_code == 200
             assert captured_params["duration_sec"] == expected
+            assert captured_params["style_tags"] == "Acoustic ballad, male and female duet vocals"
             assert resp.json()["track"]["duration_sec"] == expected
+            assert resp.json()["track"]["style_tags"] == "Acoustic ballad, male and female duet vocals"

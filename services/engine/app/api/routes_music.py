@@ -43,6 +43,7 @@ class MusicGenerateRequest(BaseModel):
     duration_sec: float | None = Field(default=None, ge=10.0, le=360.0)
     seed: int | None = None
     use_lm_planner: bool = False
+    vocal_style: Literal["auto", "male", "female", "duet", "choir"] | None = None
 
 
 class MusicRepaintRequest(BaseModel):
@@ -254,6 +255,7 @@ async def generate_music(payload: MusicGenerateRequest, request: Request) -> dic
             duration_sec=payload.duration_sec,
             seed=payload.seed,
             use_lm_planner=payload.use_lm_planner,
+            vocal_style=payload.vocal_style,
         )
     except _HANDLED_MUSIC_ERRORS as exc:
         _raise_music_http_error(exc)
@@ -272,6 +274,7 @@ async def cover_music(
     instrumental: Annotated[bool, Form()] = False,
     language: Annotated[str | None, Form()] = None,
     seed: Annotated[int | None, Form()] = None,
+    vocal_style: Annotated[str | None, Form()] = None,
     file: Annotated[UploadFile | None, File()] = None,
 ) -> dict[str, object]:
     """Create a Cover / Remix from an existing track or uploaded audio."""
@@ -297,6 +300,7 @@ async def cover_music(
             instrumental=instrumental,
             language=language or None,
             seed=seed,
+            vocal_style=vocal_style,
         )
     except _HANDLED_MUSIC_ERRORS as exc:
         _raise_music_http_error(exc)

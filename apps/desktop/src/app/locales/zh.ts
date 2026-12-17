@@ -877,4 +877,11 @@ export const zhDict: LocaleDict = {
   musicDurationAutoOption: "自动（约 {duration}）",
   musicDurationCapHint: "当前设备上限 {max}（{ram} 内存）",
   musicDurationAutoCappedHint: "歌词预估约 {est}，已自动限制为 {max} 以防内存溢出。",
+
+  musicVocalStyleLabel: "演唱声部 / 人声",
+  musicVocalStyleAuto: "自动",
+  musicVocalStyleMale: "男声独唱",
+  musicVocalStyleFemale: "女声独唱",
+  musicVocalStyleDuet: "男女对唱",
+  musicVocalStyleChoir: "合唱 / 齐唱",
 };

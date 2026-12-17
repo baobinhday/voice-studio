@@ -36,6 +36,7 @@ import {
   type InstalledModel,
   MissingModelsError,
   type MusicTrackItem,
+  type MusicVocalStyle,
   type SystemStatus,
   type VoiceProfile,
   apiFetch,
@@ -65,6 +66,21 @@ const GENRE_CHIPS = [
 ] as const;
 
 const LYRIC_TAGS = ["[Intro]", "[Verse]", "[Chorus]", "[Bridge]", "[Outro]"] as const;
+
+const DUET_LYRIC_TAGS = [
+  "[Verse - Male]",
+  "[Verse - Female]",
+  "[Chorus - Duet]",
+  "[Bridge - Duet]",
+] as const;
+
+const VOCAL_STYLE_OPTIONS: ReadonlyArray<{ id: MusicVocalStyle; labelKey: string }> = [
+  { id: "auto", labelKey: "musicVocalStyleAuto" },
+  { id: "male", labelKey: "musicVocalStyleMale" },
+  { id: "female", labelKey: "musicVocalStyleFemale" },
+  { id: "duet", labelKey: "musicVocalStyleDuet" },
+  { id: "choir", labelKey: "musicVocalStyleChoir" },
+];
 
 export type ComposerTab = "create" | "cover" | "voice_swap";
 
@@ -128,6 +144,7 @@ export function MusicComposerPanel({
   const [title, setTitle] = useState("");
   const [durationChoice, setDurationChoice] = useState<"auto" | number>("auto");
   const [language, setLanguage] = useState("vi");
+  const [vocalStyle, setVocalStyle] = useState<MusicVocalStyle>("auto");
   const [bpm, setBpm] = useState("");
   const [musicalKey, setMusicalKey] = useState("");
   const [seedInput, setSeedInput] = useState("");
@@ -139,6 +156,7 @@ export function MusicComposerPanel({
   const [coverLyrics, setCoverLyrics] = useState("");
   const [coverStrength, setCoverStrength] = useState(0.65);
   const [coverInstrumental, setCoverInstrumental] = useState(false);
+  const [coverVocalStyle, setCoverVocalStyle] = useState<MusicVocalStyle>("auto");
 
   // Voice Swap state
   const swapFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -191,6 +209,14 @@ export function MusicComposerPanel({
   );
   const totalRamBytes =
     systemStatus?.hardware?.total_ram_bytes ?? systemStatus?.memory?.total_bytes ?? 0;
+  const autoDurationLabel = t("musicDurationAutoOption").replace(
+    "{duration}",
+    formatDurationClock(autoEstimate.seconds),
+  );
+  const selectedDurationLabel =
+    effectiveDurationChoice === "auto"
+      ? autoDurationLabel
+      : formatDurationPresetLabel(effectiveDurationChoice);
 
   const willUseLm = !customMode && !effectiveInstrumental && useLmPlanner;
   const createExtraBytes =
@@ -281,6 +307,7 @@ export function MusicComposerPanel({
         duration_sec: effectiveDurationChoice === "auto" ? null : effectiveDurationChoice,
         seed: parsedSeed !== null && Number.isFinite(parsedSeed) ? parsedSeed : null,
         use_lm_planner: !customMode && !effectiveInstrumental && useLmPlanner,
+        vocal_style: effectiveInstrumental || vocalStyle === "auto" ? null : vocalStyle,
       });
     },
     onSuccess: (res) => {
@@ -301,6 +328,7 @@ export function MusicComposerPanel({
         cover_strength: coverStrength,
         instrumental: coverInstrumental,
         language: coverInstrumental ? null : language || null,
+        vocal_style: coverInstrumental || coverVocalStyle === "auto" ? null : coverVocalStyle,
       }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["music-tracks"] });
@@ -340,8 +368,13 @@ export function MusicComposerPanel({
     setCoverStyleTags((prev) => (prev.trim() ? `${prev.trim()}, ${chip}` : chip));
   };
 
-  const insertLyricTag = (tag: string) => {
-    setLyrics((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${tag}\n` : `${tag}\n`));
+  const insertLyricTag = (tag: string, target: "create" | "cover" = "create") => {
+    const updater = (prev: string) => (prev.trim() ? `${prev.trimEnd()}\n\n${tag}\n` : `${tag}\n`);
+    if (target === "cover") {
+      setCoverLyrics(updater);
+      return;
+    }
+    setLyrics(updater);
   };
 
   return (
@@ -545,12 +578,15 @@ export function MusicComposerPanel({
                             <button
                               key={tag}
                               type="button"
-                              onClick={() => insertLyricTag(tag)}
+                              onClick={() => insertLyricTag(tag, "create")}
                               className="rounded-md border border-separator bg-surface-secondary/60 px-2 py-0.5 font-mono text-[11px] text-muted transition-colors hover:border-accent/60 hover:bg-surface-secondary hover:text-foreground"
                             >
                               {tag}
                             </button>
                           ))}
+                          {vocalStyle === "duet" && (
+                            <DuetLyricTagButtons onInsert={(tag) => insertLyricTag(tag, "create")} />
+                          )}
                         </div>
                         <TextArea
                           id="music-lyrics"
@@ -619,22 +655,13 @@ export function MusicComposerPanel({
                     >
                       <Label>{t("musicDurationLabel")}</Label>
                       <Select.Trigger>
-                        <Select.Value />
+                        <Select.Value>{() => selectedDurationLabel}</Select.Value>
                         <Select.Indicator />
                       </Select.Trigger>
                       <Select.Popover>
                         <ListBox>
-                          <ListBox.Item
-                            id="auto"
-                            textValue={t("musicDurationAutoOption").replace(
-                              "{duration}",
-                              formatDurationClock(autoEstimate.seconds),
-                            )}
-                          >
-                            {t("musicDurationAutoOption").replace(
-                              "{duration}",
-                              formatDurationClock(autoEstimate.seconds),
-                            )}
+                          <ListBox.Item id="auto" textValue={autoDurationLabel}>
+                            {autoDurationLabel}
                             <ListBox.ItemIndicator />
                           </ListBox.Item>
                           {availableDurationPresets.map((sec) => {
@@ -700,6 +727,12 @@ export function MusicComposerPanel({
                         .replace("{max}", formatDurationShort(maxDurationSec))}
                     </p>
                   )}
+
+                  <VocalStyleSelect
+                    value={vocalStyle}
+                    isDisabled={effectiveInstrumental}
+                    onChange={setVocalStyle}
+                  />
                 </div>
 
                 <MemoryGuardBanner assessment={createAssessment} compact />
@@ -806,9 +839,20 @@ export function MusicComposerPanel({
                     </Switch.Content>
                   </Switch>
 
+                  <VocalStyleSelect
+                    value={coverVocalStyle}
+                    isDisabled={coverInstrumental}
+                    onChange={setCoverVocalStyle}
+                  />
+
                   {!coverInstrumental && (
                     <div className="flex flex-col gap-2">
                       <Label htmlFor="music-cover-lyrics">{t("musicCoverLyricsOptional")}</Label>
+                      {coverVocalStyle === "duet" && (
+                        <div className="flex flex-wrap gap-1.5">
+                          <DuetLyricTagButtons onInsert={(tag) => insertLyricTag(tag, "cover")} />
+                        </div>
+                      )}
                       <TextArea
                         id="music-cover-lyrics"
                         fullWidth
@@ -1002,6 +1046,66 @@ export function MusicComposerPanel({
         }}
       />
     </aside>
+  );
+}
+
+function VocalStyleSelect({
+  value,
+  isDisabled,
+  onChange,
+}: {
+  value: MusicVocalStyle;
+  isDisabled: boolean;
+  onChange: (next: MusicVocalStyle) => void;
+}) {
+  const { t } = useT();
+  return (
+    <Select
+      fullWidth
+      variant="secondary"
+      aria-label={t("musicVocalStyleLabel")}
+      isDisabled={isDisabled}
+      value={value}
+      onChange={(val) => {
+        if (val) onChange(String(val) as MusicVocalStyle);
+      }}
+    >
+      <Label>{t("musicVocalStyleLabel")}</Label>
+      <Select.Trigger>
+        <Select.Value />
+        <Select.Indicator />
+      </Select.Trigger>
+      <Select.Popover>
+        <ListBox>
+          {VOCAL_STYLE_OPTIONS.map((opt) => {
+            const label = t(opt.labelKey as never);
+            return (
+              <ListBox.Item key={opt.id} id={opt.id} textValue={label}>
+                {label}
+                <ListBox.ItemIndicator />
+              </ListBox.Item>
+            );
+          })}
+        </ListBox>
+      </Select.Popover>
+    </Select>
+  );
+}
+
+function DuetLyricTagButtons({ onInsert }: { onInsert: (tag: string) => void }) {
+  return (
+    <>
+      {DUET_LYRIC_TAGS.map((tag) => (
+        <button
+          key={tag}
+          type="button"
+          onClick={() => onInsert(tag)}
+          className="rounded-md border border-accent/35 bg-accent-soft/40 px-2 py-0.5 font-mono text-[11px] text-accent-soft-foreground transition-colors hover:border-accent"
+        >
+          {tag}
+        </button>
+      ))}
+    </>
   );
 }
 

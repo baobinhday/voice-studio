@@ -887,4 +887,11 @@ export const esDict: LocaleDict = {
   musicDurationCapHint: "Máx. {max} en este equipo ({ram} RAM)",
   musicDurationAutoCappedHint:
     "La duración estimada de la letra (~{est}) se limitó a {max} para proteger la RAM.",
+
+  musicVocalStyleLabel: "Voz / Intérprete",
+  musicVocalStyleAuto: "Auto",
+  musicVocalStyleMale: "Voz masculina",
+  musicVocalStyleFemale: "Voz femenina",
+  musicVocalStyleDuet: "Dúo hombre y mujer",
+  musicVocalStyleChoir: "Coro / Grupo",
 };

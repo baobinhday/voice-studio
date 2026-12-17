@@ -878,4 +878,11 @@ export const koDict: LocaleDict = {
   musicDurationCapHint: "이 기기 최대 {max} ({ram} RAM)",
   musicDurationAutoCappedHint:
     "가사 예상 길이(~{est})가 메모리 보호를 위해 {max}로 제한되었습니다.",
+
+  musicVocalStyleLabel: "보컬 구성 / 성별",
+  musicVocalStyleAuto: "자동",
+  musicVocalStyleMale: "남성 보컬",
+  musicVocalStyleFemale: "여성 보컬",
+  musicVocalStyleDuet: "남녀 듀엣",
+  musicVocalStyleChoir: "합창 / 콰이어",
 };

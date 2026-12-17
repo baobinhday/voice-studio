@@ -904,4 +904,11 @@ export const viDict: LocaleDict = {
   musicDurationCapHint: "Tối đa {max} cho máy này ({ram} RAM)",
   musicDurationAutoCappedHint:
     "Lời dài ước lượng ~{est}, tự giới hạn còn {max} để tránh tràn RAM.",
+
+  musicVocalStyleLabel: "Giọng ca sĩ",
+  musicVocalStyleAuto: "Tự động",
+  musicVocalStyleMale: "Giọng Nam",
+  musicVocalStyleFemale: "Giọng Nữ",
+  musicVocalStyleDuet: "Song ca Nam–Nữ",
+  musicVocalStyleChoir: "Hợp xướng (Choir)",
 };

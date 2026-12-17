@@ -66,12 +66,12 @@ export function estimateLyricsDurationSec(opts: {
   for (const match of tagMatches) {
     const rawTag = match[1] ?? "";
     if (LONG_SECTION_TAGS.some((tok) => rawTag.includes(tok))) {
-      tagSec += 8.0;
+      tagSec += 10.0;
       if (rawTag.includes("intro") || rawTag.includes("outro")) {
         hasIntroOrOutro = true;
       }
     } else if (SHORT_SECTION_TAGS.some((tok) => rawTag.includes(tok))) {
-      tagSec += 2.5;
+      tagSec += 3.0;
     }
   }
 
@@ -92,12 +92,12 @@ export function estimateLyricsDurationSec(opts: {
   }
 
   const effectiveBpm = opts.bpm && opts.bpm > 0 ? Math.max(50, Math.min(200, Math.round(opts.bpm))) : 100;
-  const wordsPerSec = Math.max(1.4, Math.min(3.4, 2.1 * (effectiveBpm / 100.0)));
+  const wordsPerSec = Math.max(0.9, Math.min(2.6, 1.35 * (effectiveBpm / 100.0)));
   const vocalSec = Math.max(
     totalUnits / wordsPerSec,
-    lyricLinesCount * (2.6 * (100.0 / effectiveBpm)),
+    lyricLinesCount * (4.0 * (100.0 / effectiveBpm)),
   );
-  const cushionSec = hasIntroOrOutro ? 0.0 : 8.0;
+  const cushionSec = hasIntroOrOutro ? 0.0 : 10.0;
   const rawSeconds = tagSec + vocalSec + cushionSec;
   const rounded = Math.ceil(rawSeconds / 5.0) * 5.0;
   const clamped = Math.max(floorSec, Math.min(maxSec, rounded));

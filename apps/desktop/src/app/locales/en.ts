@@ -890,6 +890,13 @@ export const enDict = {
   musicDurationAutoOption: "Auto (~{duration})",
   musicDurationCapHint: "Max {max} for this device ({ram} RAM)",
   musicDurationAutoCappedHint: "Lyrics estimate (~{est}) capped to {max} to keep RAM safe.",
+
+  musicVocalStyleLabel: "Singer / Vocal style",
+  musicVocalStyleAuto: "Auto",
+  musicVocalStyleMale: "Male vocal",
+  musicVocalStyleFemale: "Female vocal",
+  musicVocalStyleDuet: "Male & Female Duet",
+  musicVocalStyleChoir: "Choir / Group",
 } as const;
 
 export type DictKey = keyof typeof enDict;
