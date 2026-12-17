@@ -115,8 +115,8 @@ export function MusicPage() {
   });
 
   const voicesQuery = useQuery({
-    queryKey: ["voices"],
-    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices"),
+    queryKey: ["voices", "cloned"],
+    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices?type=cloned"),
   });
 
   const models = modelsQuery.data?.models ?? [];

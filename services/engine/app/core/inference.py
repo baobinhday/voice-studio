@@ -63,13 +63,18 @@ async def resolve_voice_reference(
     state: Any,
     voice_id_or_name: str | None,
 ) -> tuple[VoiceProfile | None, VoiceSample | None]:
-    """Resolve optional voice profile + primary reference sample by ID or name."""
+    """Resolve optional cloned voice profile + primary reference sample by ID or name."""
     if not voice_id_or_name:
         return None, None
     async with state.db.session_factory() as session:
         profile = await session.get(VoiceProfile, voice_id_or_name)
+        if profile is not None and profile.voice_type != "cloned":
+            return None, None
         if profile is None:
-            stmt = select(VoiceProfile).where(VoiceProfile.name == voice_id_or_name)
+            stmt = select(VoiceProfile).where(
+                VoiceProfile.name == voice_id_or_name,
+                VoiceProfile.voice_type == "cloned",
+            )
             profile = (await session.execute(stmt)).scalar_one_or_none()
         if profile is None:
             return None, None
@@ -85,10 +90,21 @@ async def resolve_preset_voice(
     *,
     model_id_or_repo: str | None = None,
 ) -> tuple[ModelRecord | None, str | None]:
-    """Resolve a built-in preset voice (`preset:<id>`, `preset:<model>:<id>`, or bare ID/name)."""
+    """Resolve a built-in preset voice (DB profile UUID, `preset:<id>`, `preset:<model>:<id>`, or ID/name)."""
     raw = voice_id_or_name.strip()
     if not raw:
         return None, None
+
+    # 1. Direct UUID match against persisted preset rows in `voice_profiles`
+    async with state.db.session_factory() as session:
+        direct_profile = await session.get(VoiceProfile, raw)
+        if direct_profile is not None and direct_profile.voice_type == "preset":
+            owner = (
+                await session.get(ModelRecord, direct_profile.source_model_id)
+                if direct_profile.source_model_id
+                else None
+            )
+            return owner, (direct_profile.preset_voice_id or raw)
 
     if raw.startswith("preset:"):
         body = raw.removeprefix("preset:").strip()
@@ -118,20 +134,30 @@ async def resolve_preset_voice(
         if model_id_or_repo:
             presets = await collect_installed_preset_voices(state, model_id_or_repo=model_id_or_repo)
             matched = next(
-                (p for p in presets if str(p["voice_id"]).lower() == body.lower()),
+                (
+                    p
+                    for p in presets
+                    if str(p.get("preset_voice_id") or "").lower() == body.lower()
+                ),
                 None,
             ) or next((p for p in presets if str(p["name"]).lower() == body.lower()), None)
-            return None, str(matched["voice_id"]) if matched is not None else body
+            if matched is not None:
+                return None, str(matched["preset_voice_id"])
+            return None, body
 
         presets = await collect_installed_preset_voices(state)
         matched = next(
-            (p for p in presets if str(p["voice_id"]).lower() == body.lower()),
+            (
+                p
+                for p in presets
+                if str(p.get("preset_voice_id") or "").lower() == body.lower()
+            ),
             None,
         ) or next((p for p in presets if str(p["name"]).lower() == body.lower()), None)
         if matched is not None:
             async with state.db.session_factory() as session:
                 owner = await session.get(ModelRecord, str(matched["model_id"]))
-            return owner, str(matched["voice_id"])
+            return owner, str(matched["preset_voice_id"])
         return None, body
 
     if raw.lower() in {"default", "__default__"}:
@@ -139,7 +165,11 @@ async def resolve_preset_voice(
 
     presets = await collect_installed_preset_voices(state, model_id_or_repo=model_id_or_repo)
     matched = next(
-        (p for p in presets if str(p["voice_id"]).lower() == raw.lower()),
+        (
+            p
+            for p in presets
+            if str(p.get("preset_voice_id") or "").lower() == raw.lower()
+        ),
         None,
     ) or next((p for p in presets if str(p["name"]).lower() == raw.lower()), None)
     if matched is None:
@@ -147,7 +177,7 @@ async def resolve_preset_voice(
 
     async with state.db.session_factory() as session:
         owner = await session.get(ModelRecord, str(matched["model_id"]))
-    return owner, str(matched["voice_id"])
+    return owner, str(matched["preset_voice_id"])
 
 
 async def resolve_effective_driver(state: Any, record: ModelRecord) -> DriverSpec:

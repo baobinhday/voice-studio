@@ -892,4 +892,12 @@ export const koDict: LocaleDict = {
   musicLyricAlignToggle: "정밀 가사 정렬 (5Hz-LM)",
   musicLyricAlignHint:
     "1분 초과 곡에서 자동 활성화됩니다. 오디오 생성 전 각 절과 후렴을 순차 계획해(피크 RAM 증가 없음) 가사 누락을 방지합니다.",
+
+  voicesFilterAll: "전체",
+  voicesFilterCloned: "복제 음성",
+  voicesFilterPreset: "모델 기본",
+  voiceBadgePreset: "기본",
+  voicesFilterModelAll: "모든 TTS 모델",
+  voicesSearchPlaceholder: "음성 검색...",
+  voicesNoMatches: "현재 필터와 일치하는 음성이 없습니다.",
 };

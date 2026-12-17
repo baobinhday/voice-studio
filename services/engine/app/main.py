@@ -32,6 +32,7 @@ from .api.routes_voices import router as voices_router
 from .config import Settings
 from .core.events import EventBus
 from .core.hardware import detect_hardware
+from .core.model_voices import sync_all_installed_model_presets
 from .core.pool import ModelPool
 from .core.queue import PriorityJobQueue
 from .db.database import Database
@@ -160,6 +161,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logging.getLogger(__name__).warning(
                 "Failed to scan local HF_HOME cache on startup", exc_info=True
+            )
+
+        try:
+            synced_presets = await sync_all_installed_model_presets(
+                db=db, settings=cfg, pool=None
+            )
+            if synced_presets:
+                logging.getLogger(__name__).info(
+                    "Synced %d model preset voice(s) into voice_profiles", synced_presets
+                )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Failed to sync model preset voices on startup", exc_info=True
             )
 
         event_bus = EventBus()

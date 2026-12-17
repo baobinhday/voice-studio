@@ -14,7 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
 from ..core.inference import run_stt_pipeline, run_tts_pipeline
-from ..core.model_voices import collect_installed_preset_voices
+from ..core.model_voices import list_voice_profiles_from_db
 from ..core.production import (
     AudiobookChapter,
     DialogueLine,
@@ -109,38 +109,23 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
     @mcp.tool()
     async def list_voices(
         model_id: str | None = None,
+        voice_type: str = "all",
         include_presets: bool = True,
     ) -> dict[str, Any]:
-        """List saved cloned voices and built-in preset voices of installed TTS models."""
+        """List saved cloned voices and built-in preset voices stored in voice_profiles."""
         state = app_getter().state
-        async with state.db.session_factory() as session:
-            profiles = (
-                await session.execute(select(VoiceProfile).order_by(VoiceProfile.created_at.desc()))
-            ).scalars().all()
-            samples = (await session.execute(select(VoiceSample))).scalars().all()
-        counts: dict[str, int] = {}
-        for sample in samples:
-            counts[sample.voice_id] = counts.get(sample.voice_id, 0) + 1
-        cloned_voices = [
-            {
-                "id": p.id,
-                "voice_id": p.id,
-                "type": "cloned",
-                "name": p.name,
-                "language": p.language,
-                "description": p.description,
-                "samples_count": counts.get(p.id, 0),
-                "model_id": p.default_model_id,
-            }
-            for p in profiles
-        ]
-        preset_voices = (
-            await collect_installed_preset_voices(state, model_id_or_repo=model_id)
-            if include_presets
-            else []
+        effective_type = "cloned" if not include_presets else (
+            voice_type if voice_type in {"all", "cloned", "preset"} else "all"
         )
+        all_voices = await list_voice_profiles_from_db(
+            state,
+            voice_type=effective_type,
+            model_id_or_repo=model_id,
+        )
+        cloned_voices = [v for v in all_voices if v.get("type") == "cloned"]
+        preset_voices = [v for v in all_voices if v.get("type") == "preset"]
         return {
-            "voices": [*cloned_voices, *preset_voices],
+            "voices": all_voices,
             "cloned_voices": cloned_voices,
             "preset_voices": preset_voices,
             "cloned_count": len(cloned_voices),

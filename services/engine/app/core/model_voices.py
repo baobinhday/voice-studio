@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from ..config import Settings
-from ..db.models import ModelRecord, SettingRecord
+from ..db.models import ModelRecord, SettingRecord, VoiceProfile, VoiceSample
 from .pool import ModelPool
 
 _KOKORO_LANG_MAP: dict[str, tuple[str, str]] = {
@@ -799,18 +799,7 @@ def normalize_model_voice(
     if clean_desc == display_name:
         clean_desc = ""
 
-    preview_audio_url: str | None = None
-    preview_cached = False
-    bundled = find_bundled_voice_sample(record, settings, vid)
-    if bundled is not None:
-        preview_cached = True
-        preview_audio_url = f"/api/v1/models/{record.id}/voices/bundled?voice_id={quote(vid, safe='')}"
-    else:
-        cache_key = voice_preview_cache_key(record.hf_repo_id, vid)
-        cached_wav = voice_preview_cache_dir(settings) / f"{cache_key}.wav"
-        if cached_wav.is_file() and cached_wav.stat().st_size > 44:
-            preview_cached = True
-            preview_audio_url = f"/api/v1/models/voice-previews/{cache_key}"
+    preview_audio_url, preview_cached = compute_preset_preview_info(record, settings, vid)
 
     return {
         "id": vid,
@@ -829,6 +818,23 @@ def normalize_model_voice(
     }
 
 
+def compute_preset_preview_info(
+    record: ModelRecord,
+    settings: Settings,
+    raw_vid: str,
+) -> tuple[str | None, bool]:
+    """Compute preview WAV URL and cache status for a model preset voice ID."""
+    bundled = find_bundled_voice_sample(record, settings, raw_vid)
+    if bundled is not None:
+        return f"/api/v1/models/{record.id}/voices/bundled?voice_id={quote(raw_vid, safe='')}", True
+
+    cache_key = voice_preview_cache_key(record.hf_repo_id, raw_vid)
+    cached_wav = voice_preview_cache_dir(settings) / f"{cache_key}.wav"
+    if cached_wav.is_file() and cached_wav.stat().st_size > 44:
+        return f"/api/v1/models/voice-previews/{cache_key}", True
+    return None, False
+
+
 VOICE_PRESET_OVERRIDES_SETTING_KEY = "voice_preset_overrides"
 CUSTOMIZABLE_VOICE_META_FIELDS: tuple[str, ...] = (
     "name",
@@ -839,6 +845,103 @@ CUSTOMIZABLE_VOICE_META_FIELDS: tuple[str, ...] = (
     "language",
     "description",
 )
+ALLOWED_VOICE_GENDERS = frozenset({"", "male", "female"})
+ALLOWED_VOICE_AGES = frozenset({"", "child", "teen", "young", "adult", "mature", "senior"})
+ALLOWED_VOICE_ACCENTS = frozenset({"", "north", "central", "south", "us", "uk"})
+ALLOWED_VOICE_STYLES = frozenset(
+    {
+        "",
+        "story",
+        "conversational",
+        "news",
+        "promo",
+        "documentary",
+        "podcast",
+        "educational",
+        "dramatic",
+        "playful",
+        "calm",
+    }
+)
+
+
+def validate_voice_meta_fields(
+    *,
+    name: str | None = None,
+    gender: str | None = None,
+    age: str | None = None,
+    accent: str | None = None,
+    style: str | None = None,
+    language: str | None = None,
+    description: str | None = None,
+) -> dict[str, str]:
+    """Validate and normalize editable voice metadata fields (raises ValueError on invalid attr)."""
+    validated: dict[str, str] = {}
+    checks: tuple[tuple[str, str | None, frozenset[str]], ...] = (
+        ("gender", gender, ALLOWED_VOICE_GENDERS),
+        ("age", age, ALLOWED_VOICE_AGES),
+        ("accent", accent, ALLOWED_VOICE_ACCENTS),
+        ("style", style, ALLOWED_VOICE_STYLES),
+    )
+    for field_name, raw_val, allowed in checks:
+        if raw_val is None:
+            continue
+        cleaned = raw_val.strip().lower()
+        if cleaned not in allowed:
+            raise ValueError(f"Invalid {field_name} '{raw_val}'")
+        validated[field_name] = cleaned
+    if language is not None:
+        validated["language"] = language.strip().lower()
+    if description is not None:
+        validated["description"] = description.strip()
+    if name is not None:
+        validated["name"] = name.strip()
+    return validated
+
+
+async def apply_preset_voice_patch(
+    *,
+    target: VoiceProfile,
+    record: ModelRecord | None,
+    settings: Settings,
+    pool: ModelPool | None,
+    validated: dict[str, str],
+    favorite: bool | None = None,
+    reset_meta: bool = False,
+) -> None:
+    """Apply validated metadata edits, favorite toggle, or default reset onto a preset row."""
+    raw_vid = (target.preset_voice_id or target.id).strip()
+    if reset_meta:
+        if record is not None:
+            _, default_voices = await discover_model_voices(record, settings, pool)
+            default_item = next(
+                (v for v in default_voices if str(v.get("id") or "").strip() == raw_vid),
+                None,
+            )
+            if default_item is not None:
+                target.name = str(default_item.get("name") or raw_vid)
+                target.gender = str(default_item.get("gender") or "")
+                target.age = str(default_item.get("age") or "")
+                target.accent = str(default_item.get("accent") or "")
+                target.style = str(default_item.get("style") or "")
+                target.language = str(default_item.get("language") or "en")
+                target.description = str(default_item.get("description") or "")
+        target.is_customized = False
+    else:
+        has_meta_edit = False
+        for field_name, val in validated.items():
+            if field_name == "name":
+                if val:
+                    target.name = val
+                    has_meta_edit = True
+            else:
+                setattr(target, field_name, val)
+                has_meta_edit = True
+        if has_meta_edit:
+            target.is_customized = True
+
+    if favorite is not None:
+        target.favorite = bool(favorite)
 
 
 def preset_override_key(hf_repo_id: str, voice_id: str) -> str:
@@ -958,20 +1061,161 @@ def merge_voice_overrides(
     ]
 
 
-async def collect_installed_preset_voices(
+async def sync_model_preset_voices(
+    *,
+    session: Any,
+    record: ModelRecord,
+    settings: Settings,
+    pool: ModelPool | None = None,
+) -> tuple[str, list[VoiceProfile]]:
+    """Sync a TTS model's built-in voices into `voice_profiles` without clobbering user edits."""
+    existing_rows = list(
+        (
+            await session.execute(
+                select(VoiceProfile).where(
+                    VoiceProfile.source_model_id == record.id,
+                    VoiceProfile.voice_type == "preset",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if record.task_type != "tts":
+        return "none", []
+
+    source, discovered = await discover_model_voices(record, settings, pool)
+    if not discovered:
+        return source, existing_rows
+
+    legacy_overrides = await load_preset_overrides(session)
+    existing_by_vid: dict[str, VoiceProfile] = {
+        str(r.preset_voice_id): r for r in existing_rows if r.preset_voice_id
+    }
+
+    discovered_ids: list[str] = []
+    for item in discovered:
+        raw_vid = str(item.get("id") or "").strip()
+        if not raw_vid:
+            continue
+        if raw_vid not in discovered_ids:
+            discovered_ids.append(raw_vid)
+        is_def = bool(item.get("is_default", False))
+        row = existing_by_vid.get(raw_vid)
+        if row is None:
+            override = legacy_overrides.get(preset_override_key(record.hf_repo_id, raw_vid))
+            merged = apply_voice_override(item, override)
+            row = VoiceProfile(
+                voice_type="preset",
+                source_model_id=record.id,
+                preset_voice_id=raw_vid,
+                name=str(merged.get("name") or raw_vid),
+                language=str(merged.get("language") or "en"),
+                description=str(merged.get("description") or ""),
+                default_model_id=record.id,
+                tags_json="[]",
+                gender=str(merged.get("gender") or ""),
+                age=str(merged.get("age") or ""),
+                accent=str(merged.get("accent") or ""),
+                style=str(merged.get("style") or ""),
+                favorite=bool(merged.get("favorite", False)),
+                is_default=bool(merged.get("is_default", False)),
+                is_customized=bool(merged.get("is_customized", False)),
+            )
+            session.add(row)
+            existing_by_vid[raw_vid] = row
+        else:
+            row.is_default = is_def
+            row.default_model_id = record.id
+            if not row.is_customized:
+                row.name = str(item.get("name") or raw_vid)
+                row.language = str(item.get("language") or "en")
+                row.description = str(item.get("description") or "")
+                row.gender = str(item.get("gender") or "")
+                row.age = str(item.get("age") or "")
+                row.accent = str(item.get("accent") or "")
+                row.style = str(item.get("style") or "")
+
+    await session.flush()
+    refreshed = list(
+        (
+            await session.execute(
+                select(VoiceProfile).where(
+                    VoiceProfile.source_model_id == record.id,
+                    VoiceProfile.voice_type == "preset",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_vid = {str(r.preset_voice_id): r for r in refreshed if r.preset_voice_id}
+    ordered = [by_vid[vid] for vid in discovered_ids if vid in by_vid]
+    return source, ordered
+
+
+async def sync_all_installed_model_presets(
+    *,
+    db: Any,
+    settings: Settings,
+    pool: ModelPool | None = None,
+) -> int:
+    """Purge orphaned preset rows and sync presets for all installed TTS models."""
+    total = 0
+    async with db.session_factory() as session:
+        model_rows = (await session.execute(select(ModelRecord))).scalars().all()
+        valid_ids = {m.id for m in model_rows}
+        preset_rows = (
+            await session.execute(select(VoiceProfile).where(VoiceProfile.voice_type == "preset"))
+        ).scalars().all()
+        orphan_ids = [
+            p.id for p in preset_rows if not p.source_model_id or p.source_model_id not in valid_ids
+        ]
+        if orphan_ids:
+            await session.execute(delete(VoiceProfile).where(VoiceProfile.id.in_(orphan_ids)))
+
+        for model in model_rows:
+            if model.task_type == "tts":
+                _, synced = await sync_model_preset_voices(
+                    session=session,
+                    record=model,
+                    settings=settings,
+                    pool=pool,
+                )
+                total += len(synced)
+        await session.commit()
+    return total
+
+
+def invalidate_preset_sync_cache(state: Any, model_id: str | None = None) -> None:
+    """Clear in-process lazy-sync marker so updated/reloaded models re-sync presets cleanly."""
+    synced_ids = getattr(state, "_preset_synced_model_ids", None)
+    if not isinstance(synced_ids, set):
+        return
+    if model_id is None:
+        synced_ids.clear()
+    else:
+        synced_ids.discard(model_id)
+
+
+async def ensure_installed_presets_synced(
     state: Any,
     *,
     model_id_or_repo: str | None = None,
-) -> list[dict[str, Any]]:
-    """Collect built-in preset voices across installed TTS models (Zero-RAM)."""
+    force: bool = False,
+) -> None:
+    """Lazily sync TTS model preset voices once per process (handles externally seeded DB rows)."""
+    synced_ids = getattr(state, "_preset_synced_model_ids", None)
+    if not isinstance(synced_ids, set):
+        synced_ids = set()
+        with contextlib.suppress(Exception):
+            state._preset_synced_model_ids = synced_ids
+
     model_filter = (model_id_or_repo or "").strip().lower()
+    pool = getattr(state, "pool", None)
     async with state.db.session_factory() as session:
         rows = (
-            await session.execute(
-                select(ModelRecord)
-                .where(ModelRecord.task_type == "tts")
-                .order_by(ModelRecord.created_at.desc())
-            )
+            await session.execute(select(ModelRecord).where(ModelRecord.task_type == "tts"))
         ).scalars().all()
         if model_filter:
             rows = [
@@ -979,44 +1223,190 @@ async def collect_installed_preset_voices(
                 for r in rows
                 if r.id.lower() == model_filter or r.hf_repo_id.strip().lower() == model_filter
             ]
-        overrides = await load_preset_overrides(session)
+        dirty = False
+        for record in rows:
+            if force or record.id not in synced_ids:
+                await sync_model_preset_voices(
+                    session=session,
+                    record=record,
+                    settings=state.settings,
+                    pool=pool,
+                )
+                synced_ids.add(record.id)
+                dirty = True
+        if dirty:
+            await session.commit()
 
-    pool = getattr(state, "pool", None)
-    collected: list[dict[str, Any]] = []
-    for record in rows:
-        _, raw_voices = await discover_model_voices(record, state.settings, pool)
-        if not raw_voices:
-            continue
-        merged = merge_voice_overrides(raw_voices, record.hf_repo_id, overrides)
-        merged.sort(key=lambda v: (not bool(v.get("favorite")), not bool(v.get("is_default"))))
-        for v in merged:
-            raw_vid = str(v.get("id") or "").strip()
-            if not raw_vid:
+
+def serialize_voice_profile(
+    profile: VoiceProfile,
+    samples: list[VoiceSample],
+    *,
+    model: ModelRecord | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Serialize any VoiceProfile row (cloned, designed, or model preset) into API/MCP format."""
+    tags: list[str] = []
+    if profile.tags_json:
+        with contextlib.suppress(ValueError, TypeError):
+            parsed = json.loads(profile.tags_json)
+            if isinstance(parsed, list):
+                tags = [str(item) for item in parsed if isinstance(item, str)]
+
+    payload: dict[str, Any] = {
+        "id": profile.id,
+        "type": profile.voice_type,
+        "name": profile.name,
+        "language": profile.language,
+        "description": profile.description,
+        "default_model_id": profile.default_model_id,
+        "design_prompt": profile.design_prompt,
+        "tags": tags,
+        "gender": profile.gender,
+        "age": profile.age,
+        "accent": profile.accent,
+        "style": profile.style,
+        "favorite": bool(profile.favorite),
+        "is_default": bool(profile.is_default),
+        "is_customized": bool(profile.is_customized),
+        "created_at": profile.created_at.isoformat(),
+        "samples": [
+            {
+                "id": s.id,
+                "voice_id": s.voice_id,
+                "filename": Path(s.audio_path).name,
+                "audio_url": f"/api/v1/voices/samples/{Path(s.audio_path).name}",
+                "transcript": s.transcript,
+                "duration_sec": s.duration_sec,
+            }
+            for s in samples
+        ],
+    }
+
+    if profile.voice_type == "preset":
+        raw_vid = (profile.preset_voice_id or "").strip()
+        model_id = profile.source_model_id or profile.default_model_id
+        payload.update(
+            {
+                "source_model_id": model_id,
+                "model_id": model_id,
+                "preset_voice_id": raw_vid,
+                "voice_id": raw_vid,
+                "scoped_id": f"preset:{model_id}:{raw_vid}" if model_id and raw_vid else None,
+                "hf_repo_id": model.hf_repo_id if model is not None else None,
+                "driver_id": model.driver_id if model is not None else None,
+                "preview_audio_url": None,
+                "preview_cached": False,
+            }
+        )
+        if model is not None and settings is not None and raw_vid:
+            preview_url, preview_cached = compute_preset_preview_info(model, settings, raw_vid)
+            payload["preview_audio_url"] = preview_url
+            payload["preview_cached"] = preview_cached
+    return payload
+
+
+def serialize_model_preset_item(
+    profile: VoiceProfile,
+    *,
+    model: ModelRecord,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Serialize a preset VoiceProfile row into the `ModelPresetVoice` picker schema."""
+    raw_vid = (profile.preset_voice_id or profile.id).strip()
+    preview_url, preview_cached = compute_preset_preview_info(model, settings, raw_vid)
+    return {
+        "id": raw_vid,
+        "profile_id": profile.id,
+        "name": profile.name,
+        "description": profile.description,
+        "language": profile.language,
+        "gender": profile.gender,
+        "age": profile.age,
+        "accent": profile.accent,
+        "style": profile.style,
+        "is_default": bool(profile.is_default),
+        "preview_audio_url": preview_url,
+        "preview_cached": preview_cached,
+        "favorite": bool(profile.favorite),
+        "is_customized": bool(profile.is_customized),
+    }
+
+
+async def list_voice_profiles_from_db(
+    state: Any,
+    *,
+    voice_type: str = "all",
+    model_id_or_repo: str | None = None,
+    favorite: bool | None = None,
+) -> list[dict[str, Any]]:
+    """Query VoiceProfile rows directly from SQLite with optional type/model/favorite filters."""
+    if voice_type != "cloned":
+        await ensure_installed_presets_synced(state, model_id_or_repo=model_id_or_repo)
+
+    model_filter = (model_id_or_repo or "").strip().lower()
+    async with state.db.session_factory() as session:
+        models = (await session.execute(select(ModelRecord))).scalars().all()
+        models_by_id = {m.id: m for m in models}
+        matched_model_ids: set[str] | None = None
+        if model_filter:
+            matched_model_ids = {
+                m.id
+                for m in models
+                if m.id.lower() == model_filter or m.hf_repo_id.strip().lower() == model_filter
+            }
+
+        stmt = select(VoiceProfile)
+        if voice_type in {"cloned", "preset"}:
+            stmt = stmt.where(VoiceProfile.voice_type == voice_type)
+        if favorite is not None:
+            stmt = stmt.where(VoiceProfile.favorite == favorite)
+        profiles = list((await session.execute(stmt)).scalars().all())
+        samples = (await session.execute(select(VoiceSample))).scalars().all()
+
+    samples_by_voice: dict[str, list[VoiceSample]] = {}
+    for sample in samples:
+        samples_by_voice.setdefault(sample.voice_id, []).append(sample)
+
+    filtered: list[VoiceProfile] = []
+    for p in profiles:
+        if matched_model_ids is not None:
+            if p.voice_type == "preset" and p.source_model_id not in matched_model_ids:
                 continue
-            collected.append(
-                {
-                    "id": f"preset:{raw_vid}",
-                    "voice_id": raw_vid,
-                    "scoped_id": f"preset:{record.id}:{raw_vid}",
-                    "type": "preset",
-                    "name": str(v.get("name") or raw_vid),
-                    "description": str(v.get("description") or ""),
-                    "language": str(v.get("language") or ""),
-                    "gender": str(v.get("gender") or ""),
-                    "age": str(v.get("age") or ""),
-                    "accent": str(v.get("accent") or ""),
-                    "style": str(v.get("style") or ""),
-                    "favorite": bool(v.get("favorite", False)),
-                    "is_default": bool(v.get("is_default", False)),
-                    "is_customized": bool(v.get("is_customized", False)),
-                    "preview_audio_url": v.get("preview_audio_url"),
-                    "preview_cached": bool(v.get("preview_cached", False)),
-                    "model_id": record.id,
-                    "hf_repo_id": record.hf_repo_id,
-                    "driver_id": record.driver_id,
-                }
-            )
-    return collected
+            if p.voice_type == "cloned" and voice_type == "preset":
+                continue
+        filtered.append(p)
+
+    filtered.sort(
+        key=lambda p: (
+            not bool(p.favorite),
+            0 if p.voice_type == "cloned" else 1,
+            not bool(p.is_default),
+            -p.created_at.timestamp(),
+        )
+    )
+    return [
+        serialize_voice_profile(
+            p,
+            samples_by_voice.get(p.id, []),
+            model=models_by_id.get(p.source_model_id or ""),
+            settings=state.settings,
+        )
+        for p in filtered
+    ]
+
+
+async def collect_installed_preset_voices(
+    state: Any,
+    *,
+    model_id_or_repo: str | None = None,
+) -> list[dict[str, Any]]:
+    """Collect built-in preset voices across installed TTS models from `voice_profiles`."""
+    return await list_voice_profiles_from_db(
+        state,
+        voice_type="preset",
+        model_id_or_repo=model_id_or_repo,
+    )
 
 
 async def cleanup_model_preset_assets(
@@ -1026,14 +1416,34 @@ async def cleanup_model_preset_assets(
     settings: Settings,
     pool: ModelPool | None = None,
 ) -> int:
-    """Remove saved preset overrides and preview WAV caches when a model is deleted/pruned."""
+    """Delete preset VoiceProfile rows, overrides, and preview WAVs for a deleted/pruned model."""
+    existing_preset_rows = (
+        await session.execute(
+            select(VoiceProfile).where(
+                VoiceProfile.source_model_id == record.id,
+                VoiceProfile.voice_type == "preset",
+            )
+        )
+    ).scalars().all()
+    db_preset_vids = {
+        str(r.preset_voice_id).strip() for r in existing_preset_rows if r.preset_voice_id
+    }
+    if existing_preset_rows:
+        await session.execute(
+            delete(VoiceProfile).where(
+                VoiceProfile.source_model_id == record.id,
+                VoiceProfile.voice_type == "preset",
+            )
+        )
+    cleaned = len(existing_preset_rows)
+
     repo_lower = record.hf_repo_id.strip().lower()
     rows = (await session.execute(select(ModelRecord))).scalars().all()
     has_other_same_repo = any(
         r.id != record.id and r.hf_repo_id.strip().lower() == repo_lower for r in rows
     )
     if has_other_same_repo:
-        return 0
+        return cleaned
 
     discovered_voices: list[dict[str, Any]] = []
     with contextlib.suppress(Exception):
@@ -1046,7 +1456,7 @@ async def cleanup_model_preset_assets(
         remaining = {k: v for k, v in overrides.items() if not k.startswith(prefix)}
         await save_preset_overrides(session, remaining)
 
-    voice_ids: set[str] = {"__default__"}
+    voice_ids: set[str] = {"__default__", *db_preset_vids}
     for v in discovered_voices:
         vid = str(v.get("id") or "").strip()
         if vid:
@@ -1056,7 +1466,7 @@ async def cleanup_model_preset_assets(
         if vid:
             voice_ids.add(vid)
 
-    cleaned = len(removed_keys)
+    cleaned += len(removed_keys)
     cache_dir = voice_preview_cache_dir(settings)
     for vid in voice_ids:
         cache_path = cache_dir / f"{voice_preview_cache_key(record.hf_repo_id, vid)}.wav"

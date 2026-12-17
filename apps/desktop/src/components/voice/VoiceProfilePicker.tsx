@@ -222,6 +222,7 @@ export function VoiceProfilePicker({
           favorite: nextFav,
         });
         queryClient.invalidateQueries({ queryKey: ["model-voices", modelId] });
+        queryClient.invalidateQueries({ queryKey: ["voices"] });
       } catch (err) {
         if (prevData) {
           queryClient.setQueryData(["model-voices", modelId], prevData);

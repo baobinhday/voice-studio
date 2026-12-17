@@ -53,17 +53,29 @@ class AdapterRecord(Base):
 
 
 class VoiceProfile(Base):
-    """Voice profile metadata for TTS and zero-shot cloning."""
+    """Voice profile metadata for cloned, designed, and model-bundled preset voices."""
 
     __tablename__ = "voice_profiles"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    voice_type: Mapped[str] = mapped_column(String(16), default="cloned", index=True)
+    source_model_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("models.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    preset_voice_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(128), index=True)
     language: Mapped[str] = mapped_column(String(32), default="vi")
     description: Mapped[str] = mapped_column(Text, default="")
     default_model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     design_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    gender: Mapped[str] = mapped_column(String(16), default="")
+    age: Mapped[str] = mapped_column(String(16), default="")
+    accent: Mapped[str] = mapped_column(String(32), default="")
+    style: Mapped[str] = mapped_column(String(32), default="")
+    favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_customized: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 

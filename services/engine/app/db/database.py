@@ -48,6 +48,39 @@ class Database:
             if cols and "secret_key" not in cols:
                 await conn.exec_driver_sql("ALTER TABLE api_keys ADD COLUMN secret_key TEXT")
 
+            vp_rows = (await conn.exec_driver_sql("PRAGMA table_info(voice_profiles)")).fetchall()
+            vp_cols = {row[1] for row in vp_rows}
+            if vp_cols:
+                vp_migrations: tuple[tuple[str, str], ...] = (
+                    ("voice_type", "TEXT NOT NULL DEFAULT 'cloned'"),
+                    ("source_model_id", "TEXT"),
+                    ("preset_voice_id", "TEXT"),
+                    ("gender", "TEXT NOT NULL DEFAULT ''"),
+                    ("age", "TEXT NOT NULL DEFAULT ''"),
+                    ("accent", "TEXT NOT NULL DEFAULT ''"),
+                    ("style", "TEXT NOT NULL DEFAULT ''"),
+                    ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+                    ("is_default", "INTEGER NOT NULL DEFAULT 0"),
+                    ("is_customized", "INTEGER NOT NULL DEFAULT 0"),
+                )
+                for col_name, col_def in vp_migrations:
+                    if col_name not in vp_cols:
+                        await conn.exec_driver_sql(
+                            f"ALTER TABLE voice_profiles ADD COLUMN {col_name} {col_def}"
+                        )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_voice_type "
+                    "ON voice_profiles (voice_type)"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_source_model_id "
+                    "ON voice_profiles (source_model_id)"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_preset_voice_id "
+                    "ON voice_profiles (preset_voice_id)"
+                )
+
     async def session(self) -> AsyncIterator[AsyncSession]:
         """Yield an async SQLAlchemy session."""
         async with self.session_factory() as session:

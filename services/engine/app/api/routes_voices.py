@@ -16,8 +16,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
-from ..core.model_voices import collect_installed_preset_voices
-from ..db.models import VoiceProfile, VoiceSample
+from ..core.model_voices import (
+    apply_preset_voice_patch,
+    list_voice_profiles_from_db,
+    serialize_voice_profile,
+    validate_voice_meta_fields,
+)
+from ..db.models import ModelRecord, VoiceProfile, VoiceSample
 from ..media.audio_ops import normalize_voice_sample
 
 router = APIRouter(prefix="/api/v1")
@@ -39,6 +44,12 @@ class VoiceUpdateRequest(BaseModel):
     default_model_id: str | None = None
     design_prompt: str | None = None
     tags: list[str] | None = None
+    gender: str | None = None
+    age: str | None = None
+    accent: str | None = None
+    style: str | None = None
+    favorite: bool | None = None
+    reset_meta: bool = False
 
 
 class AutoTranscribeRequest(BaseModel):
@@ -96,68 +107,23 @@ def _prune_stale_design_previews(previews_dir: Path) -> None:
             pass
 
 
-def _serialize_voice(profile: VoiceProfile, samples: list[VoiceSample]) -> dict[str, object]:
-    return {
-        "id": profile.id,
-        "type": "cloned",
-        "name": profile.name,
-        "language": profile.language,
-        "description": profile.description,
-        "default_model_id": profile.default_model_id,
-        "design_prompt": profile.design_prompt,
-        "tags": json.loads(profile.tags_json or "[]"),
-        "created_at": profile.created_at.isoformat(),
-        "samples": [
-            {
-                "id": s.id,
-                "voice_id": s.voice_id,
-                "filename": Path(s.audio_path).name,
-                "audio_url": f"/api/v1/voices/samples/{Path(s.audio_path).name}",
-                "transcript": s.transcript,
-                "duration_sec": s.duration_sec,
-            }
-            for s in samples
-        ],
-    }
-
-
 @router.get("/voices")
 async def list_voices(
     request: Request,
-    include: Literal["cloned", "all", "presets"] = Query(default="cloned"),
-    include_presets: bool = Query(default=True),
+    type: Annotated[Literal["all", "cloned", "preset"], Query()] = "all",
     model_id: str | None = Query(default=None),
+    favorite: bool | None = Query(default=None),
 ) -> dict[str, object]:
-    """List cloned voice profiles and built-in preset voices of currently installed TTS models."""
-    state = request.app.state
-    async with state.db.session_factory() as session:
-        profiles = (
-            await session.execute(select(VoiceProfile).order_by(VoiceProfile.created_at.desc()))
-        ).scalars().all()
-        samples = (await session.execute(select(VoiceSample))).scalars().all()
-
-    samples_by_voice: dict[str, list[VoiceSample]] = {}
-    for sample in samples:
-        samples_by_voice.setdefault(sample.voice_id, []).append(sample)
-
-    cloned_voices = [_serialize_voice(p, samples_by_voice.get(p.id, [])) for p in profiles]
-    should_collect_presets = include_presets or include in {"all", "presets"}
-    preset_voices: list[dict[str, object]] = (
-        list(await collect_installed_preset_voices(state, model_id_or_repo=model_id))
-        if should_collect_presets
-        else []
+    """List voice profiles stored in SQLite (`cloned` + synced `preset` voices)."""
+    voices = await list_voice_profiles_from_db(
+        request.app.state,
+        voice_type=type,
+        model_id_or_repo=model_id,
+        favorite=favorite,
     )
-
-    if include == "presets":
-        voices: list[dict[str, object]] = preset_voices
-    elif include == "all":
-        voices = [*cloned_voices, *preset_voices]
-    else:
-        voices = cloned_voices
-
     return {
         "voices": voices,
-        "preset_voices": preset_voices,
+        "preset_voices": [v for v in voices if v.get("type") == "preset"],
     }
 
 
@@ -166,6 +132,7 @@ async def create_voice(payload: VoiceCreateRequest, request: Request) -> dict[st
     """Create a new voice profile."""
     async with request.app.state.db.session_factory() as session:
         profile = VoiceProfile(
+            voice_type="cloned",
             name=payload.name.strip(),
             language=payload.language,
             description=payload.description,
@@ -176,7 +143,7 @@ async def create_voice(payload: VoiceCreateRequest, request: Request) -> dict[st
         session.add(profile)
         await session.commit()
         await session.refresh(profile)
-    return _serialize_voice(profile, [])
+    return serialize_voice_profile(profile, [])
 
 
 @router.patch("/voices/{voice_id}")
@@ -185,38 +152,86 @@ async def update_voice(
     payload: VoiceUpdateRequest,
     request: Request,
 ) -> dict[str, object]:
-    """Update voice profile metadata."""
-    async with request.app.state.db.session_factory() as session:
+    """Update cloned or preset voice profile metadata."""
+    state = request.app.state
+    try:
+        validated = validate_voice_meta_fields(
+            name=payload.name,
+            gender=payload.gender,
+            age=payload.age,
+            accent=payload.accent,
+            style=payload.style,
+            language=payload.language,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async with state.db.session_factory() as session:
         profile = await session.get(VoiceProfile, voice_id)
         if profile is None:
             raise HTTPException(status_code=404, detail="Voice profile not found")
-        if payload.name is not None:
-            profile.name = payload.name.strip()
-        if payload.language is not None:
-            profile.language = payload.language
-        if payload.description is not None:
-            profile.description = payload.description
-        if payload.default_model_id is not None:
-            profile.default_model_id = payload.default_model_id
-        if payload.design_prompt is not None:
-            profile.design_prompt = payload.design_prompt
-        if payload.tags is not None:
-            profile.tags_json = json.dumps(payload.tags)
+
+        owning_model: ModelRecord | None = None
+        if profile.voice_type == "preset":
+            if profile.source_model_id:
+                owning_model = await session.get(ModelRecord, profile.source_model_id)
+            await apply_preset_voice_patch(
+                target=profile,
+                record=owning_model,
+                settings=state.settings,
+                pool=state.pool,
+                validated=validated,
+                favorite=payload.favorite,
+                reset_meta=payload.reset_meta,
+            )
+        else:
+            if validated.get("name"):
+                profile.name = validated["name"]
+            if validated.get("language"):
+                profile.language = validated["language"]
+            if "description" in validated:
+                profile.description = validated["description"]
+            for field_name in ("gender", "age", "accent", "style"):
+                if field_name in validated:
+                    setattr(profile, field_name, validated[field_name])
+            if payload.default_model_id is not None:
+                profile.default_model_id = payload.default_model_id
+            if payload.design_prompt is not None:
+                profile.design_prompt = payload.design_prompt
+            if payload.tags is not None:
+                profile.tags_json = json.dumps(payload.tags)
+            if payload.favorite is not None:
+                profile.favorite = bool(payload.favorite)
+
         await session.commit()
         await session.refresh(profile)
         samples = (
             await session.execute(select(VoiceSample).where(VoiceSample.voice_id == profile.id))
         ).scalars().all()
-    return _serialize_voice(profile, list(samples))
+    return serialize_voice_profile(
+        profile,
+        list(samples),
+        model=owning_model,
+        settings=state.settings,
+    )
 
 
 @router.delete("/voices/{voice_id}")
 async def delete_voice(voice_id: str, request: Request) -> dict[str, object]:
-    """Delete a voice profile and remove stored sample audio files."""
+    """Delete a cloned voice profile and remove stored sample audio files."""
     async with request.app.state.db.session_factory() as session:
         profile = await session.get(VoiceProfile, voice_id)
         if profile is None:
             raise HTTPException(status_code=404, detail="Voice profile not found")
+        if profile.voice_type == "preset":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Built-in model preset voices cannot be deleted individually; "
+                    "remove the owning model to delete them."
+                ),
+            )
         samples = (
             await session.execute(select(VoiceSample).where(VoiceSample.voice_id == profile.id))
         ).scalars().all()
@@ -258,6 +273,11 @@ async def upload_voice_sample(
         profile = await session.get(VoiceProfile, voice_id)
         if profile is None:
             raise HTTPException(status_code=404, detail="Voice profile not found")
+        if profile.voice_type == "preset":
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot attach clone audio samples to a built-in model preset voice.",
+            )
 
     raw_ext = Path(file.filename or "sample.wav").suffix or ".wav"
     tmp_src = state.settings.voices_dir / f".raw_{uuid4().hex[:10]}{raw_ext}"
@@ -325,6 +345,11 @@ async def auto_transcribe_voice(
         profile = await session.get(VoiceProfile, voice_id)
         if profile is None:
             raise HTTPException(status_code=404, detail="Voice profile not found")
+        if profile.voice_type == "preset":
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot auto-transcribe a built-in model preset voice.",
+            )
         stmt = select(VoiceSample).where(VoiceSample.voice_id == voice_id)
         if payload.sample_id:
             stmt = stmt.where(VoiceSample.id == payload.sample_id)
@@ -511,7 +536,7 @@ async def save_designed_voice(
         await session.refresh(sample)
 
     preview_path.unlink(missing_ok=True)
-    return _serialize_voice(profile, [sample])
+    return serialize_voice_profile(profile, [sample])
 
 
 @router.post("/voices/{voice_id}/preview")

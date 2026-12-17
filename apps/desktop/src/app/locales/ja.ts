@@ -892,4 +892,12 @@ export const jaDict: LocaleDict = {
   musicLyricAlignToggle: "歌詞の厳密アライメント (5Hz-LM)",
   musicLyricAlignHint:
     "1分超の曲で自動オン。音声生成前に各セクションを順次プランニング（ピークRAM増加なし）し、歌詞のスキップを防ぎます。",
+
+  voicesFilterAll: "すべて",
+  voicesFilterCloned: "クローン",
+  voicesFilterPreset: "モデル内蔵",
+  voiceBadgePreset: "内蔵",
+  voicesFilterModelAll: "すべての TTS モデル",
+  voicesSearchPlaceholder: "ボイスを検索...",
+  voicesNoMatches: "条件に一致するボイスがありません。",
 };

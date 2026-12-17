@@ -78,6 +78,7 @@ export function VoicePresetEditModal({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["model-voices", modelId] });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
       toast.success(t("voiceEditSavedToast"));
       onClose();
     },
@@ -96,6 +97,7 @@ export function VoicePresetEditModal({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["model-voices", modelId] });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
       toast.success(t("voiceEditResetToast"));
       onClose();
     },

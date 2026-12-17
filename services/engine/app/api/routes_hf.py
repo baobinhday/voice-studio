@@ -16,19 +16,18 @@ from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
-    CUSTOMIZABLE_VOICE_META_FIELDS,
-    apply_voice_override,
+    apply_preset_voice_patch,
     cleanup_model_preset_assets,
     discover_model_voices,
     find_bundled_voice_sample,
-    load_preset_overrides,
-    merge_voice_overrides,
-    preset_override_key,
-    save_preset_overrides,
+    invalidate_preset_sync_cache,
+    serialize_model_preset_item,
+    sync_model_preset_voices,
+    validate_voice_meta_fields,
     voice_preview_cache_dir,
     voice_preview_cache_key,
 )
-from ..db.models import ModelRecord
+from ..db.models import ModelRecord, VoiceProfile
 from ..hf.catalog import (
     FEATURE_BUNDLES,
     CatalogTaskFilter,
@@ -419,6 +418,9 @@ async def hf_rescan_cache(request: Request) -> dict[str, object]:
     )
     for item in [*report["pruned"], *report["repaired"]]:
         await state.pool.unload_model(str(item["id"]))
+        invalidate_preset_sync_cache(state, str(item["id"]))
+    for item in report["discovered"]:
+        invalidate_preset_sync_cache(state, str(item["id"]))
     return report
 
 
@@ -519,26 +521,6 @@ async def serve_model_voice_preview(cache_key: str, request: Request) -> FileRes
     return FileResponse(target, media_type="audio/wav")
 
 
-_ALLOWED_VOICE_GENDERS = frozenset({"", "male", "female"})
-_ALLOWED_VOICE_AGES = frozenset({"", "child", "teen", "young", "adult", "mature", "senior"})
-_ALLOWED_VOICE_ACCENTS = frozenset({"", "north", "central", "south", "us", "uk"})
-_ALLOWED_VOICE_STYLES = frozenset(
-    {
-        "",
-        "story",
-        "conversational",
-        "news",
-        "promo",
-        "documentary",
-        "podcast",
-        "educational",
-        "dramatic",
-        "playful",
-        "calm",
-    }
-)
-
-
 class ModelVoiceMetaPatchRequest(BaseModel):
     voice_id: str = Field(min_length=1, max_length=255)
     name: str | None = Field(default=None, max_length=128)
@@ -554,22 +536,30 @@ class ModelVoiceMetaPatchRequest(BaseModel):
 
 @router.get("/models/{model_id}/voices")
 async def list_model_voices(model_id: str, request: Request) -> dict[str, object]:
-    """Return built-in preset voices associated with an installed model."""
+    """Sync and return built-in preset voices associated with an installed model."""
     state = request.app.state
     async with state.db.session_factory() as session:
         record = await session.get(ModelRecord, model_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
-        overrides = await load_preset_overrides(session)
+        source, synced = await sync_model_preset_voices(
+            session=session,
+            record=record,
+            settings=state.settings,
+            pool=state.pool,
+        )
+        await session.commit()
 
-    source, voices = await discover_model_voices(record, state.settings, state.pool)
-    merged = merge_voice_overrides(voices, record.hf_repo_id, overrides)
+    invalidate_preset_sync_cache(state, record.id)
+    serialized = [
+        serialize_model_preset_item(row, model=record, settings=state.settings) for row in synced
+    ]
     return {
         "model_id": record.id,
         "hf_repo_id": record.hf_repo_id,
         "driver_id": record.driver_id,
         "source": source,
-        "voices": merged,
+        "voices": serialized,
     }
 
 
@@ -579,94 +569,63 @@ async def patch_model_voice_meta(
     payload: ModelVoiceMetaPatchRequest,
     request: Request,
 ) -> dict[str, object]:
-    """Customize metadata or toggle favorite status for a model preset voice without mutating HF cache."""
+    """Customize metadata or toggle favorite status for a model preset voice in `voice_profiles`."""
     state = request.app.state
     raw_vid = payload.voice_id.strip()
     if not raw_vid:
         raise HTTPException(status_code=400, detail="voice_id cannot be empty")
 
-    validated: dict[str, str] = {}
-    if payload.gender is not None:
-        g = payload.gender.strip().lower()
-        if g not in _ALLOWED_VOICE_GENDERS:
-            raise HTTPException(status_code=400, detail=f"Invalid gender '{payload.gender}'")
-        validated["gender"] = g
-    if payload.age is not None:
-        a = payload.age.strip().lower()
-        if a not in _ALLOWED_VOICE_AGES:
-            raise HTTPException(status_code=400, detail=f"Invalid age '{payload.age}'")
-        validated["age"] = a
-    if payload.accent is not None:
-        ac = payload.accent.strip().lower()
-        if ac not in _ALLOWED_VOICE_ACCENTS:
-            raise HTTPException(status_code=400, detail=f"Invalid accent '{payload.accent}'")
-        validated["accent"] = ac
-    if payload.style is not None:
-        st = payload.style.strip().lower()
-        if st not in _ALLOWED_VOICE_STYLES:
-            raise HTTPException(status_code=400, detail=f"Invalid style '{payload.style}'")
-        validated["style"] = st
-    if payload.language is not None:
-        validated["language"] = payload.language.strip().lower()
-    if payload.description is not None:
-        validated["description"] = payload.description.strip()
-    if payload.name is not None:
-        validated["name"] = payload.name.strip()
+    try:
+        validated = validate_voice_meta_fields(
+            name=payload.name,
+            gender=payload.gender,
+            age=payload.age,
+            accent=payload.accent,
+            style=payload.style,
+            language=payload.language,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     async with state.db.session_factory() as session:
         record = await session.get(ModelRecord, model_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
 
-        overrides = await load_preset_overrides(session)
-        key = preset_override_key(record.hf_repo_id, raw_vid)
-        entry = dict(overrides.get(key) or {})
-
-        if payload.reset_meta:
-            for field in CUSTOMIZABLE_VOICE_META_FIELDS:
-                entry.pop(field, None)
-        else:
-            for field, val in validated.items():
-                if field == "name" and not val:
-                    entry.pop("name", None)
-                else:
-                    entry[field] = val
-
-        if payload.favorite is not None:
-            if payload.favorite:
-                entry["favorite"] = True
-            else:
-                entry.pop("favorite", None)
-
-        if entry:
-            overrides[key] = entry
-        else:
-            overrides.pop(key, None)
-
-        await save_preset_overrides(session, overrides)
-        await session.commit()
-
-    _, voices = await discover_model_voices(record, state.settings, state.pool)
-    merged = merge_voice_overrides(voices, record.hf_repo_id, overrides)
-    target = next((v for v in merged if v.get("id") == raw_vid), None)
-    if target is None:
-        target = apply_voice_override(
-            {
-                "id": raw_vid,
-                "name": raw_vid,
-                "description": "",
-                "language": "",
-                "gender": "",
-                "age": "",
-                "accent": "",
-                "style": "",
-                "is_default": False,
-                "preview_audio_url": None,
-                "preview_cached": False,
-            },
-            entry or None,
+        _, synced = await sync_model_preset_voices(
+            session=session,
+            record=record,
+            settings=state.settings,
+            pool=state.pool,
         )
-    return {"voice": target}
+        target_row = next((r for r in synced if r.preset_voice_id == raw_vid), None)
+        if target_row is None:
+            target_row = VoiceProfile(
+                voice_type="preset",
+                source_model_id=record.id,
+                preset_voice_id=raw_vid,
+                name=raw_vid,
+                language="en",
+                description="",
+                default_model_id=record.id,
+                tags_json="[]",
+            )
+            session.add(target_row)
+
+        await apply_preset_voice_patch(
+            target=target_row,
+            record=record,
+            settings=state.settings,
+            pool=state.pool,
+            validated=validated,
+            favorite=payload.favorite,
+            reset_meta=payload.reset_meta,
+        )
+        await session.commit()
+        await session.refresh(target_row)
+
+    return {"voice": serialize_model_preset_item(target_row, model=record, settings=state.settings)}
 
 
 @router.get("/models/{model_id}/voices/bundled")
@@ -822,6 +781,16 @@ async def _activate_model_record(
         extra_pythonpath=state.settings.sdk_dir / "src",
         estimated_ram_bytes=get_model_estimated_ram_bytes(record.hf_repo_id, record.size_bytes),
     )
+    if task_type == "tts":
+        async with state.db.session_factory() as session:
+            await sync_model_preset_voices(
+                session=session,
+                record=record,
+                settings=state.settings,
+                pool=state.pool,
+            )
+            await session.commit()
+        invalidate_preset_sync_cache(state, record.id)
     return {"loaded": True, "model_id": record.id, "pool": state.pool.status()}
 
 
@@ -914,6 +883,7 @@ async def delete_model(model_id: str, request: Request) -> dict[str, object]:
         await mark_repo_dismissed(session, record.hf_repo_id)
         await session.delete(record)
         await session.commit()
+    invalidate_preset_sync_cache(state, model_id)
     return {
         "deleted": True,
         "model_id": model_id,

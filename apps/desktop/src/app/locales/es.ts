@@ -901,4 +901,12 @@ export const esDict: LocaleDict = {
   musicLyricAlignToggle: "Alineación estricta de letra (5Hz-LM)",
   musicLyricAlignHint:
     "Activado por defecto en temas > 1m. Planifica cada estrofa y estribillo secuencialmente (sin más RAM pico) para evitar saltos.",
+
+  voicesFilterAll: "Todas",
+  voicesFilterCloned: "Clonadas",
+  voicesFilterPreset: "Predefinidas",
+  voiceBadgePreset: "Modelo",
+  voicesFilterModelAll: "Todos los modelos TTS",
+  voicesSearchPlaceholder: "Buscar voces...",
+  voicesNoMatches: "Ninguna voz coincide con el filtro.",
 };

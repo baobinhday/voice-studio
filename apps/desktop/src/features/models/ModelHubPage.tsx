@@ -538,6 +538,7 @@ export function ModelHubPage() {
       if (data?.loaded) {
         useModelLoadStore.getState().clearLoading(id);
         queryClient.invalidateQueries({ queryKey: ["models"] });
+        queryClient.invalidateQueries({ queryKey: ["voices"] });
         queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
         queryClient.invalidateQueries({ queryKey: ["system-status"] });
         toast.success(t("toastModelLoaded"));
@@ -571,6 +572,7 @@ export function ModelHubPage() {
     mutationFn: () => rescanLocalHfCache(),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
       queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
@@ -615,6 +617,7 @@ export function ModelHubPage() {
     mutationFn: (id: string) => apiFetch(`/api/v1/models/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
       queryClient.invalidateQueries({ queryKey: ["hf-search"] });
       queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });

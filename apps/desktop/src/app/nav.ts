@@ -32,7 +32,7 @@ interface NavState {
   setActiveTab: (tab: NavTab) => void;
   openIntegrationsTab: (sub: IntegrationsSubTab) => void;
   setSelectedTtsModelId: (modelId: string) => void;
-  useVoiceInStudio: (voiceId: string) => void;
+  useVoiceInStudio: (voiceId: string, modelId?: string | null) => void;
   consumeStudioVoiceId: () => string | null;
   openVoiceCloneCreator: () => void;
   consumeOpenCloneCreator: () => boolean;
@@ -54,8 +54,12 @@ export const useNavStore = create<NavState>((set, get) => ({
   openIntegrationsTab: (integrationsTab) =>
     set({ activeTab: "integrations", integrationsTab }),
   setSelectedTtsModelId: (selectedTtsModelId) => set({ selectedTtsModelId }),
-  useVoiceInStudio: (voiceId) =>
-    set({ activeTab: "studio", pendingStudioVoiceId: voiceId }),
+  useVoiceInStudio: (voiceId, modelId) =>
+    set((state) => ({
+      activeTab: "studio",
+      pendingStudioVoiceId: voiceId,
+      selectedTtsModelId: modelId ? modelId : state.selectedTtsModelId,
+    })),
   consumeStudioVoiceId: () => {
     const id = get().pendingStudioVoiceId;
     if (id !== null) set({ pendingStudioVoiceId: null });

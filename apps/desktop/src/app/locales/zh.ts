@@ -891,4 +891,12 @@ export const zhDict: LocaleDict = {
   musicLyricAlignToggle: "精确歌词对齐（5Hz-LM）",
   musicLyricAlignHint:
     "超过 1 分钟的歌曲自动开启。生成前按顺序为每段主歌/副歌规划声码（不增加峰值内存），避免跳段或漏唱。",
+
+  voicesFilterAll: "全部",
+  voicesFilterCloned: "克隆声音",
+  voicesFilterPreset: "模型内置",
+  voiceBadgePreset: "内置",
+  voicesFilterModelAll: "全部 TTS 模型",
+  voicesSearchPlaceholder: "搜索声音...",
+  voicesNoMatches: "没有符合当前筛选条件的声音。",
 };

@@ -19,11 +19,16 @@ import {
   ArrowRight,
   Check,
   Mic,
+  Pause,
+  Pencil,
+  Play,
   Plus,
   Radio,
   Save,
+  Search,
   Sparkles,
   Square,
+  Star,
   Trash2,
   Upload,
   Volume2,
@@ -36,6 +41,20 @@ import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { AudioWaveformTrimmer } from "../../components/AudioWaveformTrimmer";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import {
+  buildVoicePreviewKey,
+  useVoicePreviewStore,
+} from "../../components/voice/useVoicePreviewPlayer";
+import { VoiceAvatar } from "../../components/voice/VoiceAvatar";
+import { VoicePresetEditModal } from "../../components/voice/VoicePresetEditModal";
+import {
+  getAccentLabelKey,
+  getAgeLabelKey,
+  getGenderLabelKey,
+  getStyleLabelKey,
+  toUnifiedPresetVoice,
+  type UnifiedVoiceOption,
+} from "../../components/voice/voiceProfileUtils";
+import {
   apiFetch,
   deleteVoiceSample,
   type DriverSummary,
@@ -43,6 +62,7 @@ import {
   isTauriRuntime,
   previewVoiceClone,
   tauriInvoke,
+  updateVoiceProfileMeta,
   updateVoiceSampleTranscript,
   uploadVoiceSample,
   useEngineUrlStore,
@@ -248,6 +268,18 @@ export function VoicesPage() {
     durationSec: number;
   } | null>(null);
 
+  const [libraryTypeFilter, setLibraryTypeFilter] = useState<"all" | "cloned" | "preset">("all");
+  const [libraryModelFilter, setLibraryModelFilter] = useState<string>("all");
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [editingPreset, setEditingPreset] = useState<{
+    modelId: string;
+    option: UnifiedVoiceOption;
+  } | null>(null);
+
+  const playingKey = useVoicePreviewStore((s) => s.playingKey);
+  const loadingKey = useVoicePreviewStore((s) => s.loadingKey);
+  const togglePreview = useVoicePreviewStore((s) => s.togglePreview);
+
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -295,6 +327,31 @@ export function VoicesPage() {
   const ttsModels = (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "tts");
   const drivers = driversQuery.data?.drivers ?? [];
   const activePreviewModelId = previewModelId || ttsModels[0]?.id || "";
+  const clonedCount = voices.filter((v) => v.type !== "preset").length;
+  const presetCount = voices.filter((v) => v.type === "preset").length;
+  const filteredVoices = voices.filter((v) => {
+    const isPreset = v.type === "preset";
+    if (libraryTypeFilter === "cloned" && isPreset) return false;
+    if (libraryTypeFilter === "preset" && !isPreset) return false;
+    if (libraryModelFilter !== "all") {
+      if (!isPreset || v.source_model_id !== libraryModelFilter) return false;
+    }
+    const q = librarySearch.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      v.name,
+      v.preset_voice_id ?? "",
+      v.description,
+      v.language,
+      v.hf_repo_id ?? "",
+      v.gender ?? "",
+      v.accent ?? "",
+      v.style ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
 
   // Auto-open Clone Creator on first visit when no voices exist yet
   useEffect(() => {
@@ -379,6 +436,18 @@ export function VoicesPage() {
       if (!previewText.trim()) setPreviewText(t("clonePreviewPlaceholder"));
       queryClient.invalidateQueries({ queryKey: ["voices"] });
       toast.success(t("toastVoiceCreated"), { description: created.name });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const toggleFavoriteMut = useMutation({
+    mutationFn: ({ id, favorite }: { id: string; favorite: boolean }) =>
+      updateVoiceProfileMeta(id, { favorite }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      queryClient.invalidateQueries({ queryKey: ["model-voices"] });
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
@@ -1057,10 +1126,233 @@ export function VoicesPage() {
         </Card>
       )}
 
+      {/* Voice Library Filter Bar */}
+      {voices.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "all", label: `${t("voicesFilterAll")} (${voices.length})` },
+                { id: "cloned", label: `${t("voicesFilterCloned")} (${clonedCount})` },
+                { id: "preset", label: `${t("voicesFilterPreset")} (${presetCount})` },
+              ] as const
+            ).map((opt) => (
+              <Button
+                key={opt.id}
+                size="sm"
+                variant={libraryTypeFilter === opt.id ? "primary" : "secondary"}
+                onPress={() => {
+                  setLibraryTypeFilter(opt.id);
+                  if (opt.id === "cloned") setLibraryModelFilter("all");
+                }}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {libraryTypeFilter !== "cloned" && ttsModels.length > 0 && (
+              <Select
+                className="w-52"
+                variant="secondary"
+                aria-label={t("selectModel")}
+                value={libraryModelFilter}
+                onChange={(val) => setLibraryModelFilter(val ? String(val) : "all")}
+              >
+                <Select.Trigger>
+                  <Select.Value />
+                  <Select.Indicator />
+                </Select.Trigger>
+                <Select.Popover>
+                  <ListBox>
+                    <ListBox.Item id="all" textValue={t("voicesFilterModelAll")}>
+                      {t("voicesFilterModelAll")}
+                      <ListBox.ItemIndicator />
+                    </ListBox.Item>
+                    {ttsModels.map((m) => {
+                      const label = m.hf_repo_id.split("/").pop() || m.hf_repo_id;
+                      return (
+                        <ListBox.Item key={m.id} id={m.id} textValue={label}>
+                          {label}
+                          <ListBox.ItemIndicator />
+                        </ListBox.Item>
+                      );
+                    })}
+                  </ListBox>
+                </Select.Popover>
+              </Select>
+            )}
+
+            {voices.length > 4 && (
+              <div className="relative w-52">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <Input
+                  fullWidth
+                  variant="secondary"
+                  value={librarySearch}
+                  onChange={(e) => setLibrarySearch(e.target.value)}
+                  placeholder={t("voicesSearchPlaceholder")}
+                  className="pl-8"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Voice Library Cards */}
-      {voices.length > 0 ? (
+      {filteredVoices.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          {voices.map((voice) => {
+          {filteredVoices.map((voice) => {
+            if (voice.type === "preset") {
+              const ownerModelId = voice.source_model_id || voice.model_id || "";
+              const rawPresetId = voice.preset_voice_id || voice.id;
+              const presetOption = toUnifiedPresetVoice({
+                id: rawPresetId,
+                name: voice.name,
+                description: voice.description,
+                language: voice.language,
+                gender: voice.gender,
+                age: voice.age,
+                accent: voice.accent,
+                style: voice.style,
+                is_default: Boolean(voice.is_default),
+                preview_audio_url: voice.preview_audio_url ?? null,
+                preview_cached: Boolean(voice.preview_cached),
+                favorite: Boolean(voice.favorite),
+                is_customized: Boolean(voice.is_customized),
+              });
+              const previewKey = buildVoicePreviewKey(ownerModelId, presetOption);
+              const isPlaying = playingKey === previewKey;
+              const isLoadingPreview = loadingKey === previewKey;
+              const modelLabel = voice.hf_repo_id?.split("/").pop() || voice.hf_repo_id || "";
+              const presetBadges: string[] = [];
+              const gKey = getGenderLabelKey(voice.gender || "");
+              if (gKey) presetBadges.push(t(gKey));
+              const aKey = getAgeLabelKey(voice.age || "");
+              if (aKey) presetBadges.push(t(aKey));
+              const acKey = getAccentLabelKey(voice.accent || "");
+              if (acKey) presetBadges.push(t(acKey));
+              const sKey = getStyleLabelKey(voice.style || "");
+              if (sKey) presetBadges.push(t(sKey));
+
+              return (
+                <Card key={voice.id} className="justify-between">
+                  <Card.Header className="gap-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <VoiceAvatar
+                          name={voice.name}
+                          initials={presetOption.initials}
+                          gender={voice.gender || ""}
+                          kind="preset"
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Card.Title className="truncate">{voice.name}</Card.Title>
+                            <Chip size="sm" variant="soft" color="default" className="uppercase">
+                              {voice.language}
+                            </Chip>
+                            <Chip size="sm" variant="soft" color="accent">
+                              {t("voiceBadgePreset")}
+                            </Chip>
+                            {modelLabel && (
+                              <Chip size="sm" variant="soft" color="default">
+                                {modelLabel}
+                              </Chip>
+                            )}
+                          </div>
+                          {voice.description && (
+                            <Card.Description className="mt-1">
+                              {voice.description}
+                            </Card.Description>
+                          )}
+                          {presetBadges.length > 0 && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              {presetBadges.map((label) => (
+                                <Chip key={label} size="sm" variant="soft" color="default">
+                                  {label}
+                                </Chip>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="ghost"
+                        aria-label={
+                          voice.favorite ? t("voiceFavoriteRemove") : t("voiceFavoriteAdd")
+                        }
+                        onPress={() =>
+                          toggleFavoriteMut.mutate({
+                            id: voice.id,
+                            favorite: !voice.favorite,
+                          })
+                        }
+                        className={voice.favorite ? "text-amber-500" : "text-muted"}
+                      >
+                        <Star className={`h-4 w-4 ${voice.favorite ? "fill-current" : ""}`} />
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onPress={() =>
+                          useVoiceInStudio(`preset:${rawPresetId}`, ownerModelId || null)
+                        }
+                      >
+                        {t("useInStudioBtn")}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+
+                      {ownerModelId && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant={isPlaying ? "tertiary" : "secondary"}
+                            isPending={isLoadingPreview}
+                            onPress={() =>
+                              togglePreview({
+                                option: presetOption,
+                                modelId: ownerModelId,
+                                onCached: () =>
+                                  queryClient.invalidateQueries({ queryKey: ["voices"] }),
+                              })
+                            }
+                          >
+                            {isPlaying ? (
+                              <Pause className="h-3.5 w-3.5" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5" />
+                            )}
+                            {t("clonePreviewBtn")}
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onPress={() =>
+                              setEditingPreset({ modelId: ownerModelId, option: presetOption })
+                            }
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            {t("voiceEditBtn")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </Card.Header>
+                </Card>
+              );
+            }
+
             const isPreviewOpen = previewVoiceId === voice.id;
             const hasActiveSample = voice.samples.length > 0 || Boolean(voice.design_prompt);
             const isDesignedVoice =
@@ -1101,16 +1393,35 @@ export function VoicesPage() {
                       )}
                     </div>
 
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("deleteBtn")}
-                      onPress={() => deleteMutation.mutate(voice.id)}
-                      className="text-danger"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="ghost"
+                        aria-label={
+                          voice.favorite ? t("voiceFavoriteRemove") : t("voiceFavoriteAdd")
+                        }
+                        onPress={() =>
+                          toggleFavoriteMut.mutate({
+                            id: voice.id,
+                            favorite: !voice.favorite,
+                          })
+                        }
+                        className={voice.favorite ? "text-amber-500" : "text-muted"}
+                      >
+                        <Star className={`h-4 w-4 ${voice.favorite ? "fill-current" : ""}`} />
+                      </Button>
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("deleteBtn")}
+                        onPress={() => deleteMutation.mutate(voice.id)}
+                        className="text-danger"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </div>
 
                   {/* Primary & Quick Sample Actions */}
@@ -1267,7 +1578,7 @@ export function VoicesPage() {
         !creatorOpen && (
           <Card>
             <Card.Content className="py-10 text-center text-sm text-muted">
-              {t("noVoices")}
+              {voices.length === 0 ? t("noVoices") : t("voicesNoMatches")}
             </Card.Content>
           </Card>
         )
@@ -1285,6 +1596,12 @@ export function VoicesPage() {
           />
         </Tabs.Panel>
       </Tabs>
+
+      <VoicePresetEditModal
+        modelId={editingPreset?.modelId ?? ""}
+        voice={editingPreset?.option ?? null}
+        onClose={() => setEditingPreset(null)}
+      />
     </div>
   );
 }

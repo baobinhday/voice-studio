@@ -918,4 +918,12 @@ export const viDict: LocaleDict = {
   musicLyricAlignToggle: "Bám lời chuẩn xác (5Hz-LM)",
   musicLyricAlignHint:
     "Tự bật cho bài dài trên 1 phút. Lập lịch bám từng đoạn lời tuần tự trước khi dựng nhạc (không tăng đỉnh RAM) để tránh nhảy/cắt đoạn.",
+
+  voicesFilterAll: "Tất cả",
+  voicesFilterCloned: "Giọng Clone",
+  voicesFilterPreset: "Giọng mẫu",
+  voiceBadgePreset: "Mẫu sẵn",
+  voicesFilterModelAll: "Tất cả TTS model",
+  voicesSearchPlaceholder: "Tìm giọng đọc...",
+  voicesNoMatches: "Không có giọng nào khớp bộ lọc hiện tại.",
 };

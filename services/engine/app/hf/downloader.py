@@ -25,7 +25,7 @@ from tqdm.std import tqdm as StdTqdm
 from ..config import Settings
 from ..core.events import EventBus
 from ..core.hardware import HardwareProfile
-from ..core.model_voices import cleanup_model_preset_assets
+from ..core.model_voices import cleanup_model_preset_assets, sync_model_preset_voices
 from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord, SettingRecord
@@ -1049,6 +1049,7 @@ async def _download_and_register_single_repo(
                 local_path=str(local_path),
                 size_bytes=actual_size,
                 approved=trust_remote_code_approved,
+                settings=settings,
             )
             payload: dict[str, Any] = {
                 "id": record.id,
@@ -1307,6 +1308,7 @@ async def _upsert_model_record(
     local_path: str,
     size_bytes: int,
     approved: bool,
+    settings: Settings | None = None,
 ) -> ModelRecord:
     await unmark_repo_dismissed(session, inspect_res.repo_id)
     stmt = select(ModelRecord).where(ModelRecord.hf_repo_id == inspect_res.repo_id)
@@ -1342,6 +1344,9 @@ async def _upsert_model_record(
         record.status = "ready"
         record.metadata_json = meta_json
 
+    await session.flush()
+    if settings is not None and task_type == "tts":
+        await sync_model_preset_voices(session=session, record=record, settings=settings, pool=None)
     await session.commit()
     await session.refresh(record)
     return record
@@ -1862,7 +1867,17 @@ async def sync_local_hf_cache_report(
 
             if new_records:
                 await session.flush()
+            for item in repairs:
+                repaired_rec = await session.get(ModelRecord, item["row_id"])
+                if repaired_rec is not None and repaired_rec.task_type == "tts":
+                    await sync_model_preset_voices(
+                        session=session, record=repaired_rec, settings=settings, pool=None
+                    )
             for record in new_records:
+                if record.task_type == "tts":
+                    await sync_model_preset_voices(
+                        session=session, record=record, settings=settings, pool=None
+                    )
                 registered.append(
                     {
                         "id": record.id,

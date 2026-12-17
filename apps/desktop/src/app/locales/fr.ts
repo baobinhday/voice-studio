@@ -901,4 +901,12 @@ export const frDict: LocaleDict = {
   musicLyricAlignToggle: "Alignement strict des paroles (5Hz-LM)",
   musicLyricAlignHint:
     "Activé automatiquement au-delà d'1 min. Planifie chaque couplet et refrain séquentiellement (sans pic RAM) pour éviter les coupures.",
+
+  voicesFilterAll: "Toutes",
+  voicesFilterCloned: "Clonées",
+  voicesFilterPreset: "Prédéfinies",
+  voiceBadgePreset: "Modèle",
+  voicesFilterModelAll: "Tous les modèles TTS",
+  voicesSearchPlaceholder: "Rechercher une voix...",
+  voicesNoMatches: "Aucune voix ne correspond au filtre.",
 };

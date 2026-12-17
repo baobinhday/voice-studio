@@ -904,6 +904,14 @@ export const enDict = {
   musicLyricAlignToggle: "Strict lyric alignment (5Hz-LM)",
   musicLyricAlignHint:
     "Auto-enabled for songs over 1m. Plans every verse & chorus sequentially before audio rendering (no extra peak RAM) to avoid skipping sections.",
+
+  voicesFilterAll: "All",
+  voicesFilterCloned: "Cloned",
+  voicesFilterPreset: "Model Presets",
+  voiceBadgePreset: "Preset",
+  voicesFilterModelAll: "All TTS models",
+  voicesSearchPlaceholder: "Search voices...",
+  voicesNoMatches: "No voices match the current filter.",
 } as const;
 
 export type DictKey = keyof typeof enDict;

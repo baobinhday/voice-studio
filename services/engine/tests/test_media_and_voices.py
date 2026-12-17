@@ -920,28 +920,56 @@ async def test_voices_and_mcp_expose_installed_model_presets_and_cleanup_on_dele
             )
             await session.commit()
 
-        # Zero cloned voices -> /api/v1/voices keeps `voices=[]` and populates `preset_voices`
+        # Zero cloned voices -> /api/v1/voices queries voice_profiles and returns synced presets
         native_res = await client.get("/api/v1/voices")
         assert native_res.status_code == 200
         native_body = native_res.json()
-        assert native_body["voices"] == []
-        assert [v["id"] for v in native_body["preset_voices"]] == ["preset:maichi", "preset:minh"]
-        assert native_body["preset_voices"][0]["type"] == "preset"
-        assert native_body["preset_voices"][0]["model_id"] == "m_zero_presets"
+        assert [v["preset_voice_id"] for v in native_body["voices"]] == ["maichi", "minh"]
+        assert [v["preset_voice_id"] for v in native_body["preset_voices"]] == ["maichi", "minh"]
+        assert native_body["voices"][0]["type"] == "preset"
+        assert native_body["voices"][0]["source_model_id"] == "m_zero_presets"
+        minh_profile_id = native_body["voices"][1]["id"]
 
-        # ?include=all merges presets directly into `voices`
-        merged_res = await client.get("/api/v1/voices?include=all")
-        assert merged_res.status_code == 200
-        assert len(merged_res.json()["voices"]) == 2
+        # Filter ?type=cloned vs ?type=preset
+        cloned_only_res = await client.get("/api/v1/voices?type=cloned")
+        assert cloned_only_res.status_code == 200
+        assert cloned_only_res.json()["voices"] == []
+
+        preset_only_res = await client.get("/api/v1/voices?type=preset&model_id=m_zero_presets")
+        assert preset_only_res.status_code == 200
+        assert [v["preset_voice_id"] for v in preset_only_res.json()["voices"]] == ["maichi", "minh"]
+
+        # Preset rows are genuinely persisted in `voice_profiles`
+        from sqlalchemy import select
+
+        from app.core.model_voices import sync_all_installed_model_presets
+        from app.db.models import VoiceProfile
+
+        async with app.state.db.session_factory() as session:
+            db_presets = (
+                await session.execute(
+                    select(VoiceProfile).where(VoiceProfile.voice_type == "preset")
+                )
+            ).scalars().all()
+            assert {r.preset_voice_id for r in db_presets} == {"maichi", "minh"}
+
+        # Preset voices cannot be deleted individually or given clone samples
+        bad_del = await client.delete(f"/api/v1/voices/{minh_profile_id}")
+        assert bad_del.status_code == 400
+        bad_upload = await client.post(
+            f"/api/v1/voices/{minh_profile_id}/samples",
+            files={"file": ("ref.wav", b"dummy", "audio/wav")},
+        )
+        assert bad_upload.status_code == 400
 
         # OpenAI /v1/audio/voices returns installed presets even when no voice is cloned
         oa_res = await client.get("/v1/audio/voices")
         assert oa_res.status_code == 200
         assert oa_res.json()["object"] == "list"
-        assert [v["id"] for v in oa_res.json()["voices"]] == ["preset:maichi", "preset:minh"]
+        assert [v["preset_voice_id"] for v in oa_res.json()["voices"]] == ["maichi", "minh"]
         assert len(oa_res.json()["data"]) == 2
 
-        # MCP list_voices returns preset voices
+        # MCP list_voices returns preset voices backed by voice_profiles
         mcp_res = await client.post(
             "/mcp",
             headers=mcp_headers,
@@ -961,14 +989,19 @@ async def test_voices_and_mcp_expose_installed_model_presets_and_cleanup_on_dele
         mcp_payload = json.loads(json.loads(mcp_raw)["result"]["content"][0]["text"])
         assert mcp_payload["cloned_count"] == 0
         assert mcp_payload["preset_count"] == 2
-        assert [v["id"] for v in mcp_payload["voices"]] == ["preset:maichi", "preset:minh"]
+        assert [v["preset_voice_id"] for v in mcp_payload["voices"]] == ["maichi", "minh"]
 
-        # Customize preset voice & write cached preview WAV
+        # Customize preset voice directly via PATCH /api/v1/voices/{id} & write cached preview WAV
         patch_res = await client.patch(
-            "/api/v1/models/m_zero_presets/voices/meta",
-            json={"voice_id": "minh", "name": "Minh Studio", "favorite": True},
+            f"/api/v1/voices/{minh_profile_id}",
+            json={"name": "Minh Studio", "favorite": True},
         )
         assert patch_res.status_code == 200
+        assert patch_res.json()["is_customized"] is True
+        assert patch_res.json()["favorite"] is True
+
+        # Re-sync must NOT clobber user customizations
+        await sync_all_installed_model_presets(db=app.state.db, settings=cfg)
 
         cache_dir = voice_preview_cache_dir(cfg)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -980,12 +1013,23 @@ async def test_voices_and_mcp_expose_installed_model_presets_and_cleanup_on_dele
         assert oa_after_patch.json()["voices"][0]["name"] == "Minh Studio"
         assert oa_after_patch.json()["voices"][0]["favorite"] is True
 
-        # Delete model -> preset voices disappear everywhere, overrides & preview WAV cleaned up
+        # Reset metadata via PATCH /api/v1/voices/{id} preserves favorite=True
+        reset_res = await client.patch(
+            f"/api/v1/voices/{minh_profile_id}",
+            json={"reset_meta": True},
+        )
+        assert reset_res.status_code == 200
+        assert reset_res.json()["name"] == "Minh"
+        assert reset_res.json()["is_customized"] is False
+        assert reset_res.json()["favorite"] is True
+
+        # Delete model -> cascade deletes preset VoiceProfile rows, overrides, and preview WAV
         del_res = await client.delete("/api/v1/models/m_zero_presets")
         assert del_res.status_code == 200
-        assert del_res.json()["cleaned_preset_assets"] >= 2
+        assert del_res.json()["cleaned_preset_assets"] >= 3
         assert not preview_wav.exists()
 
+        assert (await client.get("/api/v1/voices")).json()["voices"] == []
         assert (await client.get("/api/v1/voices")).json()["preset_voices"] == []
         assert (await client.get("/v1/audio/voices")).json()["voices"] == []
 
@@ -1009,6 +1053,12 @@ async def test_voices_and_mcp_expose_installed_model_presets_and_cleanup_on_dele
         assert mcp_after_payload["preset_count"] == 0
 
         async with app.state.db.session_factory() as session:
+            remaining_presets = (
+                await session.execute(
+                    select(VoiceProfile).where(VoiceProfile.source_model_id == "m_zero_presets")
+                )
+            ).scalars().all()
+            assert remaining_presets == []
             row = await session.get(SettingRecord, VOICE_PRESET_OVERRIDES_SETTING_KEY)
             saved_overrides = json.loads(row.value_json) if row else {}
             assert not any(k.startswith("zeroweight-ai/zerotts::") for k in saved_overrides)
@@ -1082,7 +1132,14 @@ async def test_flexible_preset_voice_resolution_and_auto_model_selection(
         m4, v4 = await resolve_preset_voice(app.state, "preset:m_zero:maichi")
         assert m4 is not None and m4.id == "m_zero" and v4 == "maichi"
 
-        # OpenAI /v1/audio/speech without `model` auto-picks owning model for voice="af_heart"
+        # Persisted preset VoiceProfile UUID auto-selects owning model
+        voices_list = (await client.get("/api/v1/voices?type=preset&model_id=m_kokoro")).json()["voices"]
+        af_heart_row = next(v for v in voices_list if v["preset_voice_id"] == "af_heart")
+        af_profile_id = af_heart_row["id"]
+        m5, v5 = await resolve_preset_voice(app.state, af_profile_id)
+        assert m5 is not None and m5.id == "m_kokoro" and v5 == "af_heart"
+
+        # OpenAI /v1/audio/speech without `model` auto-picks owning model for voice="af_heart" & UUID
         captured_calls: list[dict[str, object]] = []
 
         class _FakeWorker:
@@ -1118,3 +1175,56 @@ async def test_flexible_preset_voice_resolution_and_auto_model_selection(
         assert len(captured_calls) == 1
         assert captured_calls[0]["model_id"] == "m_kokoro"
         assert captured_calls[0]["extra_params"] == {"preset_voice_id": "af_heart"}
+
+        uuid_res = await client.post(
+            "/v1/audio/speech",
+            json={"input": "Hello UUID", "voice": af_profile_id, "response_format": "wav"},
+        )
+        assert uuid_res.status_code == 200
+        assert len(captured_calls) == 2
+        assert captured_calls[1]["model_id"] == "m_kokoro"
+        assert captured_calls[1]["extra_params"] == {"preset_voice_id": "af_heart"}
+
+
+@pytest.mark.asyncio
+async def test_database_init_schema_upgrades_legacy_voice_profiles_table(tmp_path: Path) -> None:
+    import sqlite3
+
+    from sqlalchemy import select
+
+    from app.db.database import Database
+    from app.db.models import VoiceProfile
+
+    db_path = tmp_path / "legacy_studio.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE voice_profiles (
+                id VARCHAR(36) PRIMARY KEY,
+                name VARCHAR(128) NOT NULL,
+                language VARCHAR(32) NOT NULL DEFAULT 'vi',
+                description TEXT NOT NULL DEFAULT '',
+                default_model_id VARCHAR(36),
+                design_prompt TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO voice_profiles (id, name, language) VALUES ('vp-legacy-1', 'Legacy Voice', 'vi')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(db_path)
+    await db.init_schema()
+    async with db.session_factory() as session:
+        rows = (await session.execute(select(VoiceProfile))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].id == "vp-legacy-1"
+        assert rows[0].voice_type == "cloned"
+        assert rows[0].favorite is False
+    await db.close()

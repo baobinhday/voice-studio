@@ -294,6 +294,26 @@ export function updateModelPresetVoiceMeta(
   );
 }
 
+export function updateVoiceProfileMeta(
+  voiceId: string,
+  payload: {
+    name?: string;
+    gender?: string;
+    age?: string;
+    accent?: string;
+    style?: string;
+    language?: string;
+    description?: string;
+    favorite?: boolean;
+    reset_meta?: boolean;
+  },
+): Promise<VoiceProfile> {
+  return apiFetch<VoiceProfile>(`/api/v1/voices/${voiceId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateSavedVoiceTags(
   voiceId: string,
   tags: string[],
@@ -338,12 +358,28 @@ export interface VoiceSample {
 
 export interface VoiceProfile {
   id: string;
+  type?: "cloned" | "preset";
   name: string;
   language: string;
   description: string;
   default_model_id: string | null;
+  source_model_id?: string | null;
+  model_id?: string | null;
+  preset_voice_id?: string | null;
+  scoped_id?: string | null;
+  hf_repo_id?: string | null;
+  driver_id?: string | null;
   design_prompt: string | null;
   tags: string[];
+  gender?: string;
+  age?: string;
+  accent?: string;
+  style?: string;
+  favorite?: boolean;
+  is_default?: boolean;
+  is_customized?: boolean;
+  preview_audio_url?: string | null;
+  preview_cached?: boolean;
   created_at: string;
   samples: VoiceSample[];
 }

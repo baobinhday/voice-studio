@@ -197,8 +197,8 @@ export function DialoguePage() {
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
   });
   const voicesQuery = useQuery({
-    queryKey: ["voices"],
-    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices"),
+    queryKey: ["voices", "cloned"],
+    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices?type=cloned"),
   });
 
   const ttsModels = (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "tts");

@@ -153,8 +153,8 @@ export function StudioPage() {
   });
 
   const voicesQuery = useQuery({
-    queryKey: ["voices"],
-    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices"),
+    queryKey: ["voices", "cloned"],
+    queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices?type=cloned"),
   });
 
   const historyQuery = useQuery({
