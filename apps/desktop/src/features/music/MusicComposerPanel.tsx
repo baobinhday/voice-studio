@@ -239,7 +239,7 @@ export function MusicComposerPanel({
     prodActive.music_generate ?? prodActive.music_cover ?? prodActive.music_voice_swap;
 
   return (
-    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface-secondary/35 lg:w-[390px] lg:border-r lg:border-b-0">
+    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface-secondary/35 lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
       <div className="border-b border-separator px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -261,16 +261,16 @@ export function MusicComposerPanel({
         >
           <Tabs.ListContainer>
             <Tabs.List aria-label={t("musicTitle")} className="w-full">
-              <Tabs.Tab id="create">
-                {t("musicTabCreate")}
+              <Tabs.Tab id="create" className="flex-1 min-w-0">
+                <span className="truncate">{t("musicTabCreate")}</span>
                 <Tabs.Indicator />
               </Tabs.Tab>
-              <Tabs.Tab id="cover">
-                {t("musicTabCover")}
+              <Tabs.Tab id="cover" className="flex-1 min-w-0">
+                <span className="truncate">{t("musicTabCover")}</span>
                 <Tabs.Indicator />
               </Tabs.Tab>
-              <Tabs.Tab id="voice_swap">
-                {t("musicTabVoiceSwap")}
+              <Tabs.Tab id="voice_swap" className="flex-1 min-w-0">
+                <span className="truncate">{t("musicTabVoiceSwap")}</span>
                 <Tabs.Indicator />
               </Tabs.Tab>
             </Tabs.List>
@@ -323,10 +323,12 @@ export function MusicComposerPanel({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface px-3 py-2.5">
                   <Switch isSelected={customMode} onChange={setCustomMode}>
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <Label className="text-xs font-medium">{t("musicCustomModeToggle")}</Label>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      <Label className="text-xs font-medium">{t("musicCustomModeToggle")}</Label>
+                    </Switch.Content>
                   </Switch>
 
                   <Switch
@@ -334,10 +336,12 @@ export function MusicComposerPanel({
                     isDisabled={!supportsVocals}
                     onChange={setInstrumental}
                   >
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
+                    </Switch.Content>
                   </Switch>
                 </div>
 
@@ -634,10 +638,12 @@ export function MusicComposerPanel({
                 </Slider>
 
                 <Switch isSelected={coverInstrumental} onChange={setCoverInstrumental}>
-                  <Switch.Control>
-                    <Switch.Thumb />
-                  </Switch.Control>
-                  <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
+                  <Switch.Content>
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                    <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
+                  </Switch.Content>
                 </Switch>
 
                 {!coverInstrumental && (

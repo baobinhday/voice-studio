@@ -6,6 +6,8 @@ import {
   Chip,
   Input,
   Label,
+  ListBox,
+  Select,
   Spinner,
   TextArea,
   Tooltip,
@@ -212,43 +214,55 @@ export function MusicLibraryPanel({
         )}
 
         {/* Filter & Standalone Stem Upload Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-56">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="relative min-w-[180px] max-w-xs flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <Input
+                fullWidth
                 aria-label={t("musicSearchPlaceholder")}
                 variant="secondary"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("musicSearchPlaceholder")}
-                className="w-full pl-8"
+                className="pl-8"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
-              {(["all", "create", "cover", "repaint", "voice_swap"] as const).map((m) => (
-                <Button
-                  key={m}
-                  size="sm"
-                  variant={modeFilter === m ? "primary" : "secondary"}
-                  onPress={() => setModeFilter(m)}
-                >
-                  {m === "all"
-                    ? t("allTasks")
-                    : m === "create"
-                      ? t("musicTabCreate")
-                      : m === "cover"
-                        ? t("musicTabCover")
-                        : m === "repaint"
-                          ? t("musicRepaintBtn")
-                          : t("musicTabVoiceSwap")}
-                </Button>
-              ))}
-            </div>
+            <Select
+              variant="secondary"
+              aria-label={t("allTasks")}
+              value={modeFilter}
+              onChange={(val) =>
+                setModeFilter((val ? String(val) : "all") as "all" | MusicTrackItem["mode"])
+              }
+              className="w-40 shrink-0"
+            >
+              <Select.Trigger>
+                <Select.Value />
+                <Select.Indicator />
+              </Select.Trigger>
+              <Select.Popover>
+                <ListBox>
+                  {[
+                    { id: "all", label: t("allTasks") },
+                    { id: "create", label: t("musicTabCreate") },
+                    { id: "cover", label: t("musicTabCover") },
+                    { id: "repaint", label: t("musicRepaintBtn") },
+                    { id: "voice_swap", label: t("musicTabVoiceSwap") },
+                    { id: "stems", label: t("musicStemsBtn") },
+                  ].map((opt) => (
+                    <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                      {opt.label}
+                      <ListBox.ItemIndicator />
+                    </ListBox.Item>
+                  ))}
+                </ListBox>
+              </Select.Popover>
+            </Select>
           </div>
 
-          <div>
+          <div className="shrink-0">
             <input
               ref={standaloneStemInputRef}
               type="file"
@@ -266,7 +280,6 @@ export function MusicLibraryPanel({
               }}
             />
             <Button
-              size="sm"
               variant="secondary"
               isPending={stemsMut.isPending}
               onPress={() => {
@@ -276,6 +289,7 @@ export function MusicLibraryPanel({
                 }
                 standaloneStemInputRef.current?.click();
               }}
+              className="shrink-0"
             >
               <Scissors className="h-3.5 w-3.5" />
               {t("musicSeparateUploadBtn")}

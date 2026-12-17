@@ -269,6 +269,11 @@
     border-radius: var(--radius-field);
   }
 
+  .tabs__tab {
+    white-space: nowrap;
+    min-width: 0;
+  }
+
   /* Remove horizontal inset padding on Tabs panels, Disclosure bodies, and default Accordions */
   .tabs__panel,
   .disclosure__body,
