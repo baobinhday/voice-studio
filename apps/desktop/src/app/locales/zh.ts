@@ -873,4 +873,8 @@ export const zhDict: LocaleDict = {
   memGuardModalRiskHint:
     "在空闲内存严重不足时强行运行可能会导致系统明显卡顿或无响应。",
   memGuardContinueBtn: "仍然继续",
+
+  musicDurationAutoOption: "自动（约 {duration}）",
+  musicDurationCapHint: "当前设备上限 {max}（{ram} 内存）",
+  musicDurationAutoCappedHint: "歌词预估约 {est}，已自动限制为 {max} 以防内存溢出。",
 };

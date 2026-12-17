@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
+import re
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -261,6 +263,86 @@ async def _persist_music_track(
         return serialize_music_track(rec, state.settings.outputs_dir)
 
 
+_GIB = 1024**3
+_LONG_SECTION_TAGS = ("intro", "outro", "instrumental", "solo", "interlude")
+_SHORT_SECTION_TAGS = ("verse", "chorus", "bridge", "pre-chorus", "hook")
+
+
+def compute_max_music_duration_sec(hardware: Any, driver_id: str = "") -> int:
+    """Compute hardware- and model-aware maximum music duration (seconds)."""
+    total_ram_gib = float(getattr(hardware, "total_ram_bytes", 0) or 0) / _GIB
+    vram_gib = float(getattr(hardware, "vram_bytes", 0) or 0) / _GIB
+    os_name = str(getattr(hardware, "os", "") or "").lower()
+    has_discrete_vram = vram_gib > 0.0 and os_name != "darwin"
+
+    if (0.0 < total_ram_gib <= 16.5) or (
+        has_discrete_vram and vram_gib <= 8.5 and total_ram_gib <= 24.5
+    ):
+        hw_cap = 180
+    elif (0.0 < total_ram_gib <= 28.0) or (has_discrete_vram and vram_gib <= 16.5):
+        hw_cap = 240
+    else:
+        hw_cap = 360
+
+    normalized_driver = (driver_id or "").strip().lower()
+    if normalized_driver == "transformers":
+        return min(hw_cap, 30)
+    if normalized_driver == "heartmula":
+        return min(hw_cap, 240)
+    return hw_cap
+
+
+def estimate_lyrics_duration_sec(
+    lyrics: str,
+    *,
+    bpm: int | None = None,
+    instrumental: bool = False,
+    max_sec: int = 240,
+    min_sec: int = 30,
+) -> float:
+    """Estimate natural song duration (seconds) from lyrics, section tags, and BPM."""
+    floor_sec = min(min_sec, max_sec)
+    default_sec = float(max(floor_sec, min(60, max_sec)))
+    if instrumental or not lyrics or not lyrics.strip():
+        return default_sec
+
+    tag_sec = 0.0
+    has_intro_or_outro = False
+    for raw_tag in re.findall(r"\[([^\]]+)\]", lyrics.lower()):
+        if any(tok in raw_tag for tok in _LONG_SECTION_TAGS):
+            tag_sec += 8.0
+            if "intro" in raw_tag or "outro" in raw_tag:
+                has_intro_or_outro = True
+        elif any(tok in raw_tag for tok in _SHORT_SECTION_TAGS):
+            tag_sec += 2.5
+
+    lyric_lines: list[str] = []
+    total_units = 0
+    for raw_line in lyrics.splitlines():
+        cleaned = re.sub(r"\[[^\]]*\]", " ", raw_line).strip()
+        if not cleaned:
+            continue
+        lyric_lines.append(cleaned)
+        cjk_chars = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]", cleaned)
+        non_cjk = re.sub(r"[\u4e00-\u9fff\u3040-\u30ff]", " ", cleaned)
+        words = [w for w in non_cjk.split() if w]
+        total_units += len(cjk_chars) + len(words)
+
+    if not lyric_lines:
+        return default_sec
+
+    effective_bpm = max(50, min(200, int(bpm))) if bpm else 100
+    words_per_sec = max(1.4, min(3.4, 2.1 * (effective_bpm / 100.0)))
+    vocal_sec = max(
+        total_units / words_per_sec,
+        len(lyric_lines) * (2.6 * (100.0 / effective_bpm)),
+    )
+    cushion_sec = 0.0 if has_intro_or_outro else 8.0
+    raw_sec = tag_sec + vocal_sec + cushion_sec
+    rounded = math.ceil(raw_sec / 5.0) * 5.0
+    return float(max(floor_sec, min(max_sec, rounded)))
+
+
 async def run_music_generate_pipeline(
     state: Any,
     *,
@@ -273,7 +355,7 @@ async def run_music_generate_pipeline(
     language: str | None = None,
     bpm: int | None = None,
     musical_key: str | None = None,
-    duration_sec: float = 60.0,
+    duration_sec: float | None = None,
     seed: int | None = None,
     use_lm_planner: bool = False,
 ) -> dict[str, Any]:
@@ -286,6 +368,17 @@ async def run_music_generate_pipeline(
         required_capabilities=req_caps,
         feature_id="music_core",
     )
+
+    max_cap = compute_max_music_duration_sec(state.hardware, record.driver_id)
+    if duration_sec is None or duration_sec <= 0:
+        effective_duration = estimate_lyrics_duration_sec(
+            lyrics,
+            bpm=bpm,
+            instrumental=instrumental,
+            max_sec=max_cap,
+        )
+    else:
+        effective_duration = float(duration_sec)
 
     track_id = str(uuid4())
     out_wav = state.settings.outputs_dir / f"music_{track_id[:12]}.wav"
@@ -310,7 +403,7 @@ async def run_music_generate_pipeline(
                 "language": language,
                 "bpm": bpm,
                 "musical_key": musical_key,
-                "duration_sec": duration_sec,
+                "duration_sec": effective_duration,
                 "seed": seed,
                 "output_path": str(out_wav),
                 "extra_params": {"use_lm_planner": use_lm_planner},

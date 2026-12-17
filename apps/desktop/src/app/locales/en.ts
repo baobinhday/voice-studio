@@ -886,6 +886,10 @@ export const enDict = {
   memGuardModalRiskHint:
     "Running without enough free RAM can slow down your computer sharply or cause the app to stop responding.",
   memGuardContinueBtn: "Continue anyway",
+
+  musicDurationAutoOption: "Auto (~{duration})",
+  musicDurationCapHint: "Max {max} for this device ({ram} RAM)",
+  musicDurationAutoCappedHint: "Lyrics estimate (~{est}) capped to {max} to keep RAM safe.",
 } as const;
 
 export type DictKey = keyof typeof enDict;

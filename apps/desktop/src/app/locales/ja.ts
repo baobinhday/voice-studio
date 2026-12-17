@@ -873,4 +873,9 @@ export const jaDict: LocaleDict = {
   memGuardModalRiskHint:
     "空きメモリが著しく不足した状態で続行すると、システムが応答しなくなる可能性があります。",
   memGuardContinueBtn: "このまま続行",
+
+  musicDurationAutoOption: "自動（約 {duration}）",
+  musicDurationCapHint: "この端末の上限: {max}（RAM {ram}）",
+  musicDurationAutoCappedHint:
+    "歌詞の推定時間（約 {est}）はメモリ保護のため {max} に制限されます。",
 };

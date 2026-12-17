@@ -1692,3 +1692,142 @@ async def test_models_endpoint_includes_estimated_ram_bytes(tmp_path: Path) -> N
             models = resp.json()["models"]
             assert len(models) == 1
             assert models[0]["estimated_ram_bytes"] == int(6.0 * 1024**3)
+
+
+def test_compute_max_music_duration_and_lyrics_estimator() -> None:
+    """Verify hardware/driver duration caps and lyrics+BPM auto-duration estimation."""
+    from app.core.music import compute_max_music_duration_sec, estimate_lyrics_duration_sec
+
+    gib = 1024**3
+    mac_16 = HardwareProfile(
+        os="darwin", arch="arm64", accelerators=["mps", "cpu"],
+        preferred_device="mps", preferred_drivers=[],
+        total_ram_bytes=16 * gib, available_ram_bytes=10 * gib, vram_bytes=16 * gib,
+        recommended_slot_mode="single",
+    )
+    mac_24 = _make_mac_hw()
+    linux_64 = HardwareProfile(
+        os="linux", arch="x86_64", accelerators=["cuda", "cpu"],
+        preferred_device="cuda", preferred_drivers=[],
+        total_ram_bytes=64 * gib, available_ram_bytes=48 * gib, vram_bytes=24 * gib,
+        recommended_slot_mode="dual",
+    )
+    win_8gb_vram = HardwareProfile(
+        os="win32", arch="x86_64", accelerators=["cuda", "cpu"],
+        preferred_device="cuda", preferred_drivers=[],
+        total_ram_bytes=24 * gib, available_ram_bytes=16 * gib, vram_bytes=8 * gib,
+        recommended_slot_mode="dual",
+    )
+
+    assert compute_max_music_duration_sec(mac_16, "ace-step") == 180
+    assert compute_max_music_duration_sec(mac_24, "ace-step") == 240
+    assert compute_max_music_duration_sec(linux_64, "ace-step") == 360
+    assert compute_max_music_duration_sec(win_8gb_vram, "ace-step") == 180
+    assert compute_max_music_duration_sec(linux_64, "transformers") == 30
+    assert compute_max_music_duration_sec(linux_64, "heartmula") == 240
+
+    assert estimate_lyrics_duration_sec("", instrumental=True, max_sec=240) == 60.0
+    assert estimate_lyrics_duration_sec("   ", instrumental=False, max_sec=30) == 30.0
+
+    short_lyrics = "[Verse]\nChiều nay mưa rơi nhẹ trên phố\nAnh nhớ em thật nhiều"
+    short_est = estimate_lyrics_duration_sec(short_lyrics, bpm=90, max_sec=240)
+    assert 30.0 <= short_est <= 90.0
+
+    fast_est = estimate_lyrics_duration_sec(
+        "\n".join([f"[Verse {i}]\nLine one two three four five six" for i in range(6)]),
+        bpm=160,
+        max_sec=240,
+    )
+    slow_est = estimate_lyrics_duration_sec(
+        "\n".join([f"[Verse {i}]\nLine one two three four five six" for i in range(6)]),
+        bpm=70,
+        max_sec=240,
+    )
+    assert slow_est > fast_est
+
+    long_song = "\n".join(
+        ["[Intro]"] + [f"Sáng nay nắng ấm tràn qua phố nhỏ dòng thứ {i}" for i in range(90)] + ["[Outro]"]
+    )
+    assert estimate_lyrics_duration_sec(long_song, max_sec=240) == 240.0
+    assert estimate_lyrics_duration_sec(long_song, max_sec=180) == 180.0
+
+
+@pytest.mark.asyncio
+async def test_music_generate_auto_duration_resolves_for_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify POST /api/v1/music/generate with duration_sec=None computes lyrics duration for worker."""
+    from app.core.music import estimate_lyrics_duration_sec
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        hf_home=tmp_path / "hf",
+        envs_dir=tmp_path / "envs",
+        outputs_dir=tmp_path / "outputs",
+        voices_dir=tmp_path / "voices",
+    )
+    app = create_app(settings)
+    captured_params: dict[str, object] = {}
+
+    class _FakeWorker:
+        async def call(self, method: str, params: dict[str, object], timeout: float = 120.0) -> dict[str, object]:
+            captured_params.update(params)
+            out_wav = _write_test_wav(Path(str(params["output_path"])), duration_sec=0.2)
+            return {
+                "audio_path": str(out_wav),
+                "sample_rate": 16000,
+                "duration_sec": float(params["duration_sec"]),
+                "lyrics": params["lyrics"],
+                "style_tags": params["style_tags"],
+            }
+
+    async def _fake_acquire(*args: object, **kwargs: object) -> _FakeWorker:
+        return _FakeWorker()
+
+    monkeypatch.setattr("app.core.music._acquire_worker", _fake_acquire)
+
+    sample_lyrics = (
+        "[Intro]\n\n"
+        "[Verse]\n"
+        "Chiều mưa rơi nhẹ trên con phố quen\n"
+        "Ánh đèn vàng hắt hiu bên khung cửa sổ\n"
+        "Tìm lại chút bình yên trong giai điệu cũ\n"
+        "[Chorus]\n"
+        "Hát lên đi cho gió cuốn mây trôi\n"
+        "Những kỷ niệm sẽ mãi không phai nhòa\n"
+        "[Outro]"
+    )
+
+    async with app.router.lifespan_context(app):
+        app.state.hardware = _make_mac_hw()
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    hf_repo_id="ACE-Music/Ace-Step1.5",
+                    revision_sha="main",
+                    task_type="music",
+                    driver_id="ace-step",
+                    local_path=str(tmp_path / "ace"),
+                    size_bytes=int(4.8 * 1024**3),
+                    status="ready",
+                )
+            )
+            await session.commit()
+
+        expected = estimate_lyrics_duration_sec(sample_lyrics, bpm=92, max_sec=240)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            resp = await client.post(
+                "/api/v1/music/generate",
+                json={
+                    "prompt": "",
+                    "lyrics": sample_lyrics,
+                    "style_tags": "Acoustic ballad",
+                    "instrumental": False,
+                    "bpm": 92,
+                    "duration_sec": None,
+                },
+            )
+            assert resp.status_code == 200
+            assert captured_params["duration_sec"] == expected
+            assert resp.json()["track"]["duration_sec"] == expected

@@ -882,4 +882,9 @@ export const frDict: LocaleDict = {
   memGuardModalRiskHint:
     "Poursuivre sans assez de RAM libre peut fortement ralentir votre ordinateur ou figer l'application.",
   memGuardContinueBtn: "Continuer quand même",
+
+  musicDurationAutoOption: "Auto (~{duration})",
+  musicDurationCapHint: "Max {max} sur cet appareil ({ram} RAM)",
+  musicDurationAutoCappedHint:
+    "Durée estimée des paroles (~{est}) plafonnée à {max} pour préserver la RAM.",
 };

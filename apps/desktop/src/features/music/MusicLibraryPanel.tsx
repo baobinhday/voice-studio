@@ -812,10 +812,11 @@ function InlineRepaintPanel({
         </div>
       )}
 
-      <div className="space-y-2">
-        <div className="space-y-1">
-          <Label className="text-xs">{t("musicStyleTagsLabel")}</Label>
+      <div className="space-y-4">
+        <div className="flex flex-col gap-2">
+          <Label htmlFor={`repaint-style-${track.id}`}>{t("musicStyleTagsLabel")}</Label>
           <Input
+            id={`repaint-style-${track.id}`}
             fullWidth
             variant="secondary"
             aria-label={t("musicStyleTagsLabel")}
@@ -824,9 +825,10 @@ function InlineRepaintPanel({
           />
         </div>
         {!track.instrumental && (
-          <div className="space-y-1">
-            <Label className="text-xs">{t("musicLyricsLabel")}</Label>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={`repaint-lyrics-${track.id}`}>{t("musicLyricsLabel")}</Label>
             <TextArea
+              id={`repaint-lyrics-${track.id}`}
               fullWidth
               variant="secondary"
               rows={3}

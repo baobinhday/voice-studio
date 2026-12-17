@@ -873,4 +873,9 @@ export const koDict: LocaleDict = {
   memGuardModalRiskHint:
     "여유 RAM이 부족한 상태에서 계속 실행하면 컴퓨터가 급격히 느려지거나 응답하지 않을 수 있습니다.",
   memGuardContinueBtn: "그래도 계속",
+
+  musicDurationAutoOption: "자동 (약 {duration})",
+  musicDurationCapHint: "이 기기 최대 {max} ({ram} RAM)",
+  musicDurationAutoCappedHint:
+    "가사 예상 길이(~{est})가 메모리 보호를 위해 {max}로 제한되었습니다.",
 };

@@ -40,7 +40,7 @@ class MusicGenerateRequest(BaseModel):
     language: str | None = Field(default=None, max_length=32)
     bpm: int | None = Field(default=None, ge=30, le=300)
     musical_key: str | None = Field(default=None, max_length=32)
-    duration_sec: float = Field(default=60.0, ge=10.0, le=360.0)
+    duration_sec: float | None = Field(default=None, ge=10.0, le=360.0)
     seed: int | None = None
     use_lm_planner: bool = False
 

@@ -1027,7 +1027,7 @@ export function generateMusicTrack(payload: {
   language?: string | null;
   bpm?: number | null;
   musical_key?: string | null;
-  duration_sec?: number;
+  duration_sec?: number | null;
   seed?: number | null;
   use_lm_planner?: boolean;
 }): Promise<{ job_id: string; track: MusicTrackItem }> {

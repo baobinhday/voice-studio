@@ -45,6 +45,14 @@ import {
   swapMusicVoice,
 } from "../../lib/api";
 import { GIB, type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
+import {
+  DURATION_PRESETS,
+  computeMaxMusicDurationSec,
+  estimateLyricsDurationSec,
+  formatDurationClock,
+  formatDurationPresetLabel,
+  formatDurationShort,
+} from "../../lib/musicDuration";
 
 const GENRE_CHIPS = [
   "V-Pop",
@@ -57,13 +65,6 @@ const GENRE_CHIPS = [
 ] as const;
 
 const LYRIC_TAGS = ["[Intro]", "[Verse]", "[Chorus]", "[Bridge]", "[Outro]"] as const;
-
-const DURATION_OPTIONS = [
-  { value: 30, label: "30s" },
-  { value: 60, label: "1m" },
-  { value: 120, label: "2m" },
-  { value: 180, label: "3m" },
-] as const;
 
 export type ComposerTab = "create" | "cover" | "voice_swap";
 
@@ -125,7 +126,7 @@ export function MusicComposerPanel({
   const [styleTags, setStyleTags] = useState("");
   const [lyrics, setLyrics] = useState("");
   const [title, setTitle] = useState("");
-  const [durationSec, setDurationSec] = useState<number>(60);
+  const [durationChoice, setDurationChoice] = useState<"auto" | number>("auto");
   const [language, setLanguage] = useState("vi");
   const [bpm, setBpm] = useState("");
   const [musicalKey, setMusicalKey] = useState("");
@@ -164,9 +165,45 @@ export function MusicComposerPanel({
     Boolean(bundles.music_voice_swap?.ready) || (stemModels.length > 0 && svcModels.length > 0);
 
   const systemStatus = statusQuery.data;
+  const parsedBpmVal = bpm.trim() ? Number.parseInt(bpm.trim(), 10) : null;
+  const safeBpm = parsedBpmVal && Number.isFinite(parsedBpmVal) ? parsedBpmVal : null;
+  const maxDurationSec = useMemo(
+    () => computeMaxMusicDurationSec(systemStatus, selectedMusicModel),
+    [selectedMusicModel, systemStatus],
+  );
+  const autoEstimate = useMemo(
+    () =>
+      estimateLyricsDurationSec({
+        lyrics: customMode && !effectiveInstrumental ? lyrics : "",
+        bpm: safeBpm,
+        instrumental: effectiveInstrumental,
+        maxSec: maxDurationSec,
+      }),
+    [customMode, effectiveInstrumental, lyrics, maxDurationSec, safeBpm],
+  );
+  const effectiveDurationChoice: "auto" | number =
+    durationChoice === "auto" ? "auto" : Math.min(durationChoice, maxDurationSec);
+  const resolvedDurationSec =
+    effectiveDurationChoice === "auto" ? autoEstimate.seconds : effectiveDurationChoice;
+  const availableDurationPresets = useMemo(
+    () => DURATION_PRESETS.filter((sec) => sec <= maxDurationSec),
+    [maxDurationSec],
+  );
+  const totalRamBytes =
+    systemStatus?.hardware?.total_ram_bytes ?? systemStatus?.memory?.total_bytes ?? 0;
+
   const willUseLm = !customMode && !effectiveInstrumental && useLmPlanner;
   const createExtraBytes =
-    (willUseLm ? 3.5 * GIB : 0) + (durationSec >= 180 ? 1.5 * GIB : durationSec >= 120 ? 0.8 * GIB : 0);
+    (willUseLm ? 3.5 * GIB : 0) +
+    (resolvedDurationSec >= 300
+      ? 2.2 * GIB
+      : resolvedDurationSec >= 240
+        ? 1.8 * GIB
+        : resolvedDurationSec >= 180
+          ? 1.3 * GIB
+          : resolvedDurationSec >= 120
+            ? 0.7 * GIB
+            : 0);
 
   const createAssessment = useMemo(
     () =>
@@ -241,7 +278,7 @@ export function MusicComposerPanel({
         language: effectiveInstrumental ? null : language || null,
         bpm: parsedBpm && Number.isFinite(parsedBpm) ? parsedBpm : null,
         musical_key: musicalKey.trim() || null,
-        duration_sec: durationSec,
+        duration_sec: effectiveDurationChoice === "auto" ? null : effectiveDurationChoice,
         seed: parsedSeed !== null && Number.isFinite(parsedSeed) ? parsedSeed : null,
         use_lm_planner: !customMode && !effectiveInstrumental && useLmPlanner,
       });
@@ -308,22 +345,22 @@ export function MusicComposerPanel({
   };
 
   return (
-    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface-secondary/35 lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
-      <div className="border-b border-separator px-4 py-3">
+    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
+      <div className="border-b border-separator px-5 py-3.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <span className="inline-flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent-soft-foreground">
               <Music2 className="h-4 w-4" />
             </span>
             <div>
-              <h1 className="text-sm font-semibold text-foreground">{t("musicTitle")}</h1>
-              <p className="text-[11px] text-muted">{t("musicSubtitle")}</p>
+              <h1 className="text-base font-semibold text-foreground">{t("musicTitle")}</h1>
+              <p className="text-xs text-muted">{t("musicSubtitle")}</p>
             </div>
           </div>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-5">
         <Tabs
           selectedKey={activeTab}
           onSelectionChange={(k) => onTabChange(String(k) as ComposerTab)}
@@ -346,7 +383,7 @@ export function MusicComposerPanel({
           </Tabs.ListContainer>
 
           {/* TAB 1: CREATE */}
-          <Tabs.Panel id="create" className="pt-4 space-y-4">
+          <Tabs.Panel id="create" className="pt-5 space-y-5">
             {!coreReady ? (
               <MissingFeatureCard
                 title={t("musicCoreMissingTitle")}
@@ -357,46 +394,44 @@ export function MusicComposerPanel({
             ) : (
               <>
                 {musicModels.length > 0 && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">{t("musicModelLabel")}</Label>
-                    <Select
-                      fullWidth
-                      variant="secondary"
-                      aria-label={t("musicModelLabel")}
-                      value={selectedMusicModel?.id ?? null}
-                      onChange={(val) => {
-                        if (val) onSelectMusicModelId(String(val));
-                      }}
-                    >
-                      <Select.Trigger>
-                        <Select.Value />
-                        <Select.Indicator />
-                      </Select.Trigger>
-                      <Select.Popover>
-                        <ListBox>
-                          {musicModels.map((m) => (
-                            <ListBox.Item
-                              key={m.id}
-                              id={m.id}
-                              textValue={m.hf_repo_id.split("/").pop() || m.hf_repo_id}
-                            >
-                              {m.hf_repo_id.split("/").pop() || m.hf_repo_id}
-                              <ListBox.ItemIndicator />
-                            </ListBox.Item>
-                          ))}
-                        </ListBox>
-                      </Select.Popover>
-                    </Select>
-                  </div>
+                  <Select
+                    fullWidth
+                    variant="secondary"
+                    aria-label={t("musicModelLabel")}
+                    value={selectedMusicModel?.id ?? null}
+                    onChange={(val) => {
+                      if (val) onSelectMusicModelId(String(val));
+                    }}
+                  >
+                    <Label>{t("musicModelLabel")}</Label>
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        {musicModels.map((m) => (
+                          <ListBox.Item
+                            key={m.id}
+                            id={m.id}
+                            textValue={m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                          >
+                            {m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                        ))}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator bg-surface px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-separator bg-surface-secondary/50 px-3.5 py-3">
                   <Switch isSelected={customMode} onChange={setCustomMode}>
                     <Switch.Content>
                       <Switch.Control>
                         <Switch.Thumb />
                       </Switch.Control>
-                      <Label className="text-xs font-medium">{t("musicCustomModeToggle")}</Label>
+                      <Label>{t("musicCustomModeToggle")}</Label>
                     </Switch.Content>
                   </Switch>
 
@@ -409,60 +444,64 @@ export function MusicComposerPanel({
                       <Switch.Control>
                         <Switch.Thumb />
                       </Switch.Control>
-                      <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
+                      <Label>{t("musicInstrumentalToggle")}</Label>
                     </Switch.Content>
                   </Switch>
                 </div>
 
                 {!supportsVocals && (
-                  <p className="text-[11px] text-warning">{t("musicInstrumentalOnlyHint")}</p>
+                  <p className="text-xs text-warning">{t("musicInstrumentalOnlyHint")}</p>
                 )}
 
                 {!customMode ? (
-                  <div className="space-y-2">
-                    <Label className="text-xs font-medium">{t("musicPromptLabel")}</Label>
-                    <TextArea
-                      fullWidth
-                      variant="secondary"
-                      rows={4}
-                      aria-label={t("musicPromptLabel")}
-                      placeholder={t("musicPromptPlaceholder")}
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                    />
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="music-prompt">{t("musicPromptLabel")}</Label>
+                      <TextArea
+                        id="music-prompt"
+                        fullWidth
+                        variant="secondary"
+                        rows={4}
+                        aria-label={t("musicPromptLabel")}
+                        placeholder={t("musicPromptPlaceholder")}
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                      />
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
                       {GENRE_CHIPS.map((chip) => (
                         <button
                           key={chip}
                           type="button"
                           onClick={() => appendChip(chip, "create")}
-                          className="rounded-md border border-separator bg-surface px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-accent/60 hover:text-foreground"
+                          className="rounded-md border border-separator bg-surface-secondary/60 px-2.5 py-1 text-xs text-muted transition-colors hover:border-accent/60 hover:bg-surface-secondary hover:text-foreground"
                         >
                           + {chip}
                         </button>
                       ))}
                     </div>
                     {!effectiveInstrumental && (
-                      <div className="space-y-1 rounded-xl border border-separator bg-surface px-3 py-2">
+                      <div className="space-y-2 rounded-2xl border border-separator bg-surface-secondary/50 p-3.5">
                         <Switch isSelected={useLmPlanner} onChange={setUseLmPlanner}>
                           <Switch.Content>
                             <Switch.Control>
                               <Switch.Thumb />
                             </Switch.Control>
-                            <Label className="text-xs font-medium">{t("musicAiLyricsToggle")}</Label>
+                            <Label>{t("musicAiLyricsToggle")}</Label>
                           </Switch.Content>
                         </Switch>
-                        <p className="text-[11px] leading-relaxed text-muted">
+                        <p className="text-xs leading-relaxed text-muted">
                           {t("musicAiLyricsHint")}
                         </p>
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-medium">{t("musicSongTitleLabel")}</Label>
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="music-song-title">{t("musicSongTitleLabel")}</Label>
                       <Input
+                        id="music-song-title"
                         fullWidth
                         variant="secondary"
                         aria-label={t("musicSongTitleLabel")}
@@ -472,9 +511,10 @@ export function MusicComposerPanel({
                       />
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-medium">{t("musicStyleTagsLabel")}</Label>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="music-style-tags">{t("musicStyleTagsLabel")}</Label>
                       <TextArea
+                        id="music-style-tags"
                         fullWidth
                         variant="secondary"
                         rows={2}
@@ -483,13 +523,13 @@ export function MusicComposerPanel({
                         value={styleTags}
                         onChange={(e) => setStyleTags(e.target.value)}
                       />
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-1.5">
                         {GENRE_CHIPS.map((chip) => (
                           <button
                             key={chip}
                             type="button"
                             onClick={() => appendChip(chip, "create")}
-                            className="rounded-md border border-separator bg-surface px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-accent/60 hover:text-foreground"
+                            className="rounded-md border border-separator bg-surface-secondary/60 px-2.5 py-1 text-xs text-muted transition-colors hover:border-accent/60 hover:bg-surface-secondary hover:text-foreground"
                           >
                             + {chip}
                           </button>
@@ -498,23 +538,22 @@ export function MusicComposerPanel({
                     </div>
 
                     {!effectiveInstrumental && (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <Label className="text-xs font-medium">{t("musicLyricsLabel")}</Label>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="music-lyrics">{t("musicLyricsLabel")}</Label>
+                        <div className="flex flex-wrap gap-1.5">
                           {LYRIC_TAGS.map((tag) => (
                             <button
                               key={tag}
                               type="button"
                               onClick={() => insertLyricTag(tag)}
-                              className="rounded-md border border-separator bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted transition-colors hover:border-accent/60 hover:text-foreground"
+                              className="rounded-md border border-separator bg-surface-secondary/60 px-2 py-0.5 font-mono text-[11px] text-muted transition-colors hover:border-accent/60 hover:bg-surface-secondary hover:text-foreground"
                             >
                               {tag}
                             </button>
                           ))}
                         </div>
                         <TextArea
+                          id="music-lyrics"
                           fullWidth
                           variant="secondary"
                           rows={6}
@@ -526,10 +565,11 @@ export function MusicComposerPanel({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="space-y-1">
-                        <Label className="text-[11px] text-muted">BPM</Label>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="music-bpm">BPM</Label>
                         <Input
+                          id="music-bpm"
                           fullWidth
                           variant="secondary"
                           aria-label="BPM"
@@ -538,9 +578,10 @@ export function MusicComposerPanel({
                           onChange={(e) => setBpm(e.target.value)}
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-[11px] text-muted">{t("musicKeyLabel")}</Label>
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="music-key">{t("musicKeyLabel")}</Label>
                         <Input
+                          id="music-key"
                           fullWidth
                           variant="secondary"
                           aria-label={t("musicKeyLabel")}
@@ -549,9 +590,10 @@ export function MusicComposerPanel({
                           onChange={(e) => setMusicalKey(e.target.value)}
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-[11px] text-muted">Seed</Label>
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="music-seed">Seed</Label>
                         <Input
+                          id="music-seed"
                           fullWidth
                           variant="secondary"
                           aria-label="Seed"
@@ -564,37 +606,50 @@ export function MusicComposerPanel({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <Label className="text-xs font-medium">{t("musicDurationLabel")}</Label>
+                <div className="space-y-2.5 border-t border-separator pt-4">
+                  <div className="grid items-start grid-cols-2 gap-3">
                     <Select
                       fullWidth
                       variant="secondary"
                       aria-label={t("musicDurationLabel")}
-                      value={String(durationSec)}
-                      onChange={(val) => {
-                        if (val) setDurationSec(Number(val));
-                      }}
+                      value={String(effectiveDurationChoice)}
+                      onChange={(val) =>
+                        setDurationChoice(val === "auto" || !val ? "auto" : Number(val))
+                      }
                     >
+                      <Label>{t("musicDurationLabel")}</Label>
                       <Select.Trigger>
                         <Select.Value />
                         <Select.Indicator />
                       </Select.Trigger>
                       <Select.Popover>
                         <ListBox>
-                          {DURATION_OPTIONS.map((opt) => (
-                            <ListBox.Item key={opt.value} id={String(opt.value)} textValue={opt.label}>
-                              {opt.label}
-                              <ListBox.ItemIndicator />
-                            </ListBox.Item>
-                          ))}
+                          <ListBox.Item
+                            id="auto"
+                            textValue={t("musicDurationAutoOption").replace(
+                              "{duration}",
+                              formatDurationClock(autoEstimate.seconds),
+                            )}
+                          >
+                            {t("musicDurationAutoOption").replace(
+                              "{duration}",
+                              formatDurationClock(autoEstimate.seconds),
+                            )}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {availableDurationPresets.map((sec) => {
+                            const label = formatDurationPresetLabel(sec);
+                            return (
+                              <ListBox.Item key={sec} id={String(sec)} textValue={label}>
+                                {label}
+                                <ListBox.ItemIndicator />
+                              </ListBox.Item>
+                            );
+                          })}
                         </ListBox>
                       </Select.Popover>
                     </Select>
-                  </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-xs font-medium">{t("musicVocalLangLabel")}</Label>
                     <Select
                       fullWidth
                       variant="secondary"
@@ -605,6 +660,7 @@ export function MusicComposerPanel({
                         if (val) setLanguage(String(val));
                       }}
                     >
+                      <Label>{t("musicVocalLangLabel")}</Label>
                       <Select.Trigger>
                         <Select.Value />
                         <Select.Indicator />
@@ -628,6 +684,22 @@ export function MusicComposerPanel({
                       </Select.Popover>
                     </Select>
                   </div>
+
+                  {totalRamBytes > 0 && (
+                    <p className="text-xs text-muted">
+                      {t("musicDurationCapHint")
+                        .replace("{max}", formatDurationShort(maxDurationSec))
+                        .replace("{ram}", formatBytes(totalRamBytes))}
+                    </p>
+                  )}
+
+                  {effectiveDurationChoice === "auto" && autoEstimate.wasCapped && (
+                    <p className="text-xs text-warning">
+                      {t("musicDurationAutoCappedHint")
+                        .replace("{est}", formatDurationClock(autoEstimate.rawSeconds))
+                        .replace("{max}", formatDurationShort(maxDurationSec))}
+                    </p>
+                  )}
                 </div>
 
                 <MemoryGuardBanner assessment={createAssessment} compact />
@@ -654,7 +726,7 @@ export function MusicComposerPanel({
           </Tabs.Panel>
 
           {/* TAB 2: COVER / REMIX */}
-          <Tabs.Panel id="cover" className="pt-4 space-y-4">
+          <Tabs.Panel id="cover" className="pt-5 space-y-5">
             {!coverReady ? (
               <MissingFeatureCard
                 title={t("musicCoverMissingTitle")}
@@ -679,9 +751,10 @@ export function MusicComposerPanel({
                   fileInputRef={coverFileInputRef}
                 />
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">{t("musicNewStyleLabel")}</Label>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="music-cover-style">{t("musicNewStyleLabel")}</Label>
                   <TextArea
+                    id="music-cover-style"
                     fullWidth
                     variant="secondary"
                     rows={3}
@@ -690,13 +763,13 @@ export function MusicComposerPanel({
                     value={coverStyleTags}
                     onChange={(e) => setCoverStyleTags(e.target.value)}
                   />
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {GENRE_CHIPS.map((chip) => (
                       <button
                         key={chip}
                         type="button"
                         onClick={() => appendChip(chip, "cover")}
-                        className="rounded-md border border-separator bg-surface px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-accent/60 hover:text-foreground"
+                        className="rounded-md border border-separator bg-surface-secondary/60 px-2.5 py-1 text-xs text-muted transition-colors hover:border-accent/60 hover:bg-surface-secondary hover:text-foreground"
                       >
                         + {chip}
                       </button>
@@ -704,48 +777,51 @@ export function MusicComposerPanel({
                   </div>
                 </div>
 
-                <Slider
-                  minValue={0.1}
-                  maxValue={1.0}
-                  step={0.05}
-                  value={coverStrength}
-                  onChange={(v) => setCoverStrength(Array.isArray(v) ? v[0] : v)}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <Label>{t("musicCoverStrengthLabel")}</Label>
-                    <Slider.Output className="font-mono tabular-nums text-muted">
-                      {() => `${Math.round(coverStrength * 100)}%`}
-                    </Slider.Output>
-                  </div>
-                  <Slider.Track>
-                    <Slider.Fill />
-                    <Slider.Thumb />
-                  </Slider.Track>
-                </Slider>
+                <div className="space-y-4 border-t border-separator pt-4">
+                  <Slider
+                    minValue={0.1}
+                    maxValue={1.0}
+                    step={0.05}
+                    value={coverStrength}
+                    onChange={(v) => setCoverStrength(Array.isArray(v) ? v[0] : v)}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <Label>{t("musicCoverStrengthLabel")}</Label>
+                      <Slider.Output className="font-mono text-xs tabular-nums text-muted">
+                        {() => `${Math.round(coverStrength * 100)}%`}
+                      </Slider.Output>
+                    </div>
+                    <Slider.Track>
+                      <Slider.Fill />
+                      <Slider.Thumb />
+                    </Slider.Track>
+                  </Slider>
 
-                <Switch isSelected={coverInstrumental} onChange={setCoverInstrumental}>
-                  <Switch.Content>
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <Label className="text-xs font-medium">{t("musicInstrumentalToggle")}</Label>
-                  </Switch.Content>
-                </Switch>
+                  <Switch isSelected={coverInstrumental} onChange={setCoverInstrumental}>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      <Label>{t("musicInstrumentalToggle")}</Label>
+                    </Switch.Content>
+                  </Switch>
 
-                {!coverInstrumental && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">{t("musicCoverLyricsOptional")}</Label>
-                    <TextArea
-                      fullWidth
-                      variant="secondary"
-                      rows={3}
-                      aria-label={t("musicCoverLyricsOptional")}
-                      placeholder={t("musicLyricsPlaceholder")}
-                      value={coverLyrics}
-                      onChange={(e) => setCoverLyrics(e.target.value)}
-                    />
-                  </div>
-                )}
+                  {!coverInstrumental && (
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="music-cover-lyrics">{t("musicCoverLyricsOptional")}</Label>
+                      <TextArea
+                        id="music-cover-lyrics"
+                        fullWidth
+                        variant="secondary"
+                        rows={3}
+                        aria-label={t("musicCoverLyricsOptional")}
+                        placeholder={t("musicLyricsPlaceholder")}
+                        value={coverLyrics}
+                        onChange={(e) => setCoverLyrics(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
 
                 <MemoryGuardBanner assessment={coverAssessment} compact />
 
@@ -770,7 +846,7 @@ export function MusicComposerPanel({
           </Tabs.Panel>
 
           {/* TAB 3: SINGING VOICE SWAP */}
-          <Tabs.Panel id="voice_swap" className="pt-4 space-y-4">
+          <Tabs.Panel id="voice_swap" className="pt-5 space-y-5">
             {!voiceSwapReady ? (
               <MissingFeatureCard
                 title={t("musicSwapMissingTitle")}
@@ -824,67 +900,69 @@ export function MusicComposerPanel({
                   </Alert>
                 )}
 
-                <Slider
-                  minValue={-12}
-                  maxValue={12}
-                  step={1}
-                  value={pitchShift}
-                  onChange={(v) => setPitchShift(Array.isArray(v) ? v[0] : v)}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <Label>{t("musicPitchShiftLabel")}</Label>
-                    <Slider.Output className="font-mono tabular-nums text-muted">
-                      {() => `${pitchShift > 0 ? `+${pitchShift}` : pitchShift} st`}
-                    </Slider.Output>
+                <div className="space-y-4 border-t border-separator pt-4">
+                  <Slider
+                    minValue={-12}
+                    maxValue={12}
+                    step={1}
+                    value={pitchShift}
+                    onChange={(v) => setPitchShift(Array.isArray(v) ? v[0] : v)}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <Label>{t("musicPitchShiftLabel")}</Label>
+                      <Slider.Output className="font-mono text-xs tabular-nums text-muted">
+                        {() => `${pitchShift > 0 ? `+${pitchShift}` : pitchShift} st`}
+                      </Slider.Output>
+                    </div>
+                    <Slider.Track>
+                      <Slider.Fill />
+                      <Slider.Thumb />
+                    </Slider.Track>
+                  </Slider>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <Slider
+                      minValue={-12}
+                      maxValue={12}
+                      step={0.5}
+                      value={vocalGainDb}
+                      onChange={(v) => setVocalGainDb(Array.isArray(v) ? v[0] : v)}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <Label>{t("musicVocalGainLabel")}</Label>
+                        <Slider.Output className="font-mono text-xs tabular-nums text-muted">
+                          {() => `${vocalGainDb > 0 ? `+${vocalGainDb}` : vocalGainDb} dB`}
+                        </Slider.Output>
+                      </div>
+                      <Slider.Track>
+                        <Slider.Fill />
+                        <Slider.Thumb />
+                      </Slider.Track>
+                    </Slider>
+
+                    <Slider
+                      minValue={-12}
+                      maxValue={12}
+                      step={0.5}
+                      value={beatGainDb}
+                      onChange={(v) => setBeatGainDb(Array.isArray(v) ? v[0] : v)}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <Label>{t("musicBeatGainLabel")}</Label>
+                        <Slider.Output className="font-mono text-xs tabular-nums text-muted">
+                          {() => `${beatGainDb > 0 ? `+${beatGainDb}` : beatGainDb} dB`}
+                        </Slider.Output>
+                      </div>
+                      <Slider.Track>
+                        <Slider.Fill />
+                        <Slider.Thumb />
+                      </Slider.Track>
+                    </Slider>
                   </div>
-                  <Slider.Track>
-                    <Slider.Fill />
-                    <Slider.Thumb />
-                  </Slider.Track>
-                </Slider>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <Slider
-                    minValue={-12}
-                    maxValue={12}
-                    step={0.5}
-                    value={vocalGainDb}
-                    onChange={(v) => setVocalGainDb(Array.isArray(v) ? v[0] : v)}
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <Label>{t("musicVocalGainLabel")}</Label>
-                      <Slider.Output className="font-mono tabular-nums text-muted">
-                        {() => `${vocalGainDb > 0 ? `+${vocalGainDb}` : vocalGainDb} dB`}
-                      </Slider.Output>
-                    </div>
-                    <Slider.Track>
-                      <Slider.Fill />
-                      <Slider.Thumb />
-                    </Slider.Track>
-                  </Slider>
-
-                  <Slider
-                    minValue={-12}
-                    maxValue={12}
-                    step={0.5}
-                    value={beatGainDb}
-                    onChange={(v) => setBeatGainDb(Array.isArray(v) ? v[0] : v)}
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <Label>{t("musicBeatGainLabel")}</Label>
-                      <Slider.Output className="font-mono tabular-nums text-muted">
-                        {() => `${beatGainDb > 0 ? `+${beatGainDb}` : beatGainDb} dB`}
-                      </Slider.Output>
-                    </div>
-                    <Slider.Track>
-                      <Slider.Fill />
-                      <Slider.Thumb />
-                    </Slider.Track>
-                  </Slider>
                 </div>
 
-                <div className="flex items-start gap-2 rounded-xl border border-separator bg-surface px-3 py-2 text-[11px] text-muted">
-                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                <div className="flex items-start gap-2 rounded-2xl border border-separator bg-surface-secondary/50 p-3.5 text-xs text-muted">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
                   <span>{t("musicVoiceSwapTip")}</span>
                 </div>
 
@@ -940,10 +1018,10 @@ function MissingFeatureCard({
 }) {
   const { t } = useT();
   return (
-    <div className="space-y-3 rounded-2xl border border-separator bg-surface p-4">
+    <div className="space-y-3 rounded-2xl border border-separator bg-surface-secondary/50 p-4">
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-foreground">{title}</h3>
+          <h3 className="text-sm font-semibold text-foreground">{title}</h3>
           {missingBytes > 0 && (
             <Chip size="sm" variant="soft" color="warning">
               ~{formatBytes(missingBytes)}
@@ -977,8 +1055,7 @@ function SourceAudioSelector({
 }) {
   const { t } = useT();
   return (
-    <div className="space-y-2 rounded-xl border border-separator bg-surface p-3">
-      <Label className="text-xs font-medium">{t("musicSourceTrackLabel")}</Label>
+    <div className="flex flex-col gap-3 rounded-2xl border border-separator bg-surface-secondary/50 p-3.5">
       <Select
         fullWidth
         variant="secondary"
@@ -988,6 +1065,7 @@ function SourceAudioSelector({
         value={uploadedFile ? null : selectedTrackId || null}
         onChange={(val) => onSelectTrackId(val ? String(val) : "")}
       >
+        <Label>{t("musicSourceTrackLabel")}</Label>
         <Select.Trigger>
           <Select.Value />
           <Select.Indicator />

@@ -899,4 +899,9 @@ export const viDict: LocaleDict = {
   memGuardModalRiskHint:
     "Tiếp tục khi thiếu RAM nghiêm trọng có thể khiến máy bị chậm đột ngột hoặc treo ứng dụng.",
   memGuardContinueBtn: "Vẫn tiếp tục",
+
+  musicDurationAutoOption: "Tự động (~{duration})",
+  musicDurationCapHint: "Tối đa {max} cho máy này ({ram} RAM)",
+  musicDurationAutoCappedHint:
+    "Lời dài ước lượng ~{est}, tự giới hạn còn {max} để tránh tràn RAM.",
 };

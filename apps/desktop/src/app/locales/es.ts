@@ -882,4 +882,9 @@ export const esDict: LocaleDict = {
   memGuardModalRiskHint:
     "Continuar sin suficiente RAM libre puede ralentizar gravemente tu equipo o colgar la aplicación.",
   memGuardContinueBtn: "Continuar de todos modos",
+
+  musicDurationAutoOption: "Auto (~{duration})",
+  musicDurationCapHint: "Máx. {max} en este equipo ({ram} RAM)",
+  musicDurationAutoCappedHint:
+    "La duración estimada de la letra (~{est}) se limitó a {max} para proteger la RAM.",
 };
