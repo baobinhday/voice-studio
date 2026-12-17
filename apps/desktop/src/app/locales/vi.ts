@@ -870,4 +870,8 @@ export const viDict: LocaleDict = {
   musicStageConvertingVocal: "Đang chuyển đổi sang giọng hát mới...",
   musicStageMixing: "Đang hòa âm và cân bằng âm lượng...",
   musicStageSaving: "Đang hoàn tất và lưu bài hát...",
+
+  modelsRescanCacheBtn: "Quét cache cục bộ",
+  toastRescanFound: "Đã nhận diện {count} mô hình trong cache",
+  toastRescanNone: "Không tìm thấy mô hình mới trong cache",
 };

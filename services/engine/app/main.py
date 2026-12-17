@@ -36,7 +36,7 @@ from .core.pool import ModelPool
 from .core.queue import PriorityJobQueue
 from .db.database import Database
 from .db.models import ApiKeyRecord, SettingRecord
-from .hf.downloader import DownloadRegistry
+from .hf.downloader import DownloadRegistry, sync_local_hf_cache
 from .mcp.server import build_mcp_asgi_app, create_mcp_server
 from .security import SecurityMiddleware, SecurityRuntimeState
 from .workers.manager import EnvProvisioner
@@ -140,6 +140,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 configured_port = saved["port"]
 
         write_network_config(cfg.network_file, security_state.lan_mode, configured_port)
+
+        try:
+            synced = await sync_local_hf_cache(
+                settings=cfg, db=db, hardware=hardware, respect_dismissed=True
+            )
+            if synced:
+                logging.getLogger(__name__).info(
+                    "Reconciled %d locally cached Hugging Face model(s) into SQLite", len(synced)
+                )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Failed to scan local HF_HOME cache on startup", exc_info=True
+            )
 
         event_bus = EventBus()
         queue = PriorityJobQueue(event_bus)

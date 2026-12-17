@@ -35,6 +35,7 @@ import {
   Pause,
   Play,
   Plug,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -65,6 +66,7 @@ import {
   cancelHfDownload,
   fetchHfBundles,
   pauseHfDownload,
+  rescanLocalHfCache,
   resumeHfDownload,
   useDownloadStore,
   useModelLoadStore,
@@ -549,6 +551,23 @@ export function ModelHubPage() {
     onSettled: () => setActivatingId(null),
   });
 
+  const rescanCacheMut = useMutation({
+    mutationFn: () => rescanLocalHfCache(),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
+      if (res.count > 0) {
+        toast.success(t("toastRescanFound").replace("{count}", String(res.count)));
+      } else {
+        toast(t("toastRescanNone"));
+      }
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
   const deleteModel = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/models/${id}`, { method: "DELETE" }),
     onSuccess: () => {
@@ -673,7 +692,41 @@ export function ModelHubPage() {
   const searchItems = searchQuery.data?.items ?? [];
 
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
-  const catalogByRepo = new Map(catalogItems.map((item) => [item.repo_id.toLowerCase(), item]));
+  const installedById = new Map(installedModels.map((m) => [m.id, m]));
+  const catalogByRepo = new Map<string, CatalogModelItem>();
+  for (const item of catalogItems) {
+    catalogByRepo.set(item.repo_id.toLowerCase(), item);
+    for (const alias of item.aliases ?? []) {
+      catalogByRepo.set(alias.toLowerCase(), item);
+    }
+  }
+  const downloadsByRepoLower = new Map(
+    Object.entries(activeDownloads).map(([key, item]) => [key.toLowerCase(), item]),
+  );
+
+  function findInstalledModel(
+    repoId: string,
+    aliases?: string[],
+    installedModelId?: string | null,
+  ): InstalledModel | undefined {
+    const direct = installedByRepo.get(repoId.toLowerCase());
+    if (direct) return direct;
+    for (const alias of aliases ?? []) {
+      const alt = installedByRepo.get(alias.toLowerCase());
+      if (alt) return alt;
+    }
+    return installedModelId ? installedById.get(installedModelId) : undefined;
+  }
+
+  function findDownloadState(repoId: string, aliases?: string[]): DownloadProgressItem | undefined {
+    const direct = activeDownloads[repoId] ?? downloadsByRepoLower.get(repoId.toLowerCase());
+    if (direct) return direct;
+    for (const alias of aliases ?? []) {
+      const alt = downloadsByRepoLower.get(alias.toLowerCase());
+      if (alt) return alt;
+    }
+    return undefined;
+  }
 
   async function handlePauseDownload(repoId: string) {
     setDownloadBusyRepo(repoId);
@@ -1028,9 +1081,14 @@ export function ModelHubPage() {
               ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {searchItems.map((item) => {
-                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
                     const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
-                    const dl = activeDownloads[item.repo_id];
+                    const installedMatch = findInstalledModel(
+                      item.repo_id,
+                      catalogMatch?.aliases,
+                      item.installed_model_id,
+                    );
+                    const dl = findDownloadState(item.repo_id, catalogMatch?.aliases);
+                    const dlRepo = dl?.repo_id ?? item.repo_id;
                     const compat = item.compatibility ?? undefined;
                     const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
@@ -1095,15 +1153,15 @@ export function ModelHubPage() {
                             installedRecord={installedMatch}
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
-                            downloadBusy={downloadBusyRepo === item.repo_id}
+                            downloadBusy={downloadBusyRepo === dlRepo}
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => openInstallModal({ repoId: item.repo_id })}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
-                            onPause={() => void handlePauseDownload(item.repo_id)}
-                            onResume={() => void handleResumeDownload(item.repo_id)}
-                            onCancel={() => void handleCancelDownload(item.repo_id)}
+                            onPause={() => void handlePauseDownload(dlRepo)}
+                            onResume={() => void handleResumeDownload(dlRepo)}
+                            onCancel={() => void handleCancelDownload(dlRepo)}
                           />
                         </Card.Content>
                       </Card>
@@ -1113,9 +1171,14 @@ export function ModelHubPage() {
               ) : (
                 <div className="flex flex-col gap-3">
                   {searchItems.map((item) => {
-                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
                     const catalogMatch = catalogByRepo.get(item.repo_id.toLowerCase());
-                    const dl = activeDownloads[item.repo_id];
+                    const installedMatch = findInstalledModel(
+                      item.repo_id,
+                      catalogMatch?.aliases,
+                      item.installed_model_id,
+                    );
+                    const dl = findDownloadState(item.repo_id, catalogMatch?.aliases);
+                    const dlRepo = dl?.repo_id ?? item.repo_id;
                     const compat = item.compatibility ?? undefined;
                     const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
@@ -1180,7 +1243,7 @@ export function ModelHubPage() {
                               installedRecord={installedMatch}
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
-                              downloadBusy={downloadBusyRepo === item.repo_id}
+                              downloadBusy={downloadBusyRepo === dlRepo}
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => openInstallModal({ repoId: item.repo_id })}
@@ -1188,9 +1251,9 @@ export function ModelHubPage() {
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
-                              onPause={() => void handlePauseDownload(item.repo_id)}
-                              onResume={() => void handleResumeDownload(item.repo_id)}
-                              onCancel={() => void handleCancelDownload(item.repo_id)}
+                              onPause={() => void handlePauseDownload(dlRepo)}
+                              onResume={() => void handleResumeDownload(dlRepo)}
+                              onCancel={() => void handleCancelDownload(dlRepo)}
                             />
                           </div>
                         </Card.Content>
@@ -1237,8 +1300,13 @@ export function ModelHubPage() {
               ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {filteredCatalogItems.map((item) => {
-                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
-                    const dl = activeDownloads[item.repo_id];
+                    const installedMatch = findInstalledModel(
+                      item.repo_id,
+                      item.aliases,
+                      item.installed_model_id,
+                    );
+                    const dl = findDownloadState(item.repo_id, item.aliases);
+                    const dlRepo = dl?.repo_id ?? item.repo_id;
                     const description = locale === "vi" ? item.summary_vi : item.summary_en;
                     return (
                       <Card
@@ -1319,15 +1387,15 @@ export function ModelHubPage() {
                             installedRecord={installedMatch}
                             isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                             downloadState={dl}
-                            downloadBusy={downloadBusyRepo === item.repo_id}
+                            downloadBusy={downloadBusyRepo === dlRepo}
                             activating={activatingId === installedMatch?.id}
                             loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                             onInstall={() => handleCatalogInstall(item, description)}
                             onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
                             onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
-                            onPause={() => void handlePauseDownload(item.repo_id)}
-                            onResume={() => void handleResumeDownload(item.repo_id)}
-                            onCancel={() => void handleCancelDownload(item.repo_id)}
+                            onPause={() => void handlePauseDownload(dlRepo)}
+                            onResume={() => void handleResumeDownload(dlRepo)}
+                            onCancel={() => void handleCancelDownload(dlRepo)}
                           />
                         </Card.Content>
                       </Card>
@@ -1337,8 +1405,13 @@ export function ModelHubPage() {
               ) : (
                 <div className="flex flex-col gap-3">
                   {filteredCatalogItems.map((item) => {
-                    const installedMatch = installedByRepo.get(item.repo_id.toLowerCase());
-                    const dl = activeDownloads[item.repo_id];
+                    const installedMatch = findInstalledModel(
+                      item.repo_id,
+                      item.aliases,
+                      item.installed_model_id,
+                    );
+                    const dl = findDownloadState(item.repo_id, item.aliases);
+                    const dlRepo = dl?.repo_id ?? item.repo_id;
                     const description = locale === "vi" ? item.summary_vi : item.summary_en;
                     const reasonKey = compatReasonKey(item.compatibility.reason_code);
                     return (
@@ -1422,7 +1495,7 @@ export function ModelHubPage() {
                               installedRecord={installedMatch}
                               isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
                               downloadState={dl}
-                              downloadBusy={downloadBusyRepo === item.repo_id}
+                              downloadBusy={downloadBusyRepo === dlRepo}
                               activating={activatingId === installedMatch?.id}
                               loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
                               onInstall={() => handleCatalogInstall(item, description)}
@@ -1430,9 +1503,9 @@ export function ModelHubPage() {
                               onUnload={() =>
                                 installedMatch && unloadModel.mutate(installedMatch.id)
                               }
-                              onPause={() => void handlePauseDownload(item.repo_id)}
-                              onResume={() => void handleResumeDownload(item.repo_id)}
-                              onCancel={() => void handleCancelDownload(item.repo_id)}
+                              onPause={() => void handlePauseDownload(dlRepo)}
+                              onResume={() => void handleResumeDownload(dlRepo)}
+                              onCancel={() => void handleCancelDownload(dlRepo)}
                             />
                           </div>
                         </Card.Content>
@@ -1538,8 +1611,17 @@ export function ModelHubPage() {
           )}
 
           <Card>
-            <Card.Header>
+            <Card.Header className="flex flex-wrap items-center justify-between gap-2">
               <Card.Title>{t("installedModels")}</Card.Title>
+              <Button
+                size="sm"
+                variant="secondary"
+                isPending={rescanCacheMut.isPending}
+                onPress={() => rescanCacheMut.mutate()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("modelsRescanCacheBtn")}
+              </Button>
             </Card.Header>
             <Card.Content>
               {installedModels.length > 0 ? (

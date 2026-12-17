@@ -27,10 +27,19 @@ from ..core.events import EventBus
 from ..core.hardware import HardwareProfile
 from ..core.queue import PriorityJobQueue
 from ..db.database import Database
-from ..db.models import ModelRecord
+from ..db.models import ModelRecord, SettingRecord
 from ..workers.manager import load_driver_registry
-from .catalog import find_catalog_entry
-from .inspector import HFInspectResult, inspect_repo_sync
+from .catalog import find_catalog_entry, repo_id_variants
+from .inspector import (
+    WEIGHT_EXTENSIONS,
+    HFInspectResult,
+    _build_security_report,
+    _classify_task,
+    _select_driver,
+    inspect_repo_sync,
+)
+
+DISMISSED_HF_REPOS_SETTING_KEY = "dismissed_hf_repos"
 
 logger = logging.getLogger(__name__)
 
@@ -1288,6 +1297,7 @@ async def _upsert_model_record(
     size_bytes: int,
     approved: bool,
 ) -> ModelRecord:
+    await unmark_repo_dismissed(session, inspect_res.repo_id)
     stmt = select(ModelRecord).where(ModelRecord.hf_repo_id == inspect_res.repo_id)
     existing = (await session.execute(stmt)).scalar_one_or_none()
     meta_json = json.dumps(
@@ -1324,3 +1334,254 @@ async def _upsert_model_record(
     await session.commit()
     await session.refresh(record)
     return record
+
+
+async def _load_dismissed_repos(session: AsyncSession) -> list[str]:
+    row = await session.get(SettingRecord, DISMISSED_HF_REPOS_SETTING_KEY)
+    if row is None or not row.value_json:
+        return []
+    try:
+        parsed = json.loads(row.value_json)
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed if isinstance(item, str) and item.strip()]
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
+async def mark_repo_dismissed(session: AsyncSession, repo_id: str) -> None:
+    """Record a deleted repo ID so startup cache scan does not immediately re-import it."""
+    variants = repo_id_variants(repo_id)
+    if not variants:
+        return
+    current = await _load_dismissed_repos(session)
+    existing_lower = {item.lower() for item in current}
+    updated = list(current)
+    entry = find_catalog_entry(repo_id)
+    canonical = entry.repo_id if entry is not None else repo_id.strip()
+    if canonical.lower() not in existing_lower:
+        updated.append(canonical)
+    if repo_id.strip().lower() not in existing_lower and repo_id.strip().lower() != canonical.lower():
+        updated.append(repo_id.strip())
+    serialized = json.dumps(updated)
+    row = await session.get(SettingRecord, DISMISSED_HF_REPOS_SETTING_KEY)
+    if row is None:
+        session.add(SettingRecord(key=DISMISSED_HF_REPOS_SETTING_KEY, value_json=serialized))
+    else:
+        row.value_json = serialized
+
+
+async def unmark_repo_dismissed(session: AsyncSession, repo_id: str) -> None:
+    """Clear any dismissed-cache markers matching `repo_id` or its aliases."""
+    variants = repo_id_variants(repo_id)
+    if not variants:
+        return
+    current = await _load_dismissed_repos(session)
+    if not current:
+        return
+    filtered = [item for item in current if not (repo_id_variants(item) & variants)]
+    if len(filtered) != len(current):
+        row = await session.get(SettingRecord, DISMISSED_HF_REPOS_SETTING_KEY)
+        if row is not None:
+            row.value_json = json.dumps(filtered)
+
+
+def _resolve_snapshot_dir(model_dir: Path) -> tuple[Path | None, str]:
+    snapshots_dir = model_dir / "snapshots"
+    if not snapshots_dir.is_dir():
+        return None, "main"
+    ref_main = model_dir / "refs" / "main"
+    if ref_main.is_file():
+        with contextlib.suppress(OSError):
+            sha = ref_main.read_text(encoding="utf-8").strip()
+            candidate = snapshots_dir / sha
+            if sha and candidate.is_dir() and any(candidate.iterdir()):
+                return candidate, sha
+
+    subdirs = [d for d in snapshots_dir.iterdir() if d.is_dir() and any(d.iterdir())]
+    if not subdirs:
+        return None, "main"
+    newest = max(subdirs, key=lambda d: d.stat().st_mtime)
+    return newest, newest.name
+
+
+def _scan_hf_cache_candidates_sync(
+    *,
+    hf_home: Path,
+    hardware: HardwareProfile,
+    known_repos: set[str],
+    known_paths: set[str],
+    dismissed: set[str],
+) -> list[dict[str, Any]]:
+    roots: list[Path] = []
+    seen_roots: set[Path] = set()
+    for candidate_root in (hf_home, hf_home / "hub"):
+        try:
+            resolved = candidate_root.resolve()
+        except OSError:
+            resolved = candidate_root
+        if candidate_root.is_dir() and resolved not in seen_roots:
+            seen_roots.add(resolved)
+            roots.append(candidate_root)
+
+    discovered: list[dict[str, Any]] = []
+    seen_variants: set[str] = set(known_repos)
+
+    for root in roots:
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for model_dir in entries:
+            if not model_dir.is_dir() or not model_dir.name.startswith("models--"):
+                continue
+            parts = model_dir.name[len("models--") :].split("--", 1)
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                continue
+            raw_repo_id = f"{parts[0]}/{parts[1]}"
+            catalog_entry = find_catalog_entry(raw_repo_id)
+            canonical_repo_id = catalog_entry.repo_id if catalog_entry is not None else raw_repo_id
+            variants = repo_id_variants(raw_repo_id) | repo_id_variants(canonical_repo_id)
+            if (variants & seen_variants) or (variants & dismissed):
+                continue
+
+            blobs_dir = model_dir / "blobs"
+            if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
+                continue
+
+            snapshot_dir, revision_sha = _resolve_snapshot_dir(model_dir)
+            if snapshot_dir is None:
+                continue
+            try:
+                resolved_snap = str(snapshot_dir.resolve())
+            except OSError:
+                resolved_snap = str(snapshot_dir)
+            if resolved_snap in known_paths:
+                continue
+
+            filenames: list[str] = []
+            for file_path in snapshot_dir.rglob("*"):
+                if not file_path.is_file():
+                    continue
+                if any(part.startswith(".") for part in file_path.relative_to(snapshot_dir).parts):
+                    continue
+                filenames.append(file_path.relative_to(snapshot_dir).as_posix())
+            if not filenames:
+                continue
+            if catalog_entry is None and not any(
+                f.lower().endswith(WEIGHT_EXTENSIONS) for f in filenames
+            ):
+                continue
+
+            config_data: dict[str, Any] = {}
+            cfg_path = snapshot_dir / "config.json"
+            if cfg_path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        config_data = loaded
+
+            if catalog_entry is not None:
+                task_type = catalog_entry.task_type
+                driver_id = catalog_entry.recommended_driver
+                capabilities: dict[str, Any] = {c: True for c in catalog_entry.capabilities}
+            else:
+                classified = _classify_task(canonical_repo_id, None, [], config_data)
+                if classified == "unknown":
+                    continue
+                task_type = classified
+                driver_id, _ = _select_driver(canonical_repo_id, filenames, [], config_data, hardware)
+                capabilities = {}
+
+            security = _build_security_report(filenames, config_data)
+            size_bytes = _dir_size_bytes(snapshot_dir)
+            meta_json = json.dumps(
+                {
+                    "pipeline_tag": None,
+                    "capabilities": capabilities,
+                    "security": security.model_dump(),
+                    "discovered_from_cache": True,
+                }
+            )
+            discovered.append(
+                {
+                    "hf_repo_id": canonical_repo_id,
+                    "revision_sha": revision_sha,
+                    "task_type": task_type,
+                    "driver_id": driver_id,
+                    "local_path": str(snapshot_dir),
+                    "size_bytes": size_bytes,
+                    "trust_remote_code_approved": False,
+                    "metadata_json": meta_json,
+                }
+            )
+            seen_variants.update(variants)
+            known_paths.add(resolved_snap)
+
+    return discovered
+
+
+async def sync_local_hf_cache(
+    *,
+    settings: Settings,
+    db: Database,
+    hardware: HardwareProfile,
+    respect_dismissed: bool = True,
+) -> list[dict[str, Any]]:
+    """Scan local `HF_HOME` snapshots and register missing complete audio models in SQLite."""
+    async with db.session_factory() as session:
+        rows = (await session.execute(select(ModelRecord))).scalars().all()
+        known_repos: set[str] = set()
+        known_paths: set[str] = set()
+        for row in rows:
+            known_repos.update(repo_id_variants(row.hf_repo_id))
+            try:
+                known_paths.add(str(Path(row.local_path).resolve()))
+            except OSError:
+                known_paths.add(row.local_path)
+
+        dismissed: set[str] = set()
+        if respect_dismissed:
+            for item in await _load_dismissed_repos(session):
+                dismissed.update(repo_id_variants(item))
+
+    candidates = await asyncio.to_thread(
+        _scan_hf_cache_candidates_sync,
+        hf_home=settings.hf_home,
+        hardware=hardware,
+        known_repos=known_repos,
+        known_paths=known_paths,
+        dismissed=dismissed,
+    )
+    if not candidates:
+        return []
+
+    registered: list[dict[str, Any]] = []
+    async with db.session_factory() as session:
+        for cand in candidates:
+            if not respect_dismissed:
+                await unmark_repo_dismissed(session, cand["hf_repo_id"])
+            record = ModelRecord(
+                hf_repo_id=cand["hf_repo_id"],
+                revision_sha=cand["revision_sha"],
+                task_type=cand["task_type"],
+                driver_id=cand["driver_id"],
+                local_path=cand["local_path"],
+                size_bytes=cand["size_bytes"],
+                trust_remote_code_approved=cand["trust_remote_code_approved"],
+                status="ready",
+                metadata_json=cand["metadata_json"],
+            )
+            session.add(record)
+            registered.append(
+                {
+                    "id": record.id,
+                    "hf_repo_id": record.hf_repo_id,
+                    "task_type": record.task_type,
+                    "driver_id": record.driver_id,
+                    "local_path": record.local_path,
+                    "size_bytes": record.size_bytes,
+                }
+            )
+        await session.commit()
+    return registered

@@ -844,4 +844,8 @@ export const jaDict: LocaleDict = {
   musicStageConvertingVocal: "ターゲットの声に変換中...",
   musicStageMixing: "ボーカルと伴奏をミックス中...",
   musicStageSaving: "仕上げて保存しています...",
+
+  modelsRescanCacheBtn: "ローカルキャッシュをスキャン",
+  toastRescanFound: "{count} 件のキャッシュ済みモデルを検出しました",
+  toastRescanNone: "新しいキャッシュ済みモデルは見つかりませんでした",
 };

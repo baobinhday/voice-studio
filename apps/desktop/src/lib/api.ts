@@ -99,6 +99,7 @@ export type CatalogTaskFilter = ModelTaskType | "music_suite";
 
 export interface CatalogModelItem {
   repo_id: string;
+  aliases?: string[];
   name: string;
   task_type: ModelTaskType;
   summary_vi: string;
@@ -1002,6 +1003,13 @@ export function cancelHfDownload(
     method: "POST",
     body: JSON.stringify({ repo_id: repoId }),
   });
+}
+
+export function rescanLocalHfCache(): Promise<{
+  discovered: Array<{ id: string; hf_repo_id: string }>;
+  count: number;
+}> {
+  return apiFetch("/api/v1/hf/rescan", { method: "POST" });
 }
 
 export function fetchMusicTracks(): Promise<{ tracks: MusicTrackItem[] }> {

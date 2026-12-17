@@ -35,6 +35,7 @@ from ..hf.catalog import (
     get_compatible_catalog,
     get_model_capabilities,
     get_model_requires_tasks,
+    repo_id_variants,
     resolve_feature_readiness,
     resolve_install_plan,
     summarize_hardware,
@@ -43,6 +44,8 @@ from ..hf.downloader import (
     SecurityApprovalRequiredError,
     install_bundle_job,
     install_hf_model_job,
+    mark_repo_dismissed,
+    sync_local_hf_cache,
 )
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
 from ..media.audio_ops import get_wav_duration_sec
@@ -57,13 +60,12 @@ async def _installed_repo_map(request: Request) -> dict[str, dict[str, Any]]:
     loaded_ids = {slot["model_id"] for slot in pool_slots.values()}
     async with state.db.session_factory() as session:
         rows = (await session.execute(select(ModelRecord))).scalars().all()
-    return {
-        row.hf_repo_id.lower(): {
-            "id": row.id,
-            "loaded": row.id in loaded_ids,
-        }
-        for row in rows
-    }
+    mapping: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        info = {"id": row.id, "loaded": row.id in loaded_ids}
+        for variant in repo_id_variants(row.hf_repo_id):
+            mapping[variant] = info
+    return mapping
 
 
 def _annotate_installed(
@@ -72,7 +74,10 @@ def _annotate_installed(
 ) -> list[dict[str, Any]]:
     annotated: list[dict[str, Any]] = []
     for item in items:
-        match = installed_map.get(str(item["repo_id"]).lower())
+        repo_id = str(item["repo_id"])
+        candidates = [repo_id.lower(), *(str(a).lower() for a in (item.get("aliases") or []))]
+        candidates.extend(sorted(repo_id_variants(repo_id)))
+        match = next((installed_map[c] for c in candidates if c in installed_map), None)
         annotated.append(
             {
                 **item,
@@ -397,6 +402,19 @@ async def hf_download_cancel(
             detail=f"No active or paused download for '{payload.repo_id}'",
         )
     return result
+
+
+@router.post("/hf/rescan")
+async def hf_rescan_cache(request: Request) -> dict[str, object]:
+    """Scan local `HF_HOME` cache for completed audio models missing from SQLite."""
+    state = request.app.state
+    discovered = await sync_local_hf_cache(
+        settings=state.settings,
+        db=state.db,
+        hardware=state.hardware,
+        respect_dismissed=False,
+    )
+    return {"discovered": discovered, "count": len(discovered)}
 
 
 @router.get("/drivers")
@@ -919,6 +937,7 @@ async def delete_model(model_id: str, request: Request) -> dict[str, object]:
         record = await session.get(ModelRecord, model_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Model not found")
+        await mark_repo_dismissed(session, record.hf_repo_id)
         await session.delete(record)
         await session.commit()
     return {"deleted": True, "model_id": model_id, "note": str(Path(record.local_path))}

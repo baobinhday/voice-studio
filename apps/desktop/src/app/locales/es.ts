@@ -853,4 +853,8 @@ export const esDict: LocaleDict = {
   musicStageConvertingVocal: "Aplicando la nueva voz cantante...",
   musicStageMixing: "Mezclando voz y acompañamiento...",
   musicStageSaving: "Finalizando y guardando la pista...",
+
+  modelsRescanCacheBtn: "Escanear caché local",
+  toastRescanFound: "Se encontraron {count} modelo(s) en caché",
+  toastRescanNone: "No se encontraron nuevos modelos en caché",
 };

@@ -857,6 +857,10 @@ export const enDict = {
   musicStageConvertingVocal: "Applying the target singing voice...",
   musicStageMixing: "Mixing vocals and backing track...",
   musicStageSaving: "Finalizing and saving your track...",
+
+  modelsRescanCacheBtn: "Scan Local Cache",
+  toastRescanFound: "Found {count} cached model(s)",
+  toastRescanNone: "All cached models are already listed",
 } as const;
 
 export type DictKey = keyof typeof enDict;

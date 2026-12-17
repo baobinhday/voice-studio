@@ -853,4 +853,8 @@ export const frDict: LocaleDict = {
   musicStageConvertingVocal: "Application de la voix cible...",
   musicStageMixing: "Mixage de la voix et de l'instrumental...",
   musicStageSaving: "Finalisation et enregistrement du morceau...",
+
+  modelsRescanCacheBtn: "Scanner le cache local",
+  toastRescanFound: "{count} modèle(s) en cache détecté(s)",
+  toastRescanNone: "Aucun nouveau modèle trouvé dans le cache",
 };

@@ -844,4 +844,8 @@ export const zhDict: LocaleDict = {
   musicStageConvertingVocal: "正在转换为目标歌声音色...",
   musicStageMixing: "正在混合人声与伴奏...",
   musicStageSaving: "正在完成并保存歌曲...",
+
+  modelsRescanCacheBtn: "扫描本地缓存",
+  toastRescanFound: "已识别 {count} 个本地缓存模型",
+  toastRescanNone: "未发现新的本地缓存模型",
 };

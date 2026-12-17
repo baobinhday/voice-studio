@@ -844,4 +844,8 @@ export const koDict: LocaleDict = {
   musicStageConvertingVocal: "선택한 목소리로 변환하는 중...",
   musicStageMixing: "보컬과 반주를 믹싱하는 중...",
   musicStageSaving: "트랙을 마무리하고 저장하는 중...",
+
+  modelsRescanCacheBtn: "로컬 캐시 스캔",
+  toastRescanFound: "캐시된 모델 {count}개를 찾았습니다",
+  toastRescanNone: "새로 발견된 캐시 모델이 없습니다",
 };

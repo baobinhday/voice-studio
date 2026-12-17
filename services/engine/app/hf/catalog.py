@@ -100,6 +100,7 @@ class CatalogModelEntry:
     hide_if_accelerators: list[str] = field(default_factory=list)
     excluded_os: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    aliases: list[str] = field(default_factory=list)
     github_url: str | None = None
 
 
@@ -449,7 +450,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         github_url="https://github.com/openai/whisper",
     ),
     CatalogModelEntry(
-        repo_id="ACE-Step/Ace-Step1.5",
+        repo_id="ACE-Music/Ace-Step1.5",
         name="ACE-Step 1.5 (Music Studio)",
         task_type="music",
         recommended_driver="ace-step",
@@ -461,6 +462,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_ram_bytes=int(7.2 * GIB),
         featured=True,
         tags=["text-to-audio", "music", "ace-step"],
+        aliases=["ACE-Step/Ace-Step1.5"],
         github_url="https://github.com/ACE-Music/ACE-Step-1.5",
     ),
     CatalogModelEntry(
@@ -780,6 +782,7 @@ def get_compatible_catalog(
         items.append(
             {
                 "repo_id": entry.repo_id,
+                "aliases": list(entry.aliases),
                 "name": entry.name,
                 "task_type": entry.task_type,
                 "summary_vi": entry.summary_vi,
@@ -867,9 +870,12 @@ FEATURE_BUNDLES: dict[str, FeatureBundleSpec] = {
     ),
 }
 
-_CATALOG_BY_REPO: dict[str, CatalogModelEntry] = {
-    entry.repo_id.lower(): entry for entry in CURATED_CATALOG
-}
+_CATALOG_BY_REPO: dict[str, CatalogModelEntry] = {}
+for _entry in CURATED_CATALOG:
+    _CATALOG_BY_REPO[_entry.repo_id.lower()] = _entry
+    for _alias in _entry.aliases:
+        _CATALOG_BY_REPO[_alias.lower()] = _entry
+
 _BOOLEAN_CAPABILITY_KEYS = (
     "voice_cloning",
     "voice_design",
@@ -885,8 +891,19 @@ _BOOLEAN_CAPABILITY_KEYS = (
 
 
 def find_catalog_entry(repo_id: str) -> CatalogModelEntry | None:
-    """Return curated catalog entry by case-insensitive repo ID if present."""
+    """Return curated catalog entry by case-insensitive repo ID or alias if present."""
     return _CATALOG_BY_REPO.get(repo_id.strip().lower())
+
+
+def repo_id_variants(repo_id: str) -> set[str]:
+    """Return all lowercase repo IDs (canonical + aliases) associated with `repo_id`."""
+    cleaned = repo_id.strip().lower()
+    variants = {cleaned} if cleaned else set()
+    entry = find_catalog_entry(repo_id)
+    if entry is not None:
+        variants.add(entry.repo_id.lower())
+        variants.update(alias.lower() for alias in entry.aliases)
+    return variants
 
 
 def get_model_capabilities(

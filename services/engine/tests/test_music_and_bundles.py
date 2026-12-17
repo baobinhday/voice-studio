@@ -857,3 +857,95 @@ def test_ace_step_prepare_project_root_links_checkpoints(tmp_path: Path) -> None
 
     assert not project_root.exists()
     assert (hf_ace / "acestep-v15-turbo" / "config.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_catalog_ace_step_alias_matching(tmp_path: Path) -> None:
+    for stored_repo in ("ACE-Step/Ace-Step1.5", "ACE-Music/Ace-Step1.5"):
+        cfg = Settings(
+            data_dir=tmp_path / stored_repo.replace("/", "_") / "data",
+            hf_home=tmp_path / stored_repo.replace("/", "_") / "hf",
+        )
+        app = create_app(cfg)
+        async with app.router.lifespan_context(app):
+            async with app.state.db.session_factory() as session:
+                rec = ModelRecord(
+                    id=f"ace-{stored_repo.split('/')[0].lower()}",
+                    hf_repo_id=stored_repo,
+                    task_type="music",
+                    driver_id="ace-step",
+                    local_path=str(tmp_path),
+                )
+                session.add(rec)
+                await session.commit()
+
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+                cat_res = await client.get("/api/v1/hf/catalog", params={"task": "music_suite"})
+                assert cat_res.status_code == 200
+                items = cat_res.json()["items"]
+                ace_item = next(i for i in items if i["recommended_driver"] == "ace-step")
+                assert ace_item["repo_id"] == "ACE-Music/Ace-Step1.5"
+                assert "ACE-Step/Ace-Step1.5" in ace_item["aliases"]
+                assert ace_item["installed"] is True
+                assert ace_item["installed_model_id"] == rec.id
+
+
+@pytest.mark.asyncio
+async def test_sync_local_hf_cache_registers_complete_and_skips_incomplete_and_deleted(
+    tmp_path: Path,
+) -> None:
+    from app.hf.downloader import sync_local_hf_cache
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+
+    # 1. Completed legacy ACE-Step cache snapshot -> auto-discovered under canonical ACE-Music/Ace-Step1.5
+    ace_snap = cfg.hf_home / "models--ACE-Step--Ace-Step1.5" / "snapshots" / "sha-ace-1"
+    (ace_snap / "acestep-v15-turbo").mkdir(parents=True, exist_ok=True)
+    (ace_snap / "acestep-v15-turbo" / "model.safetensors").write_bytes(b"weights")
+    refs_dir = cfg.hf_home / "models--ACE-Step--Ace-Step1.5" / "refs"
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    (refs_dir / "main").write_text("sha-ace-1", encoding="utf-8")
+
+    # 2. Incomplete HeartMuLa cache -> must be skipped
+    incomplete_root = cfg.hf_home / "models--HeartMuLa--HeartMuLa-oss-3B"
+    (incomplete_root / "blobs").mkdir(parents=True, exist_ok=True)
+    (incomplete_root / "blobs" / "chunk.incomplete").write_bytes(b"part")
+    (incomplete_root / "snapshots" / "sha-hm").mkdir(parents=True, exist_ok=True)
+    (incomplete_root / "snapshots" / "sha-hm" / "model.safetensors").write_bytes(b"weights")
+
+    # 3. Non-audio LLM cache -> must be skipped
+    llm_snap = cfg.hf_home / "models--org--random-llm" / "snapshots" / "sha-llm"
+    llm_snap.mkdir(parents=True, exist_ok=True)
+    (llm_snap / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
+    (llm_snap / "model.safetensors").write_bytes(b"weights")
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            models_res = await client.get("/api/v1/models")
+            assert models_res.status_code == 200
+            models = models_res.json()["models"]
+            assert [m["hf_repo_id"] for m in models] == ["ACE-Music/Ace-Step1.5"]
+            ace_id = models[0]["id"]
+            assert models[0]["task_type"] == "music"
+            assert models[0]["driver_id"] == "ace-step"
+
+            # Deleting marks dismissed -> respect_dismissed=True skips re-adding
+            del_res = await client.delete(f"/api/v1/models/{ace_id}")
+            assert del_res.status_code == 200
+
+            skipped = await sync_local_hf_cache(
+                settings=cfg,
+                db=app.state.db,
+                hardware=app.state.hardware,
+                respect_dismissed=True,
+            )
+            assert skipped == []
+
+            # Manual rescan ignores dismissed -> re-imports cached model cleanly
+            rescan_res = await client.post("/api/v1/hf/rescan")
+            assert rescan_res.status_code == 200
+            assert rescan_res.json()["count"] == 1
+            assert rescan_res.json()["discovered"][0]["hf_repo_id"] == "ACE-Music/Ace-Step1.5"
