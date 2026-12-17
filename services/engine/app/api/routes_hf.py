@@ -46,7 +46,7 @@ from ..hf.downloader import (
     install_bundle_job,
     install_hf_model_job,
     mark_repo_dismissed,
-    sync_local_hf_cache,
+    sync_local_hf_cache_report,
 )
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
 from ..media.audio_ops import get_wav_duration_sec
@@ -407,15 +407,17 @@ async def hf_download_cancel(
 
 @router.post("/hf/rescan")
 async def hf_rescan_cache(request: Request) -> dict[str, object]:
-    """Scan local `HF_HOME` cache for completed audio models missing from SQLite."""
+    """Scan local `HF_HOME` cache for completed audio models and reconcile stale entries."""
     state = request.app.state
-    discovered = await sync_local_hf_cache(
+    report = await sync_local_hf_cache_report(
         settings=state.settings,
         db=state.db,
         hardware=state.hardware,
         respect_dismissed=False,
     )
-    return {"discovered": discovered, "count": len(discovered)}
+    for item in [*report["pruned"], *report["repaired"]]:
+        await state.pool.unload_model(str(item["id"]))
+    return report
 
 
 @router.get("/drivers")

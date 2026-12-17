@@ -874,6 +874,9 @@ export const viDict: LocaleDict = {
   modelsRescanCacheBtn: "Quét cache cục bộ",
   toastRescanFound: "Đã nhận diện {count} mô hình trong cache",
   toastRescanNone: "Không tìm thấy mô hình mới trong cache",
+  toastRescanCleaned: "Đã dọn {count} bản ghi cache lỗi",
+  toastRescanRepaired: "Đã cập nhật lại {count} đường dẫn mô hình",
+  toastRescanSkipped: "Đã bỏ qua {count} thư mục cache không hỗ trợ hoặc thiếu trọng số",
 
   musicAiLyricsToggle: "AI tự viết lời (5Hz-LM)",
   musicAiLyricsHint:

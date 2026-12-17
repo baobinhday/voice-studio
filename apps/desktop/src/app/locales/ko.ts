@@ -848,6 +848,9 @@ export const koDict: LocaleDict = {
   modelsRescanCacheBtn: "로컬 캐시 스캔",
   toastRescanFound: "캐시된 모델 {count}개를 찾았습니다",
   toastRescanNone: "새로 발견된 캐시 모델이 없습니다",
+  toastRescanCleaned: "잘못된 캐시 모델 기록 {count}개를 정리했습니다",
+  toastRescanRepaired: "캐시된 모델 경로 {count}개를 복구했습니다",
+  toastRescanSkipped: "지원되지 않거나 가중치가 누락된 폴더 {count}개를 건너뛰었습니다",
 
   musicAiLyricsToggle: "AI 자동 작사 (5Hz-LM)",
   musicAiLyricsHint:

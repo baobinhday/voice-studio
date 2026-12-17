@@ -848,6 +848,9 @@ export const zhDict: LocaleDict = {
   modelsRescanCacheBtn: "扫描本地缓存",
   toastRescanFound: "已识别 {count} 个本地缓存模型",
   toastRescanNone: "未发现新的本地缓存模型",
+  toastRescanCleaned: "已清理 {count} 条无效缓存模型记录",
+  toastRescanRepaired: "已修复 {count} 个缓存模型路径",
+  toastRescanSkipped: "已跳过 {count} 个不支持或缺少权重的缓存目录",
 
   musicAiLyricsToggle: "AI 自动写词 (5Hz-LM)",
   musicAiLyricsHint:

@@ -55,7 +55,93 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
 }
 
 WEIGHT_EXTENSIONS = (".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth")
+CACHE_WEIGHT_EXTENSIONS = (*WEIGHT_EXTENSIONS, ".th")
 PICKLE_EXTENSIONS = (".bin", ".pt", ".ckpt", ".pth")
+NON_WEIGHT_AUX_FILENAMES = frozenset(
+    {"training_args.bin", "optimizer.pt", "scheduler.pt", "scaler.pt"}
+)
+AUXILIARY_REPO_KEYWORDS = (
+    "tokenizer",
+    "vocoder",
+    "vocos",
+    "feature-extractor",
+    "feature_extractor",
+    "embedding",
+    "embed",
+    "diariz",
+    "aligner",
+    "punctuation",
+    "silero",
+    "blink-code",
+)
+_VAD_SEGMENT_RE = re.compile(r"(?:^|[-_/])vad(?:[-_/]|$)")
+SUPPORTED_TRANSFORMERS_TTS_MODEL_TYPES = frozenset(
+    {
+        "bark",
+        "vits",
+        "speecht5",
+        "seamless_m4t",
+        "seamless_m4t_v2",
+        "fastspeech2_conformer",
+        "csm",
+        "mms",
+    }
+)
+SUPPORTED_TRANSFORMERS_STT_MODEL_TYPES = frozenset(
+    {
+        "whisper",
+        "wav2vec2",
+        "wav2vec2-bert",
+        "wav2vec2_bert",
+        "wav2vec2-conformer",
+        "hubert",
+        "sew",
+        "sew-d",
+        "unispeech",
+        "unispeech-sat",
+        "speech_to_text",
+        "seamless_m4t",
+        "seamless_m4t_v2",
+        "moonshine",
+        "granite_speech",
+        "mms",
+    }
+)
+SUPPORTED_TRANSFORMERS_MUSIC_MODEL_TYPES = frozenset({"musicgen", "musicgen_melody"})
+NON_AUDIO_MODEL_TYPES = frozenset(
+    {
+        "llama",
+        "mistral",
+        "mixtral",
+        "qwen2",
+        "qwen3",
+        "qwen2_vl",
+        "qwen2_5_vl",
+        "gemma",
+        "gemma2",
+        "gemma3",
+        "phi",
+        "phi3",
+        "deepseek_v2",
+        "deepseek_v3",
+        "gpt2",
+        "gpt_neox",
+        "bert",
+        "roberta",
+        "xlm-roberta",
+        "deberta",
+        "electra",
+        "t5",
+        "mt5",
+        "clip",
+        "siglip",
+        "vit",
+        "llava",
+        "internvl",
+        "blip",
+        "florence2",
+    }
+)
 
 
 class HFSecurityReport(BaseModel):
@@ -553,3 +639,41 @@ def search_hf_models_sync(
     items.sort(key=lambda item: (item["_tier_rank"], -item["downloads"]))
     trimmed = [{k: v for k, v in item.items() if k != "_tier_rank"} for item in items[:limit]]
     return {"items": trimmed, "filtered_out_count": filtered_out_count}
+
+
+def is_auxiliary_audio_repo(repo_id: str) -> bool:
+    """Return True if repo looks like a non-standalone vocoder, tokenizer, embedder, or VAD helper."""
+    lowered = repo_id.strip().lower()
+    if lowered in CURATED_RECIPES:
+        return False
+    if any(kw in lowered for kw in AUXILIARY_REPO_KEYWORDS):
+        return True
+    return bool(_VAD_SEGMENT_RE.search(lowered))
+
+
+def is_supported_transformers_config(task_type: str, config_data: dict[str, Any]) -> bool:
+    """Check whether local `config.json` matches an architecture runnable via the transformers driver."""
+    model_type = str(config_data.get("model_type") or "").strip().lower()
+    architectures = [
+        str(a) for a in (config_data.get("architectures") or []) if isinstance(a, str)
+    ]
+    if task_type == "tts":
+        return model_type in SUPPORTED_TRANSFORMERS_TTS_MODEL_TYPES or any(
+            "TextToAudio" in a or "VitsModel" in a or "BarkModel" in a or "SpeechT5ForTextToSpeech" in a
+            for a in architectures
+        )
+    if task_type == "stt":
+        return model_type in SUPPORTED_TRANSFORMERS_STT_MODEL_TYPES or any(
+            "ForCTC" in a or "ForSpeechSeq2Seq" in a for a in architectures
+        )
+    if task_type == "music":
+        return model_type in SUPPORTED_TRANSFORMERS_MUSIC_MODEL_TYPES or any(
+            "Musicgen" in a for a in architectures
+        )
+    return False
+
+
+def is_supported_mlx_audio_config(config_data: dict[str, Any]) -> bool:
+    """Reject known non-audio LLMs/vision models when evaluating local MLX snapshots."""
+    model_type = str(config_data.get("model_type") or "").strip().lower()
+    return not (model_type and model_type in NON_AUDIO_MODEL_TYPES)

@@ -29,14 +29,24 @@ from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord, SettingRecord
 from ..workers.manager import load_driver_registry
-from .catalog import find_catalog_entry, repo_id_variants
+from .catalog import (
+    _pipeline_tag_for_task,
+    estimate_ram_from_metadata,
+    evaluate_compatibility,
+    find_catalog_entry,
+    repo_id_variants,
+)
 from .inspector import (
-    WEIGHT_EXTENSIONS,
+    CACHE_WEIGHT_EXTENSIONS,
+    NON_WEIGHT_AUX_FILENAMES,
     HFInspectResult,
     _build_security_report,
     _classify_task,
     _select_driver,
     inspect_repo_sync,
+    is_auxiliary_audio_repo,
+    is_supported_mlx_audio_config,
+    is_supported_transformers_config,
 )
 
 DISMISSED_HF_REPOS_SETTING_KEY = "dismissed_hf_repos"
@@ -1405,6 +1415,174 @@ def _resolve_snapshot_dir(model_dir: Path) -> tuple[Path | None, str]:
     return newest, newest.name
 
 
+def _is_within_dir(path: Path, parent: Path) -> bool:
+    """Return True if `path` is equal to or nested inside `parent`."""
+    try:
+        resolved_path = path.resolve()
+        resolved_parent = parent.resolve()
+    except OSError:
+        resolved_path = path
+        resolved_parent = parent
+    return resolved_path == resolved_parent or resolved_parent in resolved_path.parents
+
+
+def _collect_snapshot_files(snapshot_dir: Path) -> list[str]:
+    """Collect visible file paths relative to a cached snapshot directory."""
+    filenames: list[str] = []
+    for file_path in snapshot_dir.rglob("*"):
+        if not file_path.is_file():
+            continue
+        if any(part.startswith(".") for part in file_path.relative_to(snapshot_dir).parts):
+            continue
+        filenames.append(file_path.relative_to(snapshot_dir).as_posix())
+    return filenames
+
+
+def _validate_snapshot_weights(snapshot_dir: Path, filenames: list[str]) -> tuple[bool, str | None]:
+    """Verify a cached snapshot holds non-empty weights and complete index shards."""
+    if not filenames:
+        return False, "empty_snapshot"
+
+    has_real_weight = False
+    for rel in filenames:
+        lowered = rel.lower()
+        basename = Path(lowered).name
+        if basename in NON_WEIGHT_AUX_FILENAMES or basename.startswith("rng_state"):
+            continue
+        if not lowered.endswith(CACHE_WEIGHT_EXTENSIONS):
+            continue
+        try:
+            if (snapshot_dir / rel).stat().st_size > 0:
+                has_real_weight = True
+                break
+        except OSError:
+            continue
+
+    if not has_real_weight:
+        return False, "missing_weights"
+
+    for rel in filenames:
+        lowered = rel.lower()
+        if not lowered.endswith((".safetensors.index.json", ".bin.index.json")):
+            continue
+        index_path = snapshot_dir / rel
+        try:
+            data = json.loads(index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False, "incomplete_shards"
+        if not isinstance(data, dict) or not isinstance(data.get("weight_map"), dict):
+            continue
+        shards = {
+            str(val) for val in data["weight_map"].values() if isinstance(val, str) and val.strip()
+        }
+        for shard in shards:
+            shard_path = index_path.parent / shard
+            try:
+                if not shard_path.is_file() or shard_path.stat().st_size <= 0:
+                    return False, "incomplete_shards"
+            except OSError:
+                return False, "incomplete_shards"
+
+    return True, None
+
+
+def _inspect_local_snapshot_sync(
+    *,
+    raw_repo_id: str,
+    snapshot_dir: Path,
+    revision_sha: str,
+    hardware: HardwareProfile,
+    available_drivers: set[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate weights, supported task/driver/architecture, and hardware compatibility locally."""
+    catalog_entry = find_catalog_entry(raw_repo_id)
+    canonical_repo_id = catalog_entry.repo_id if catalog_entry is not None else raw_repo_id
+
+    filenames = _collect_snapshot_files(snapshot_dir)
+    valid_weights, weight_reason = _validate_snapshot_weights(snapshot_dir, filenames)
+    if not valid_weights:
+        return None, weight_reason
+
+    config_data: dict[str, Any] = {}
+    cfg_path = snapshot_dir / "config.json"
+    if cfg_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                config_data = loaded
+
+    size_bytes = _dir_size_bytes(snapshot_dir)
+    if catalog_entry is not None:
+        task_type = catalog_entry.task_type
+        driver_id = catalog_entry.recommended_driver
+        capabilities: dict[str, Any] = {c: True for c in catalog_entry.capabilities}
+        tags = list(catalog_entry.tags)
+        required_accelerators: list[str] | None = list(catalog_entry.required_accelerators)
+        excluded_os: list[str] | None = list(catalog_entry.excluded_os)
+        est_ram = catalog_entry.estimated_ram_bytes
+    else:
+        if is_auxiliary_audio_repo(canonical_repo_id):
+            return None, "auxiliary_repo"
+        classified = _classify_task(canonical_repo_id, None, [], config_data)
+        if classified not in {"tts", "stt", "music", "stem", "svc"}:
+            return None, "unsupported_task"
+        task_type = classified
+        driver_id, _ = _select_driver(canonical_repo_id, filenames, [], config_data, hardware)
+        if driver_id == "onnx-gguf":
+            return None, "unsupported_driver"
+        if driver_id == "transformers" and not is_supported_transformers_config(
+            task_type, config_data
+        ):
+            return None, "unsupported_architecture"
+        if driver_id == "mlx-audio" and not is_supported_mlx_audio_config(config_data):
+            return None, "unsupported_architecture"
+        capabilities = {}
+        tags = []
+        required_accelerators = None
+        excluded_os = None
+        est_ram = estimate_ram_from_metadata(canonical_repo_id, tags, size_bytes)
+
+    if available_drivers and driver_id not in available_drivers:
+        return None, "missing_driver"
+
+    compat = evaluate_compatibility(
+        repo_id=canonical_repo_id,
+        task_type=task_type,
+        pipeline_tag=_pipeline_tag_for_task(task_type),
+        tags=tags,
+        driver=driver_id,
+        estimated_ram_bytes=est_ram,
+        hardware=hardware,
+        required_accelerators=required_accelerators,
+        excluded_os=excluded_os,
+    )
+    if not compat.compatible:
+        return None, compat.reason_code
+
+    security = _build_security_report(filenames, config_data)
+    meta_json = json.dumps(
+        {
+            "pipeline_tag": None,
+            "capabilities": capabilities,
+            "security": security.model_dump(),
+            "discovered_from_cache": True,
+        }
+    )
+    return (
+        {
+            "hf_repo_id": canonical_repo_id,
+            "revision_sha": revision_sha,
+            "task_type": task_type,
+            "driver_id": driver_id,
+            "local_path": str(snapshot_dir),
+            "size_bytes": size_bytes,
+            "trust_remote_code_approved": False,
+            "metadata_json": meta_json,
+        },
+        None,
+    )
+
+
 def _scan_hf_cache_candidates_sync(
     *,
     hf_home: Path,
@@ -1412,113 +1590,294 @@ def _scan_hf_cache_candidates_sync(
     known_repos: set[str],
     known_paths: set[str],
     dismissed: set[str],
-) -> list[dict[str, Any]]:
-    roots: list[Path] = []
-    seen_roots: set[Path] = set()
-    for candidate_root in (hf_home, hf_home / "hub"):
-        try:
-            resolved = candidate_root.resolve()
-        except OSError:
-            resolved = candidate_root
-        if candidate_root.is_dir() and resolved not in seen_roots:
-            seen_roots.add(resolved)
-            roots.append(candidate_root)
+    available_drivers: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Scan direct `hf_home/models--*` caches (excluding `hub/`) for valid runnable models."""
+    if not hf_home.is_dir():
+        return [], []
 
+    try:
+        entries = sorted(hf_home.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return [], []
+
+    drivers = available_drivers or set()
     discovered: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
     seen_variants: set[str] = set(known_repos)
 
-    for root in roots:
-        try:
-            entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
-        except OSError:
+    for model_dir in entries:
+        if not model_dir.is_dir() or not model_dir.name.startswith("models--"):
             continue
-        for model_dir in entries:
-            if not model_dir.is_dir() or not model_dir.name.startswith("models--"):
-                continue
-            parts = model_dir.name[len("models--") :].split("--", 1)
-            if len(parts) != 2 or not parts[0] or not parts[1]:
-                continue
-            raw_repo_id = f"{parts[0]}/{parts[1]}"
-            catalog_entry = find_catalog_entry(raw_repo_id)
-            canonical_repo_id = catalog_entry.repo_id if catalog_entry is not None else raw_repo_id
-            variants = repo_id_variants(raw_repo_id) | repo_id_variants(canonical_repo_id)
-            if (variants & seen_variants) or (variants & dismissed):
-                continue
+        parts = model_dir.name[len("models--") :].split("--", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            continue
+        raw_repo_id = f"{parts[0]}/{parts[1]}"
+        catalog_entry = find_catalog_entry(raw_repo_id)
+        canonical_repo_id = catalog_entry.repo_id if catalog_entry is not None else raw_repo_id
+        variants = repo_id_variants(raw_repo_id) | repo_id_variants(canonical_repo_id)
+        if (variants & seen_variants) or (variants & dismissed):
+            continue
 
-            blobs_dir = model_dir / "blobs"
-            if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
-                continue
+        blobs_dir = model_dir / "blobs"
+        if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
+            skipped.append({"repo_id": canonical_repo_id, "reason": "incomplete_download"})
+            continue
 
-            snapshot_dir, revision_sha = _resolve_snapshot_dir(model_dir)
-            if snapshot_dir is None:
-                continue
-            try:
-                resolved_snap = str(snapshot_dir.resolve())
-            except OSError:
-                resolved_snap = str(snapshot_dir)
-            if resolved_snap in known_paths:
-                continue
+        snapshot_dir, revision_sha = _resolve_snapshot_dir(model_dir)
+        if snapshot_dir is None:
+            skipped.append({"repo_id": canonical_repo_id, "reason": "empty_snapshot"})
+            continue
+        try:
+            resolved_snap = str(snapshot_dir.resolve())
+        except OSError:
+            resolved_snap = str(snapshot_dir)
+        if resolved_snap in known_paths:
+            continue
 
-            filenames: list[str] = []
-            for file_path in snapshot_dir.rglob("*"):
-                if not file_path.is_file():
-                    continue
-                if any(part.startswith(".") for part in file_path.relative_to(snapshot_dir).parts):
-                    continue
-                filenames.append(file_path.relative_to(snapshot_dir).as_posix())
-            if not filenames:
-                continue
-            if catalog_entry is None and not any(
-                f.lower().endswith(WEIGHT_EXTENSIONS) for f in filenames
-            ):
-                continue
+        cand, reason = _inspect_local_snapshot_sync(
+            raw_repo_id=raw_repo_id,
+            snapshot_dir=snapshot_dir,
+            revision_sha=revision_sha,
+            hardware=hardware,
+            available_drivers=drivers,
+        )
+        if cand is None:
+            skipped.append({"repo_id": canonical_repo_id, "reason": reason or "unsupported"})
+            continue
 
-            config_data: dict[str, Any] = {}
-            cfg_path = snapshot_dir / "config.json"
-            if cfg_path.is_file():
-                with contextlib.suppress(OSError, ValueError):
-                    loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        config_data = loaded
+        cand["_variants"] = variants
+        cand["_resolved_path"] = resolved_snap
+        discovered.append(cand)
+        seen_variants.update(variants)
+        known_paths.add(resolved_snap)
 
-            if catalog_entry is not None:
-                task_type = catalog_entry.task_type
-                driver_id = catalog_entry.recommended_driver
-                capabilities: dict[str, Any] = {c: True for c in catalog_entry.capabilities}
+    return discovered, skipped
+
+
+def _scan_and_reconcile_fs_sync(
+    *,
+    hf_home: Path,
+    hardware: HardwareProfile,
+    available_drivers: set[str],
+    existing_rows: list[dict[str, Any]],
+    dismissed: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]]]:
+    """Validate existing DB cache records against `hf_home` and discover new valid snapshots."""
+    all_valid, _ = _scan_hf_cache_candidates_sync(
+        hf_home=hf_home,
+        hardware=hardware,
+        known_repos=set(),
+        known_paths=set(),
+        dismissed=set(),
+        available_drivers=available_drivers,
+    )
+    valid_by_variant: dict[str, dict[str, Any]] = {}
+    for cand in all_valid:
+        for variant in cand.get("_variants", set()):
+            valid_by_variant.setdefault(variant, cand)
+
+    retained_repos: set[str] = set()
+    retained_paths: set[str] = set()
+    repairs: list[dict[str, Any]] = []
+    prunes: list[dict[str, str]] = []
+
+    for row in existing_rows:
+        row_variants = repo_id_variants(row["hf_repo_id"])
+        row_path = Path(row["local_path"])
+        is_from_hub = _is_within_dir(row_path, hf_home / "hub")
+        is_cache_imported = bool(row["is_cache_imported"])
+
+        invalid_reason: str | None = None
+        if is_from_hub:
+            invalid_reason = "hub_cache_excluded"
+        elif is_cache_imported:
+            if not row_path.is_dir():
+                invalid_reason = "missing_path"
             else:
-                classified = _classify_task(canonical_repo_id, None, [], config_data)
-                if classified == "unknown":
+                if row_path.parent.name == "snapshots":
+                    blobs_dir = row_path.parent.parent / "blobs"
+                    if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
+                        invalid_reason = "incomplete_download"
+                if invalid_reason is None:
+                    checked, reason = _inspect_local_snapshot_sync(
+                        raw_repo_id=row["hf_repo_id"],
+                        snapshot_dir=row_path,
+                        revision_sha=row["revision_sha"],
+                        hardware=hardware,
+                        available_drivers=available_drivers,
+                    )
+                    if checked is None:
+                        invalid_reason = reason or "invalid_cache"
+
+        if invalid_reason is None:
+            retained_repos.update(row_variants)
+            retained_paths.add(row["resolved_path"])
+            continue
+
+        replacement = next(
+            (
+                valid_by_variant[v]
+                for v in sorted(row_variants)
+                if v in valid_by_variant
+                and valid_by_variant[v]["_resolved_path"] not in retained_paths
+                and not (valid_by_variant[v]["_variants"] & retained_repos)
+            ),
+            None,
+        )
+        if replacement is not None:
+            repairs.append({"row_id": row["id"], "candidate": replacement})
+            retained_repos.update(replacement["_variants"])
+            retained_paths.add(replacement["_resolved_path"])
+        else:
+            prunes.append(
+                {
+                    "id": row["id"],
+                    "hf_repo_id": row["hf_repo_id"],
+                    "reason": invalid_reason,
+                }
+            )
+
+    new_candidates, skipped = _scan_hf_cache_candidates_sync(
+        hf_home=hf_home,
+        hardware=hardware,
+        known_repos=set(retained_repos),
+        known_paths=set(retained_paths),
+        dismissed=dismissed,
+        available_drivers=available_drivers,
+    )
+    for item in [*repairs, *new_candidates]:
+        cand = item.get("candidate", item)
+        cand.pop("_variants", None)
+        cand.pop("_resolved_path", None)
+    return new_candidates, repairs, prunes, skipped
+
+
+async def sync_local_hf_cache_report(
+    *,
+    settings: Settings,
+    db: Database,
+    hardware: HardwareProfile,
+    respect_dismissed: bool = True,
+) -> dict[str, Any]:
+    """Scan local `HF_HOME` snapshots, clean broken hub records, and register valid models."""
+    available_drivers = set(load_driver_registry(settings).keys())
+
+    async with db.session_factory() as session:
+        rows = list((await session.execute(select(ModelRecord))).scalars().all())
+        existing_rows: list[dict[str, Any]] = []
+        for row in rows:
+            meta: dict[str, Any] = {}
+            if row.metadata_json:
+                with contextlib.suppress(ValueError, TypeError):
+                    parsed = json.loads(row.metadata_json)
+                    if isinstance(parsed, dict):
+                        meta = parsed
+            try:
+                resolved_path = str(Path(row.local_path).resolve())
+            except OSError:
+                resolved_path = row.local_path
+            existing_rows.append(
+                {
+                    "id": row.id,
+                    "hf_repo_id": row.hf_repo_id,
+                    "revision_sha": row.revision_sha,
+                    "local_path": row.local_path,
+                    "resolved_path": resolved_path,
+                    "is_cache_imported": bool(meta.get("discovered_from_cache")),
+                }
+            )
+
+        dismissed: set[str] = set()
+        if respect_dismissed:
+            for item in await _load_dismissed_repos(session):
+                dismissed.update(repo_id_variants(item))
+
+    candidates, repairs, pruned, skipped = await asyncio.to_thread(
+        _scan_and_reconcile_fs_sync,
+        hf_home=settings.hf_home,
+        hardware=hardware,
+        available_drivers=available_drivers,
+        existing_rows=existing_rows,
+        dismissed=dismissed,
+    )
+
+    registered: list[dict[str, Any]] = []
+    repaired: list[dict[str, Any]] = []
+    if candidates or repairs or pruned:
+        async with db.session_factory() as session:
+            for item in pruned:
+                stale = await session.get(ModelRecord, item["id"])
+                if stale is not None:
+                    await session.delete(stale)
+
+            for item in repairs:
+                target = await session.get(ModelRecord, item["row_id"])
+                cand = item["candidate"]
+                if target is None:
                     continue
-                task_type = classified
-                driver_id, _ = _select_driver(canonical_repo_id, filenames, [], config_data, hardware)
-                capabilities = {}
+                target.hf_repo_id = cand["hf_repo_id"]
+                target.revision_sha = cand["revision_sha"]
+                target.task_type = cand["task_type"]
+                target.driver_id = cand["driver_id"]
+                target.local_path = cand["local_path"]
+                target.size_bytes = cand["size_bytes"]
+                target.status = "ready"
+                target.metadata_json = cand["metadata_json"]
+                repaired.append(
+                    {
+                        "id": target.id,
+                        "hf_repo_id": target.hf_repo_id,
+                        "task_type": target.task_type,
+                        "driver_id": target.driver_id,
+                        "local_path": target.local_path,
+                        "size_bytes": target.size_bytes,
+                    }
+                )
 
-            security = _build_security_report(filenames, config_data)
-            size_bytes = _dir_size_bytes(snapshot_dir)
-            meta_json = json.dumps(
-                {
-                    "pipeline_tag": None,
-                    "capabilities": capabilities,
-                    "security": security.model_dump(),
-                    "discovered_from_cache": True,
-                }
-            )
-            discovered.append(
-                {
-                    "hf_repo_id": canonical_repo_id,
-                    "revision_sha": revision_sha,
-                    "task_type": task_type,
-                    "driver_id": driver_id,
-                    "local_path": str(snapshot_dir),
-                    "size_bytes": size_bytes,
-                    "trust_remote_code_approved": False,
-                    "metadata_json": meta_json,
-                }
-            )
-            seen_variants.update(variants)
-            known_paths.add(resolved_snap)
+            new_records: list[ModelRecord] = []
+            for cand in candidates:
+                if not respect_dismissed:
+                    await unmark_repo_dismissed(session, cand["hf_repo_id"])
+                record = ModelRecord(
+                    hf_repo_id=cand["hf_repo_id"],
+                    revision_sha=cand["revision_sha"],
+                    task_type=cand["task_type"],
+                    driver_id=cand["driver_id"],
+                    local_path=cand["local_path"],
+                    size_bytes=cand["size_bytes"],
+                    trust_remote_code_approved=cand["trust_remote_code_approved"],
+                    status="ready",
+                    metadata_json=cand["metadata_json"],
+                )
+                session.add(record)
+                new_records.append(record)
 
-    return discovered
+            if new_records:
+                await session.flush()
+            for record in new_records:
+                registered.append(
+                    {
+                        "id": record.id,
+                        "hf_repo_id": record.hf_repo_id,
+                        "task_type": record.task_type,
+                        "driver_id": record.driver_id,
+                        "local_path": record.local_path,
+                        "size_bytes": record.size_bytes,
+                    }
+                )
+            await session.commit()
+
+    return {
+        "discovered": registered,
+        "count": len(registered),
+        "repaired": repaired,
+        "repaired_count": len(repaired),
+        "pruned": pruned,
+        "pruned_count": len(pruned),
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+    }
 
 
 async def sync_local_hf_cache(
@@ -1529,59 +1888,10 @@ async def sync_local_hf_cache(
     respect_dismissed: bool = True,
 ) -> list[dict[str, Any]]:
     """Scan local `HF_HOME` snapshots and register missing complete audio models in SQLite."""
-    async with db.session_factory() as session:
-        rows = (await session.execute(select(ModelRecord))).scalars().all()
-        known_repos: set[str] = set()
-        known_paths: set[str] = set()
-        for row in rows:
-            known_repos.update(repo_id_variants(row.hf_repo_id))
-            try:
-                known_paths.add(str(Path(row.local_path).resolve()))
-            except OSError:
-                known_paths.add(row.local_path)
-
-        dismissed: set[str] = set()
-        if respect_dismissed:
-            for item in await _load_dismissed_repos(session):
-                dismissed.update(repo_id_variants(item))
-
-    candidates = await asyncio.to_thread(
-        _scan_hf_cache_candidates_sync,
-        hf_home=settings.hf_home,
+    report = await sync_local_hf_cache_report(
+        settings=settings,
+        db=db,
         hardware=hardware,
-        known_repos=known_repos,
-        known_paths=known_paths,
-        dismissed=dismissed,
+        respect_dismissed=respect_dismissed,
     )
-    if not candidates:
-        return []
-
-    registered: list[dict[str, Any]] = []
-    async with db.session_factory() as session:
-        for cand in candidates:
-            if not respect_dismissed:
-                await unmark_repo_dismissed(session, cand["hf_repo_id"])
-            record = ModelRecord(
-                hf_repo_id=cand["hf_repo_id"],
-                revision_sha=cand["revision_sha"],
-                task_type=cand["task_type"],
-                driver_id=cand["driver_id"],
-                local_path=cand["local_path"],
-                size_bytes=cand["size_bytes"],
-                trust_remote_code_approved=cand["trust_remote_code_approved"],
-                status="ready",
-                metadata_json=cand["metadata_json"],
-            )
-            session.add(record)
-            registered.append(
-                {
-                    "id": record.id,
-                    "hf_repo_id": record.hf_repo_id,
-                    "task_type": record.task_type,
-                    "driver_id": record.driver_id,
-                    "local_path": record.local_path,
-                    "size_bytes": record.size_bytes,
-                }
-            )
-        await session.commit()
-    return registered
+    return list(report["discovered"])

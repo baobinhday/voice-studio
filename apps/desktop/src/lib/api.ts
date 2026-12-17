@@ -1009,6 +1009,12 @@ export function cancelHfDownload(
 export function rescanLocalHfCache(): Promise<{
   discovered: Array<{ id: string; hf_repo_id: string }>;
   count: number;
+  repaired?: Array<{ id: string; hf_repo_id: string }>;
+  repaired_count?: number;
+  pruned?: Array<{ id: string; hf_repo_id: string; reason: string }>;
+  pruned_count?: number;
+  skipped?: Array<{ repo_id: string; reason: string }>;
+  skipped_count?: number;
 }> {
   return apiFetch("/api/v1/hf/rescan", { method: "POST" });
 }

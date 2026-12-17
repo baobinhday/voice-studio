@@ -573,10 +573,37 @@ export function ModelHubPage() {
       queryClient.invalidateQueries({ queryKey: ["models"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
       queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
-      if (res.count > 0) {
-        toast.success(t("toastRescanFound").replace("{count}", String(res.count)));
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      const found = res.count ?? 0;
+      const pruned = res.pruned_count ?? 0;
+      const repaired = res.repaired_count ?? 0;
+      const skipped = res.skipped_count ?? 0;
+
+      if (found > 0 || pruned > 0 || repaired > 0) {
+        const primary =
+          found > 0
+            ? t("toastRescanFound").replace("{count}", String(found))
+            : pruned > 0
+              ? t("toastRescanCleaned").replace("{count}", String(pruned))
+              : t("toastRescanRepaired").replace("{count}", String(repaired));
+        const extra: string[] = [];
+        if (found > 0 && pruned > 0) {
+          extra.push(t("toastRescanCleaned").replace("{count}", String(pruned)));
+        }
+        if ((found > 0 || pruned > 0) && repaired > 0) {
+          extra.push(t("toastRescanRepaired").replace("{count}", String(repaired)));
+        }
+        if (skipped > 0) {
+          extra.push(t("toastRescanSkipped").replace("{count}", String(skipped)));
+        }
+        toast.success(primary, extra.length > 0 ? { description: extra.join(" · ") } : undefined);
       } else {
-        toast(t("toastRescanNone"));
+        toast(
+          t("toastRescanNone"),
+          skipped > 0
+            ? { description: t("toastRescanSkipped").replace("{count}", String(skipped)) }
+            : undefined,
+        );
       }
     },
     onError: (err: Error) => {

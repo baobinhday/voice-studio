@@ -848,6 +848,9 @@ export const jaDict: LocaleDict = {
   modelsRescanCacheBtn: "ローカルキャッシュをスキャン",
   toastRescanFound: "{count} 件のキャッシュ済みモデルを検出しました",
   toastRescanNone: "新しいキャッシュ済みモデルは見つかりませんでした",
+  toastRescanCleaned: "{count} 件の無効なキャッシュレコードを削除しました",
+  toastRescanRepaired: "{count} 件のキャッシュモデルパスを修復しました",
+  toastRescanSkipped: "非対応または重み不足のフォルダ {count} 件をスキップしました",
 
   musicAiLyricsToggle: "AI 自動作詞 (5Hz-LM)",
   musicAiLyricsHint:

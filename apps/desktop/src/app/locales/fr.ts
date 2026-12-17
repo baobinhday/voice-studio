@@ -857,6 +857,9 @@ export const frDict: LocaleDict = {
   modelsRescanCacheBtn: "Scanner le cache local",
   toastRescanFound: "{count} modèle(s) en cache détecté(s)",
   toastRescanNone: "Aucun nouveau modèle trouvé dans le cache",
+  toastRescanCleaned: "{count} entrée(s) de cache invalide(s) supprimée(s)",
+  toastRescanRepaired: "{count} chemin(s) de modèle en cache réparé(s)",
+  toastRescanSkipped: "{count} dossier(s) incompatible(s) ou incomplet(s) ignoré(s)",
 
   musicAiLyricsToggle: "Paroles IA (5Hz-LM)",
   musicAiLyricsHint:

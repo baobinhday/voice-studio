@@ -861,6 +861,9 @@ export const enDict = {
   modelsRescanCacheBtn: "Scan Local Cache",
   toastRescanFound: "Found {count} cached model(s)",
   toastRescanNone: "All cached models are already listed",
+  toastRescanCleaned: "Removed {count} invalid cached model(s)",
+  toastRescanRepaired: "Repaired {count} cached model path(s)",
+  toastRescanSkipped: "Skipped {count} unsupported or incomplete cache folder(s)",
 
   musicAiLyricsToggle: "AI Auto-Lyrics (5Hz-LM)",
   musicAiLyricsHint:

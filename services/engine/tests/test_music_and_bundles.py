@@ -951,6 +951,213 @@ async def test_sync_local_hf_cache_registers_complete_and_skips_incomplete_and_d
             assert rescan_res.json()["discovered"][0]["hf_repo_id"] == "ACE-Music/Ace-Step1.5"
 
 
+@pytest.mark.asyncio
+async def test_sync_local_hf_cache_ignores_hub_and_rejects_partial_or_unsupported(
+    tmp_path: Path,
+) -> None:
+    from app.db.database import Database
+    from app.hf.downloader import sync_local_hf_cache_report
+
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    db = Database(cfg.db_path)
+    await db.init_schema()
+    cpu_hw = HardwareProfile(
+        os="linux",
+        arch="x86_64",
+        accelerators=["cpu"],
+        total_ram_bytes=16 * 1024**3,
+        available_ram_bytes=12 * 1024**3,
+        preferred_device="cpu",
+        preferred_drivers=["transformers", "onnx-gguf"],
+        recommended_slot_mode="dual",
+    )
+
+    # 1. Even a complete model inside HF_HOME/hub must be completely ignored
+    hub_kokoro = cfg.hf_home / "hub" / "models--hexgrad--Kokoro-82M" / "snapshots" / "sha-hub"
+    hub_kokoro.mkdir(parents=True, exist_ok=True)
+    (hub_kokoro / "config.json").write_text("{}", encoding="utf-8")
+    (hub_kokoro / "kokoro-v1_0.pth").write_bytes(b"weights")
+
+    # 2. Catalog entries in HF_HOME without real weights -> rejected ("missing_weights")
+    kokoro_cfg_only = cfg.hf_home / "models--hexgrad--Kokoro-82M" / "snapshots" / "sha-cfg"
+    kokoro_cfg_only.mkdir(parents=True, exist_ok=True)
+    (kokoro_cfg_only / "config.json").write_text("{}", encoding="utf-8")
+
+    whisper_tok_only = (
+        cfg.hf_home / "models--openai--whisper-large-v3-turbo" / "snapshots" / "sha-tok"
+    )
+    whisper_tok_only.mkdir(parents=True, exist_ok=True)
+    (whisper_tok_only / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+    (whisper_tok_only / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+    # 3. Sharded safetensors missing a referenced shard -> rejected ("incomplete_shards")
+    sharded_snap = cfg.hf_home / "models--community--whisper-sharded" / "snapshots" / "sha-shard"
+    sharded_snap.mkdir(parents=True, exist_ok=True)
+    (sharded_snap / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+    (sharded_snap / "model-00001-of-00002.safetensors").write_bytes(b"part1")
+    (sharded_snap / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "a": "model-00001-of-00002.safetensors",
+                    "b": "model-00002-of-00002.safetensors",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 4. Auxiliary vocoder / audio tokenizer repos -> rejected ("auxiliary_repo")
+    vocos_snap = cfg.hf_home / "models--charactr--vocos-mel-24khz" / "snapshots" / "sha-vocos"
+    vocos_snap.mkdir(parents=True, exist_ok=True)
+    (vocos_snap / "pytorch_model.bin").write_bytes(b"weights")
+
+    tok_snap = (
+        cfg.hf_home / "models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano-ONNX" / "snapshots" / "sha1"
+    )
+    tok_snap.mkdir(parents=True, exist_ok=True)
+    (tok_snap / "model.onnx").write_bytes(b"weights")
+
+    # 5. Unsupported TTS architecture & stub onnx-gguf fallback -> rejected
+    orpheus_snap = cfg.hf_home / "models--some-org--orpheus-tts" / "snapshots" / "sha-orph"
+    orpheus_snap.mkdir(parents=True, exist_ok=True)
+    (orpheus_snap / "config.json").write_text('{"model_type": "orpheus"}', encoding="utf-8")
+    (orpheus_snap / "model.safetensors").write_bytes(b"weights")
+
+    onnx_tts_snap = cfg.hf_home / "models--some-org--custom-voice-onnx" / "snapshots" / "sha-onnx"
+    onnx_tts_snap.mkdir(parents=True, exist_ok=True)
+    (onnx_tts_snap / "model.onnx").write_bytes(b"weights")
+
+    # 6. MLX model on non-MLX hardware -> rejected ("requires_apple_silicon")
+    mlx_snap = cfg.hf_home / "models--mlx-community--VoxCPM2-4bit" / "snapshots" / "sha-mlx"
+    mlx_snap.mkdir(parents=True, exist_ok=True)
+    (mlx_snap / "config.json").write_text('{"model_type": "voxcpm"}', encoding="utf-8")
+    (mlx_snap / "model.safetensors").write_bytes(b"weights")
+
+    # 7. Valid supported non-catalog Transformers STT model -> accepted!
+    valid_whisper = cfg.hf_home / "models--community--whisper-vi-finetune" / "snapshots" / "sha-ok"
+    valid_whisper.mkdir(parents=True, exist_ok=True)
+    (valid_whisper / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+    (valid_whisper / "model.safetensors").write_bytes(b"weights")
+
+    report = await sync_local_hf_cache_report(
+        settings=cfg,
+        db=db,
+        hardware=cpu_hw,
+        respect_dismissed=False,
+    )
+    assert report["count"] == 1
+    assert report["discovered"][0]["hf_repo_id"] == "community/whisper-vi-finetune"
+    assert report["discovered"][0]["task_type"] == "stt"
+    assert report["discovered"][0]["driver_id"] == "transformers"
+
+    skipped_by_repo = {item["repo_id"]: item["reason"] for item in report["skipped"]}
+    assert "hexgrad/Kokoro-82M" in skipped_by_repo
+    assert skipped_by_repo["hexgrad/Kokoro-82M"] == "missing_weights"
+    assert skipped_by_repo["openai/whisper-large-v3-turbo"] == "missing_weights"
+    assert skipped_by_repo["community/whisper-sharded"] == "incomplete_shards"
+    assert skipped_by_repo["charactr/vocos-mel-24khz"] == "auxiliary_repo"
+    assert skipped_by_repo["OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX"] == "auxiliary_repo"
+    assert skipped_by_repo["some-org/orpheus-tts"] == "unsupported_architecture"
+    assert skipped_by_repo["some-org/custom-voice-onnx"] == "unsupported_driver"
+    assert skipped_by_repo["mlx-community/VoxCPM2-4bit"] == "requires_apple_silicon"
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_local_hf_cache_auto_prunes_hub_and_repairs_valid_hf_home(
+    tmp_path: Path,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        hub_kokoro = cfg.hf_home / "hub" / "models--hexgrad--Kokoro-82M" / "snapshots" / "sha1"
+        hub_kokoro.mkdir(parents=True, exist_ok=True)
+        (hub_kokoro / "config.json").write_text("{}", encoding="utf-8")
+
+        hub_ace = cfg.hf_home / "hub" / "models--ACE-Music--Ace-Step1.5" / "snapshots" / "sha-hub"
+        hub_ace.mkdir(parents=True, exist_ok=True)
+        (hub_ace / "config.json").write_text("{}", encoding="utf-8")
+
+        hf_home_ace = cfg.hf_home / "models--ACE-Music--Ace-Step1.5" / "snapshots" / "sha-good"
+        (hf_home_ace / "acestep-v15-turbo").mkdir(parents=True, exist_ok=True)
+        (hf_home_ace / "acestep-v15-turbo" / "model.safetensors").write_bytes(b"weights")
+
+        manual_snap = cfg.hf_home / "models--community--manual-whisper" / "snapshots" / "sha-man"
+        manual_snap.mkdir(parents=True, exist_ok=True)
+        (manual_snap / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+        (manual_snap / "model.safetensors").write_bytes(b"weights")
+
+        vocos_snap = cfg.hf_home / "models--charactr--vocos-mel-24khz" / "snapshots" / "sha-v"
+        vocos_snap.mkdir(parents=True, exist_ok=True)
+        (vocos_snap / "pytorch_model.bin").write_bytes(b"weights")
+
+        async with app.state.db.session_factory() as session:
+            session.add_all(
+                [
+                    ModelRecord(
+                        hf_repo_id="hexgrad/Kokoro-82M",
+                        revision_sha="sha1",
+                        task_type="tts",
+                        driver_id="kokoro",
+                        local_path=str(hub_kokoro),
+                        size_bytes=2,
+                        status="ready",
+                        metadata_json=json.dumps({"discovered_from_cache": True}),
+                    ),
+                    ModelRecord(
+                        hf_repo_id="ACE-Music/Ace-Step1.5",
+                        revision_sha="sha-hub",
+                        task_type="music",
+                        driver_id="ace-step",
+                        local_path=str(hub_ace),
+                        size_bytes=2,
+                        status="ready",
+                        metadata_json=json.dumps({"discovered_from_cache": True}),
+                    ),
+                    ModelRecord(
+                        hf_repo_id="community/manual-whisper",
+                        revision_sha="sha-man",
+                        task_type="stt",
+                        driver_id="transformers",
+                        local_path=str(manual_snap),
+                        size_bytes=9,
+                        status="ready",
+                        metadata_json="{}",
+                    ),
+                ]
+            )
+            await session.commit()
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            rescan_res = await client.post("/api/v1/hf/rescan")
+            assert rescan_res.status_code == 200
+            body = rescan_res.json()
+            assert body["count"] == 0
+            assert body["pruned_count"] == 1
+            assert body["pruned"][0]["hf_repo_id"] == "hexgrad/Kokoro-82M"
+            assert body["pruned"][0]["reason"] == "hub_cache_excluded"
+            assert hub_kokoro.exists()
+
+            assert body["repaired_count"] == 1
+            assert body["repaired"][0]["hf_repo_id"] == "ACE-Music/Ace-Step1.5"
+            assert Path(body["repaired"][0]["local_path"]).resolve() == hf_home_ace.resolve()
+
+            assert body["skipped_count"] == 1
+            assert body["skipped"][0]["repo_id"] == "charactr/vocos-mel-24khz"
+            assert body["skipped"][0]["reason"] == "auxiliary_repo"
+
+            models_res = await client.get("/api/v1/models")
+            assert models_res.status_code == 200
+            models = {m["hf_repo_id"]: m for m in models_res.json()["models"]}
+            assert set(models.keys()) == {"ACE-Music/Ace-Step1.5", "community/manual-whisper"}
+            assert Path(models["ACE-Music/Ace-Step1.5"]["local_path"]).resolve() == (
+                hf_home_ace.resolve()
+            )
+
+
 def test_ace_step_adapter_load_sets_offline_env_and_checks_status(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -857,6 +857,9 @@ export const esDict: LocaleDict = {
   modelsRescanCacheBtn: "Escanear caché local",
   toastRescanFound: "Se encontraron {count} modelo(s) en caché",
   toastRescanNone: "No se encontraron nuevos modelos en caché",
+  toastRescanCleaned: "Se limpiaron {count} registro(s) de caché no válidos",
+  toastRescanRepaired: "Se repararon {count} ruta(s) de modelos en caché",
+  toastRescanSkipped: "Se omitieron {count} carpeta(s) incompatibles o sin pesos",
 
   musicAiLyricsToggle: "Letras IA (5Hz-LM)",
   musicAiLyricsHint:
