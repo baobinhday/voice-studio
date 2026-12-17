@@ -885,4 +885,8 @@ export const jaDict: LocaleDict = {
   musicVocalStyleFemale: "女性ボーカル",
   musicVocalStyleDuet: "男女デュエット",
   musicVocalStyleChoir: "合唱 / クワイア",
+
+  musicLyricAlignToggle: "歌詞の厳密アライメント (5Hz-LM)",
+  musicLyricAlignHint:
+    "1分超の曲で自動オン。音声生成前に各セクションを順次プランニング（ピークRAM増加なし）し、歌詞のスキップを防ぎます。",
 };

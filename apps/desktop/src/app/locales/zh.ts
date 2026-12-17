@@ -884,4 +884,8 @@ export const zhDict: LocaleDict = {
   musicVocalStyleFemale: "女声独唱",
   musicVocalStyleDuet: "男女对唱",
   musicVocalStyleChoir: "合唱 / 齐唱",
+
+  musicLyricAlignToggle: "精确歌词对齐（5Hz-LM）",
+  musicLyricAlignHint:
+    "超过 1 分钟的歌曲自动开启。生成前按顺序为每段主歌/副歌规划声码（不增加峰值内存），避免跳段或漏唱。",
 };

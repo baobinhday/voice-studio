@@ -894,4 +894,8 @@ export const esDict: LocaleDict = {
   musicVocalStyleFemale: "Voz femenina",
   musicVocalStyleDuet: "Dúo hombre y mujer",
   musicVocalStyleChoir: "Coro / Grupo",
+
+  musicLyricAlignToggle: "Alineación estricta de letra (5Hz-LM)",
+  musicLyricAlignHint:
+    "Activado por defecto en temas > 1m. Planifica cada estrofa y estribillo secuencialmente (sin más RAM pico) para evitar saltos.",
 };

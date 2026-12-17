@@ -897,6 +897,10 @@ export const enDict = {
   musicVocalStyleFemale: "Female vocal",
   musicVocalStyleDuet: "Male & Female Duet",
   musicVocalStyleChoir: "Choir / Group",
+
+  musicLyricAlignToggle: "Strict lyric alignment (5Hz-LM)",
+  musicLyricAlignHint:
+    "Auto-enabled for songs over 1m. Plans every verse & chorus sequentially before audio rendering (no extra peak RAM) to avoid skipping sections.",
 } as const;
 
 export type DictKey = keyof typeof enDict;

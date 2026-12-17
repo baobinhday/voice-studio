@@ -8,6 +8,7 @@ import gc
 import inspect
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -210,6 +211,53 @@ def _is_mps_bf16_error(exc_or_msg: Any) -> bool:
         or "bfloat16" in msg
         or "zero latents" in msg
     )
+
+
+_TAG_ONLY_LINE_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+_AUDIO_CODE_TOKEN_RE = re.compile(r"<\|audio_code_\d+\|>")
+
+
+def _normalize_lyrics_tags(lyrics: str) -> str:
+    """Collapse consecutive standalone `[Tag]` lines into ACE-Step `[Main - Sub1, Sub2]` headers."""
+    out_lines: list[str] = []
+    pending_tags: list[str] = []
+
+    def _flush_tags() -> None:
+        if not pending_tags:
+            return
+        if len(pending_tags) == 1:
+            out_lines.append(f"[{pending_tags[0]}]")
+        else:
+            out_lines.append(f"[{pending_tags[0]} - {', '.join(pending_tags[1:])}]")
+        pending_tags.clear()
+
+    for line in lyrics.splitlines():
+        match = _TAG_ONLY_LINE_RE.match(line)
+        if match:
+            inner = match.group(1).strip()
+            if inner:
+                pending_tags.append(inner)
+            continue
+        _flush_tags()
+        out_lines.append(line)
+
+    _flush_tags()
+    return "\n".join(out_lines)
+
+
+def _trim_audio_codes(audio_codes: str, max_codes: int) -> tuple[str, int]:
+    """Trim 5Hz audio code string to at most `max_codes` tokens."""
+    if not audio_codes or not audio_codes.strip():
+        return "", 0
+    tokens = _AUDIO_CODE_TOKEN_RE.findall(audio_codes)
+    if tokens:
+        if max_codes > 0 and len(tokens) > max_codes:
+            tokens = tokens[:max_codes]
+        return "".join(tokens), len(tokens)
+    parts = audio_codes.split()
+    if max_codes > 0 and len(parts) > max_codes:
+        parts = parts[:max_codes]
+    return " ".join(parts), len(parts)
 
 
 def _cap_mlx_cache(limit_bytes: int = 256 * 1024 * 1024) -> None:
@@ -507,6 +555,142 @@ class Adapter(BaseMusicAdapter):
             _check_init_result(lm_res, "5Hz-LM")
             return lm
 
+    def _park_dit_on_cpu(self) -> bool:
+        """Temporarily move persistent DiT weights to CPU during sequential Phase 1 LM planning."""
+        if (
+            self._dit is None
+            or self._effective_torch_device not in {"mps", "cuda"}
+            or self._offload_dit_to_cpu
+        ):
+            return False
+        moved = False
+        model = getattr(self._dit, "model", None)
+        if model is not None:
+            if hasattr(self._dit, "_recursive_to_device"):
+                self._dit._recursive_to_device(model, "cpu")
+            elif hasattr(model, "to"):
+                model.to("cpu")
+            moved = True
+        silence = getattr(self._dit, "silence_latent", None)
+        if silence is not None and hasattr(silence, "to"):
+            self._dit.silence_latent = silence.to("cpu")
+        if moved:
+            _clear_torch_memory()
+        return moved
+
+    def _restore_dit_to_device(self) -> None:
+        """Restore persistent DiT weights back to the active accelerator after Phase 1 LM."""
+        if (
+            self._dit is None
+            or self._effective_torch_device == "cpu"
+            or self._offload_dit_to_cpu
+        ):
+            return
+        model = getattr(self._dit, "model", None)
+        target_dtype = getattr(self._dit, "dtype", None)
+        if model is not None:
+            if hasattr(self._dit, "_recursive_to_device"):
+                self._dit._recursive_to_device(model, self._effective_torch_device, target_dtype)
+            elif hasattr(model, "to"):
+                if target_dtype is not None:
+                    model.to(device=self._effective_torch_device, dtype=target_dtype)
+                else:
+                    model.to(self._effective_torch_device)
+        silence = getattr(self._dit, "silence_latent", None)
+        if silence is not None and hasattr(silence, "to"):
+            if target_dtype is not None:
+                self._dit.silence_latent = silence.to(
+                    device=self._effective_torch_device, dtype=target_dtype
+                )
+            else:
+                self._dit.silence_latent = silence.to(self._effective_torch_device)
+        _clear_torch_memory()
+
+    def _run_sequential_lm_plan(
+        self,
+        *,
+        caption: str,
+        lyrics: str,
+        language: str,
+        bpm: int | None,
+        musical_key: str,
+        duration_sec: float,
+        auto_duration: bool,
+        max_duration_sec: float,
+        seed: int | None,
+        is_custom_lyrics: bool,
+    ) -> tuple[str, dict[str, Any], Any]:
+        """Run Phase 1 5Hz-LM sequentially (offload DiT -> plan -> unload LM -> restore DiT)."""
+        dit_parked = False
+        ephemeral_lm: Any = None
+        active_lm = self._lm
+        try:
+            if active_lm is None:
+                dit_parked = self._park_dit_on_cpu()
+                ephemeral_lm = self._create_ephemeral_lm()
+                active_lm = ephemeral_lm
+
+            if active_lm is None:
+                return "", {}, None
+
+            if not callable(getattr(active_lm, "generate_with_stop_condition", None)):
+                # Compatibility fallback for stub/legacy LM handlers lacking sequential API:
+                # hand the already-initialized instance back without initializing a second time.
+                legacy_handover = ephemeral_lm
+                ephemeral_lm = None
+                return "", {}, legacy_handover
+
+            user_meta: dict[str, Any] = {}
+            if bpm is not None and bpm > 0:
+                user_meta["bpm"] = round(bpm)
+            if musical_key.strip():
+                user_meta["keyscale"] = musical_key.strip()
+            if language and language != "unknown":
+                user_meta["language"] = language
+            if not auto_duration and duration_sec > 0:
+                user_meta["duration"] = round(duration_sec)
+
+            lm_res = active_lm.generate_with_stop_condition(
+                caption=caption,
+                lyrics=lyrics,
+                infer_type="llm_dit",
+                target_duration=None if auto_duration else float(duration_sec),
+                user_metadata=user_meta or None,
+                use_cot_caption=not is_custom_lyrics,
+                use_cot_language=not is_custom_lyrics,
+                use_cot_metas=bool(
+                    not is_custom_lyrics or auto_duration or not (bpm and musical_key)
+                ),
+                use_constrained_decoding=True,
+                batch_size=1,
+                seeds=[seed] if seed is not None else None,
+            )
+            if not isinstance(lm_res, dict) or not lm_res.get("success", False):
+                err = lm_res.get("error", "LM planning failed") if isinstance(lm_res, dict) else "LM planning failed"
+                raise RuntimeError(str(err))
+
+            raw_codes = lm_res.get("audio_codes", "")
+            if isinstance(raw_codes, list):
+                raw_codes = raw_codes[0] if raw_codes else ""
+            raw_meta = lm_res.get("metadata", {})
+            if isinstance(raw_meta, list):
+                raw_meta = raw_meta[0] if raw_meta else {}
+            meta_dict = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+
+            max_codes = int(max_duration_sec * 5) if max_duration_sec > 0 else 0
+            trimmed_codes, _ = _trim_audio_codes(str(raw_codes or ""), max_codes)
+            return trimmed_codes, meta_dict, None
+        finally:
+            active_lm = None
+            if ephemeral_lm is not None:
+                if hasattr(ephemeral_lm, "unload"):
+                    with contextlib.suppress(Exception):
+                        ephemeral_lm.unload()
+                ephemeral_lm = None
+            _clear_torch_memory()
+            if dit_parked:
+                self._restore_dit_to_device()
+
     def generate_music(self, req: MusicGenerationRequest) -> MusicGenerationResult:
         if self._dit is None:
             raise RuntimeError("ACE-Step model is not loaded")
@@ -526,24 +710,91 @@ class Adapter(BaseMusicAdapter):
         }
         task_type = task_map[req.mode]
         caption = req.style_tags.strip() or req.prompt.strip()
-        lyrics = "[Instrumental]" if req.instrumental else req.lyrics.strip()
-        want_lm_planner = bool((req.extra_params or {}).get("use_lm_planner", False))
+        user_lyrics = "[Instrumental]" if req.instrumental else req.lyrics.strip()
+        model_lyrics = "[Instrumental]" if req.instrumental else _normalize_lyrics_tags(user_lyrics)
+
+        extra = req.extra_params or {}
+        want_lm_planner = bool(extra.get("use_lm_planner", False))
+        auto_duration = bool(extra.get("auto_duration", False))
+        max_duration_sec = float(extra.get("max_duration_sec") or 0.0)
+        if max_duration_sec <= 0.0:
+            max_duration_sec = max(float(req.duration_sec), 240.0)
+
+        is_custom_lyrics = bool(user_lyrics) and not req.instrumental
         prompt_only_vocal = not req.lyrics.strip() and not req.instrumental and bool(req.prompt.strip())
+        should_plan_with_lm = (
+            task_type == "text2music"
+            and not req.instrumental
+            and (is_custom_lyrics or prompt_only_vocal)
+            and bool(self._lm_model_name)
+            and (want_lm_planner or (self._lm is not None and not self._low_memory))
+        )
 
-        ephemeral_lm: Any = None
-        if self._lm is None and want_lm_planner and prompt_only_vocal and self._lm_model_name:
-            try:
-                ephemeral_lm = self._create_ephemeral_lm()
-            except Exception as lm_exc:  # noqa: BLE001
-                logger.warning(
-                    "ACE-Step on-demand 5Hz-LM failed; falling back to DiT-only generation: %s",
-                    lm_exc,
-                )
-                ephemeral_lm = None
-                _clear_torch_memory()
+        planned_codes = ""
+        effective_duration = float(req.duration_sec)
+        effective_bpm = req.bpm
+        effective_key = req.musical_key or ""
+        effective_caption = caption
+        legacy_lm: Any = None
+        legacy_ephemeral_lm: Any = None
 
-        active_lm = self._lm if self._lm is not None else ephemeral_lm
-        use_lm = active_lm is not None and prompt_only_vocal and (want_lm_planner or not self._low_memory)
+        if should_plan_with_lm:
+            if self._lm is not None and not callable(
+                getattr(self._lm, "generate_with_stop_condition", None)
+            ):
+                legacy_lm = self._lm
+            else:
+                try:
+                    planned_codes, lm_meta, legacy_fallback = self._run_sequential_lm_plan(
+                        caption=caption,
+                        lyrics=model_lyrics,
+                        language=req.language or "unknown",
+                        bpm=req.bpm,
+                        musical_key=req.musical_key or "",
+                        duration_sec=float(req.duration_sec),
+                        auto_duration=auto_duration,
+                        max_duration_sec=max_duration_sec,
+                        seed=req.seed,
+                        is_custom_lyrics=is_custom_lyrics,
+                    )
+                    if legacy_fallback is not None:
+                        if prompt_only_vocal:
+                            legacy_ephemeral_lm = legacy_fallback
+                            legacy_lm = legacy_fallback
+                        elif hasattr(legacy_fallback, "unload"):
+                            with contextlib.suppress(Exception):
+                                legacy_fallback.unload()
+                    elif planned_codes:
+                        _, code_count = _trim_audio_codes(planned_codes, 0)
+                        if code_count > 0:
+                            effective_duration = max(
+                                10.0, min(max_duration_sec, round(code_count / 5.0, 2))
+                            )
+                        elif lm_meta.get("duration"):
+                            with contextlib.suppress(TypeError, ValueError):
+                                cot_dur = float(lm_meta["duration"])
+                                if cot_dur > 0:
+                                    effective_duration = max(
+                                        10.0, min(max_duration_sec, cot_dur)
+                                    )
+                        if effective_bpm is None and lm_meta.get("bpm"):
+                            with contextlib.suppress(TypeError, ValueError):
+                                parsed_bpm = int(float(lm_meta["bpm"]))
+                                if parsed_bpm > 0:
+                                    effective_bpm = parsed_bpm
+                        if not effective_key and lm_meta.get("keyscale"):
+                            effective_key = str(lm_meta["keyscale"]).strip()
+                        if prompt_only_vocal and lm_meta.get("caption"):
+                            effective_caption = str(lm_meta["caption"]).strip() or caption
+                except Exception as lm_exc:  # noqa: BLE001
+                    logger.warning(
+                        "ACE-Step sequential 5Hz-LM planner failed; falling back to DiT-only generation: %s",
+                        lm_exc,
+                    )
+                    planned_codes = ""
+                    _clear_torch_memory()
+
+        use_legacy_lm = legacy_lm is not None and prompt_only_vocal
         is_turbo = "turbo" in self._dit_config.lower()
 
         raw_cfg: dict[str, Any] = {
@@ -560,24 +811,27 @@ class Adapter(BaseMusicAdapter):
             for _attempt in range(3):
                 raw_params: dict[str, Any] = {
                     "task_type": task_type,
-                    "caption": caption,
-                    "lyrics": lyrics,
+                    "caption": effective_caption,
+                    "lyrics": model_lyrics,
                     "instrumental": req.instrumental,
                     "vocal_language": req.language or "unknown",
-                    "bpm": req.bpm,
-                    "keyscale": req.musical_key or "",
-                    "duration": float(req.duration_sec),
+                    "bpm": effective_bpm,
+                    "keyscale": effective_key,
+                    "duration": float(effective_duration),
                     "seed": req.seed if req.seed is not None else -1,
                     "inference_steps": 8 if is_turbo else 32,
                     "shift": 3.0 if is_turbo else 1.0,
                     "infer_method": "ode",
                     "use_tiled_decode": True,
-                    "thinking": use_lm,
-                    "use_cot_caption": use_lm,
-                    "use_cot_metas": use_lm,
-                    "use_cot_language": use_lm,
+                    "audio_codes": planned_codes,
+                    "thinking": use_legacy_lm,
+                    "use_cot_caption": use_legacy_lm,
+                    "use_cot_metas": use_legacy_lm,
+                    "use_cot_language": use_legacy_lm,
                     "src_audio": req.source_audio_path,
-                    "audio_cover_strength": float(req.cover_strength),
+                    "audio_cover_strength": 1.0
+                    if (planned_codes and req.mode == "create")
+                    else float(req.cover_strength),
                     "repainting_start": req.repaint_start_sec,
                     "repainting_end": req.repaint_end_sec,
                 }
@@ -587,7 +841,7 @@ class Adapter(BaseMusicAdapter):
                     with tempfile.TemporaryDirectory(prefix="acestep_out_") as tmp_dir:
                         result = run_acestep_generate(
                             self._dit,
-                            active_lm,
+                            legacy_lm if use_legacy_lm else None,
                             params,
                             gen_cfg,
                             save_dir=tmp_dir,
@@ -622,19 +876,20 @@ class Adapter(BaseMusicAdapter):
                             sample_rate=sr,
                             duration_sec=dur,
                             seed=resolved_seed if isinstance(resolved_seed, int) else None,
-                            lyrics=str(extra_meta.get("lyrics") or meta.get("lyrics") or lyrics),
+                            lyrics=user_lyrics,
                             style_tags=str(
-                                extra_meta.get("caption") or meta.get("caption") or caption
+                                extra_meta.get("caption") or meta.get("caption") or effective_caption
                             ),
-                            bpm=extra_meta.get("bpm") or req.bpm,
-                            musical_key=str(extra_meta.get("keyscale") or req.musical_key or "")
+                            bpm=extra_meta.get("bpm") or effective_bpm,
+                            musical_key=str(extra_meta.get("keyscale") or effective_key or "")
                             or None,
                         )
                 except Exception as exc:
                     if _is_oom_error(exc):
-                        active_lm = None
-                        ephemeral_lm = None
-                        use_lm = False
+                        legacy_lm = None
+                        legacy_ephemeral_lm = None
+                        use_legacy_lm = False
+                        planned_codes = ""
                         self._dit = None
                         _clear_torch_memory()
                         if self._effective_torch_device in {"mps", "cuda"} and not (
@@ -683,8 +938,11 @@ class Adapter(BaseMusicAdapter):
                     raise
             raise RuntimeError("ACE-Step generation exhausted fallback attempts")
         finally:
-            active_lm = None
-            ephemeral_lm = None
+            legacy_lm = None
+            if legacy_ephemeral_lm is not None and hasattr(legacy_ephemeral_lm, "unload"):
+                with contextlib.suppress(Exception):
+                    legacy_ephemeral_lm.unload()
+            legacy_ephemeral_lm = None
             _clear_torch_memory()
 
     def unload(self) -> None:

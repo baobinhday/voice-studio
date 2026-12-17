@@ -885,4 +885,8 @@ export const koDict: LocaleDict = {
   musicVocalStyleFemale: "여성 보컬",
   musicVocalStyleDuet: "남녀 듀엣",
   musicVocalStyleChoir: "합창 / 콰이어",
+
+  musicLyricAlignToggle: "정밀 가사 정렬 (5Hz-LM)",
+  musicLyricAlignHint:
+    "1분 초과 곡에서 자동 활성화됩니다. 오디오 생성 전 각 절과 후렴을 순차 계획해(피크 RAM 증가 없음) 가사 누락을 방지합니다.",
 };

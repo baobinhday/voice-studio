@@ -1862,3 +1862,200 @@ async def test_music_generate_auto_duration_resolves_for_worker(
             assert captured_params["style_tags"] == "Acoustic ballad, male and female duet vocals"
             assert resp.json()["track"]["duration_sec"] == expected
             assert resp.json()["track"]["style_tags"] == "Acoustic ballad, male and female duet vocals"
+
+
+def test_ace_step_tag_normalization_and_sequential_lm_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify stacked tag collapsing, audio-code trimming, and sequential Phase 1->Phase 2 LM execution."""
+    import importlib.util
+    from dataclasses import dataclass
+    from types import ModuleType
+
+    hf_ace = tmp_path / "hf_ace_seq"
+    (hf_ace / "acestep-v15-turbo").mkdir(parents=True)
+    (hf_ace / "vae").mkdir(parents=True)
+    (hf_ace / "acestep-5Hz-lm-1.7B").mkdir(parents=True)
+
+    events: list[str] = []
+    lm_calls: list[dict[str, object]] = []
+    dit_calls: list[dict[str, object]] = []
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.device = "cpu"
+
+        def to(self, device: object, dtype: object = None) -> _FakeModel:
+            dev_str = str(device)
+            self.device = dev_str
+            events.append(f"model_to:{dev_str}")
+            return self
+
+    class _FakeTensor:
+        def __init__(self, device: str = "cpu") -> None:
+            self.device = device
+
+        def to(self, device: object, dtype: object = None) -> _FakeTensor:
+            return _FakeTensor(str(device))
+
+    class _FakeHandler:
+        def __init__(self) -> None:
+            self.dtype = "bfloat16"
+            self.model = _FakeModel()
+            self.silence_latent = _FakeTensor("mps")
+
+        def initialize_service(self, device: str = "cpu", **kwargs: object) -> tuple[str, bool]:
+            self.model.device = device
+            events.append(f"dit_init:{device}")
+            return ("ok", True)
+
+    class _FakeLLM:
+        def initialize(self, **kwargs: object) -> tuple[str, bool]:
+            events.append("lm_init")
+            return ("ok", True)
+
+        def generate_with_stop_condition(self, **kwargs: object) -> dict[str, object]:
+            events.append("lm_generate")
+            lm_calls.append(dict(kwargs))
+            # Emit 1300 codes (260s @ 5Hz) so max_duration_sec=240 clamps to 1200 codes (240.0s)
+            codes = "".join(f"<|audio_code_{i}|>" for i in range(1300))
+            return {
+                "success": True,
+                "audio_codes": codes,
+                "metadata": {"duration": 260, "bpm": 88, "keyscale": "D minor"},
+            }
+
+        def unload(self) -> None:
+            events.append("lm_unload")
+
+    @dataclass
+    class _FakeGenParams:
+        task_type: str = ""
+        caption: str = ""
+        lyrics: str = ""
+        instrumental: bool = False
+        vocal_language: str = "unknown"
+        bpm: int | None = None
+        keyscale: str = ""
+        duration: float = 60.0
+        seed: int = -1
+        audio_codes: str = ""
+        thinking: bool = False
+        use_cot_caption: bool = False
+        use_cot_metas: bool = False
+        use_cot_language: bool = False
+        audio_cover_strength: float = 0.65
+
+    class _FakeGenConfig:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    def _fake_generate(
+        dit: _FakeHandler,
+        lm: object,
+        params: _FakeGenParams,
+        cfg: _FakeGenConfig,
+        save_dir: str,
+    ) -> object:
+        events.append("dit_generate")
+        dit_calls.append(
+            {
+                "lm": lm,
+                "model_device": dit.model.device,
+                "lyrics": params.lyrics,
+                "audio_codes_len": len(params.audio_codes.split("<|audio_code_")) - 1,
+                "thinking": params.thinking,
+                "cover_strength": params.audio_cover_strength,
+                "duration": params.duration,
+                "bpm": params.bpm,
+                "keyscale": params.keyscale,
+            }
+        )
+        out_wav = Path(save_dir) / "seq.wav"
+        _write_test_wav(out_wav, duration_sec=0.2)
+        return SimpleNamespace(success=True, audios=[{"path": str(out_wav), "seed": 5}])
+
+    fake_torch = ModuleType("torch")
+    fake_torch.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "float32"  # type: ignore[attr-defined]
+    acestep_pkg = ModuleType("acestep")
+    handler_mod = ModuleType("acestep.handler")
+    handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
+    llm_mod = ModuleType("acestep.llm_inference")
+    llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    inf_mod = ModuleType("acestep.inference")
+    inf_mod.GenerationParams = _FakeGenParams  # type: ignore[attr-defined]
+    inf_mod.GenerationConfig = _FakeGenConfig  # type: ignore[attr-defined]
+    inf_mod.generate_music = _fake_generate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
+    monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
+    monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+    monkeypatch.setitem(sys.modules, "acestep.inference", inf_mod)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_seq_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 24 * 1024**3)
+
+    stacked_lyrics = (
+        "[Intro]\n[Ethereal Chants]\nNam Mo Phat\n\n"
+        "[Bridge]\n[Epic Build-up]\n[Choir and Duet joined]\nCau nguyen binh an\n"
+        "[Whispering]\nLoi thi tham"
+    )
+    normalized = mod._normalize_lyrics_tags(stacked_lyrics)
+    assert "[Intro - Ethereal Chants]" in normalized
+    assert "[Bridge - Epic Build-up, Choir and Duet joined]" in normalized
+    assert "[Whispering]" in normalized
+
+    trimmed, count = mod._trim_audio_codes("".join(f"<|audio_code_{i}|>" for i in range(15)), 10)
+    assert count == 10
+    assert trimmed.endswith("<|audio_code_9|>")
+
+    adapter = mod.Adapter()
+    adapter.load(str(hf_ace), "mlx", {})
+    try:
+        out = tmp_path / "seq_song.wav"
+        res = adapter.generate_music(
+            MusicGenerationRequest(
+                prompt="",
+                lyrics=stacked_lyrics,
+                style_tags="Buddhist chant duet",
+                duration_sec=200.0,
+                language="vi",
+                output_path=str(out),
+                extra_params={
+                    "use_lm_planner": True,
+                    "auto_duration": True,
+                    "max_duration_sec": 240,
+                },
+            )
+        )
+        assert out.is_file()
+        assert res.lyrics == stacked_lyrics
+        assert events == [
+            "dit_init:mps",
+            "model_to:cpu",
+            "lm_init",
+            "lm_generate",
+            "lm_unload",
+            "model_to:mps",
+            "dit_generate",
+        ]
+        assert lm_calls[0]["use_cot_caption"] is False
+        assert lm_calls[0]["use_cot_language"] is False
+        assert lm_calls[0]["use_cot_metas"] is True
+        assert lm_calls[0]["target_duration"] is None
+        assert lm_calls[0]["lyrics"] == normalized
+        assert dit_calls[0]["lm"] is None
+        assert dit_calls[0]["model_device"] == "mps"
+        assert dit_calls[0]["audio_codes_len"] == 1200
+        assert dit_calls[0]["duration"] == 240.0
+        assert dit_calls[0]["cover_strength"] == 1.0
+        assert dit_calls[0]["thinking"] is False
+        assert dit_calls[0]["bpm"] == 88
+        assert dit_calls[0]["keyscale"] == "D minor"
+    finally:
+        adapter.unload()

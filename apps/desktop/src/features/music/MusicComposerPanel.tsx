@@ -138,6 +138,7 @@ export function MusicComposerPanel({
   const [customMode, setCustomMode] = useState(false);
   const [instrumental, setInstrumental] = useState(false);
   const [useLmPlanner, setUseLmPlanner] = useState(false);
+  const [customLmOverride, setCustomLmOverride] = useState<boolean | null>(null);
   const [prompt, setPrompt] = useState("");
   const [styleTags, setStyleTags] = useState("");
   const [lyrics, setLyrics] = useState("");
@@ -218,9 +219,12 @@ export function MusicComposerPanel({
       ? autoDurationLabel
       : formatDurationPresetLabel(effectiveDurationChoice);
 
-  const willUseLm = !customMode && !effectiveInstrumental && useLmPlanner;
+  const willUseSimpleLm = !customMode && !effectiveInstrumental && useLmPlanner;
+  const effectiveCustomLm =
+    !effectiveInstrumental && (customLmOverride ?? resolvedDurationSec > 60);
+  const willUseCustomLm = customMode && effectiveCustomLm;
   const createExtraBytes =
-    (willUseLm ? 3.5 * GIB : 0) +
+    (willUseSimpleLm ? 0.8 * GIB : willUseCustomLm ? 0.5 * GIB : 0) +
     (resolvedDurationSec >= 300
       ? 2.2 * GIB
       : resolvedDurationSec >= 240
@@ -306,7 +310,7 @@ export function MusicComposerPanel({
         musical_key: musicalKey.trim() || null,
         duration_sec: effectiveDurationChoice === "auto" ? null : effectiveDurationChoice,
         seed: parsedSeed !== null && Number.isFinite(parsedSeed) ? parsedSeed : null,
-        use_lm_planner: !customMode && !effectiveInstrumental && useLmPlanner,
+        use_lm_planner: customMode ? effectiveCustomLm : !effectiveInstrumental && useLmPlanner,
         vocal_style: effectiveInstrumental || vocalStyle === "auto" ? null : vocalStyle,
       });
     },
@@ -598,6 +602,22 @@ export function MusicComposerPanel({
                           value={lyrics}
                           onChange={(e) => setLyrics(e.target.value)}
                         />
+                        <div className="space-y-2 rounded-2xl border border-separator bg-surface-secondary/50 p-3.5">
+                          <Switch
+                            isSelected={effectiveCustomLm}
+                            onChange={(val) => setCustomLmOverride(val)}
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                              <Label>{t("musicLyricAlignToggle")}</Label>
+                            </Switch.Content>
+                          </Switch>
+                          <p className="text-xs leading-relaxed text-muted">
+                            {t("musicLyricAlignHint")}
+                          </p>
+                        </div>
                       </div>
                     )}
 

@@ -894,4 +894,8 @@ export const frDict: LocaleDict = {
   musicVocalStyleFemale: "Voix féminine",
   musicVocalStyleDuet: "Duo homme & femme",
   musicVocalStyleChoir: "Chœur / Groupe",
+
+  musicLyricAlignToggle: "Alignement strict des paroles (5Hz-LM)",
+  musicLyricAlignHint:
+    "Activé automatiquement au-delà d'1 min. Planifie chaque couplet et refrain séquentiellement (sans pic RAM) pour éviter les coupures.",
 };

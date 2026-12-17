@@ -395,8 +395,9 @@ async def run_music_generate_pipeline(
         feature_id="music_core",
     )
 
+    is_auto_duration = duration_sec is None or duration_sec <= 0
     max_cap = compute_max_music_duration_sec(state.hardware, record.driver_id)
-    if duration_sec is None or duration_sec <= 0:
+    if is_auto_duration:
         effective_duration = estimate_lyrics_duration_sec(
             lyrics,
             bpm=bpm,
@@ -449,9 +450,13 @@ async def run_music_generate_pipeline(
                 "duration_sec": effective_duration,
                 "seed": seed,
                 "output_path": str(out_wav),
-                "extra_params": {"use_lm_planner": use_lm_planner},
+                "extra_params": {
+                    "use_lm_planner": use_lm_planner,
+                    "auto_duration": is_auto_duration,
+                    "max_duration_sec": max_cap,
+                },
             },
-            timeout=900.0,
+            timeout=1200.0,
         )
         if jid:
             state.queue.update_progress(jid, 0.9, {"stage": "saving"})

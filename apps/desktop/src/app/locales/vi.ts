@@ -911,4 +911,8 @@ export const viDict: LocaleDict = {
   musicVocalStyleFemale: "Giọng Nữ",
   musicVocalStyleDuet: "Song ca Nam–Nữ",
   musicVocalStyleChoir: "Hợp xướng (Choir)",
+
+  musicLyricAlignToggle: "Bám lời chuẩn xác (5Hz-LM)",
+  musicLyricAlignHint:
+    "Tự bật cho bài dài trên 1 phút. Lập lịch bám từng đoạn lời tuần tự trước khi dựng nhạc (không tăng đỉnh RAM) để tránh nhảy/cắt đoạn.",
 };
