@@ -6,9 +6,11 @@ import contextlib
 import dataclasses
 import gc
 import inspect
+import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 from collections.abc import Iterator
@@ -16,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from voice_studio_sdk import BaseMusicAdapter, MusicGenerationRequest, MusicGenerationResult
+
+logger = logging.getLogger(__name__)
 
 
 def _cleanup_workspace(
@@ -64,7 +68,11 @@ def _prepare_project_root(
     return project_root, ckpt_link, ckpt_link, tmp_dir
 
 
-def _resolve_checkpoint_layout(model_dir: Path) -> tuple[Path, str, str | None]:
+def _resolve_checkpoint_layout(
+    model_dir: Path,
+    *,
+    low_memory: bool = False,
+) -> tuple[Path, str, str | None]:
     """Locate checkpoints directory, DiT config subdir, and optional 5Hz-LM model dir."""
     ckpt_root = model_dir / "checkpoints" if (model_dir / "checkpoints").is_dir() else model_dir
     dirs = [d.name for d in ckpt_root.iterdir() if d.is_dir()] if ckpt_root.is_dir() else []
@@ -80,7 +88,11 @@ def _resolve_checkpoint_layout(model_dir: Path) -> tuple[Path, str, str | None]:
     if dit_name is None:
         dit_name = next((d for d in dirs if "v15" in d.lower() or "dit" in d.lower()), "acestep-v15-turbo")
 
-    lm_priority = ("acestep-5Hz-lm-1.7B", "acestep-5Hz-lm-0.6B", "acestep-5Hz-lm-4B")
+    lm_priority = (
+        ("acestep-5Hz-lm-0.6B", "acestep-5Hz-lm-1.7B", "acestep-5Hz-lm-4B")
+        if low_memory
+        else ("acestep-5Hz-lm-1.7B", "acestep-5Hz-lm-0.6B", "acestep-5Hz-lm-4B")
+    )
     lm_name = next((c for c in lm_priority if c in dirs), None)
     if lm_name is None:
         lm_name = next((d for d in dirs if "5hz-lm" in d.lower() or "lm-" in d.lower()), None)
@@ -116,6 +128,41 @@ def _check_init_result(res: Any, label: str) -> None:
     """Raise RuntimeError if an ACE-Step initializer returns `(msg, False)`."""
     if isinstance(res, tuple) and len(res) >= 2 and res[1] is False:
         raise RuntimeError(f"ACE-Step {label} initialization failed: {res[0]}")
+
+
+def _detect_total_ram_bytes() -> int:
+    """Return physical system RAM in bytes without requiring third-party deps."""
+    if hasattr(os, "sysconf"):
+        with contextlib.suppress(OSError, ValueError):
+            return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    with contextlib.suppress(ImportError, OSError):
+        import psutil  # type: ignore[import-not-found]
+
+        return int(psutil.virtual_memory().total)
+    return 0
+
+
+def _clear_torch_memory() -> None:
+    """Collect Python garbage and release cached PyTorch MPS/CUDA memory if loaded."""
+    gc.collect()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        return
+    with contextlib.suppress(Exception):
+        backends = getattr(torch_mod, "backends", None)
+        mps_backend = getattr(backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available() and hasattr(torch_mod, "mps"):
+            torch_mod.mps.empty_cache()
+    with contextlib.suppress(Exception):
+        cuda = getattr(torch_mod, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
+
+
+def _is_oom_error(exc_or_msg: Any) -> bool:
+    """Return True when an error indicates MPS/CUDA or host memory exhaustion."""
+    msg = str(exc_or_msg).lower()
+    return "out of memory" in msg or "mps backend out of memory" in msg or "cuda out of memory" in msg
 
 
 def _probe_wav_meta(path: Path) -> tuple[int, float]:
@@ -164,9 +211,16 @@ class Adapter(BaseMusicAdapter):
         self._ckpt_link = ckpt_link
         self._workspace_dir = tmp_dir
         torch_device = "mps" if device == "mlx" else device
+        use_mlx_dit = device == "mlx"
+        total_ram_bytes = _detect_total_ram_bytes()
+        total_ram_gib = total_ram_bytes / (1024**3) if total_ram_bytes > 0 else 0.0
+        low_memory = (total_ram_gib > 0.0 and total_ram_gib <= 20.0) or device == "cpu"
+        offload_to_cpu = low_memory or torch_device in {"cpu", "mps"}
 
         try:
-            _, dit_config, lm_model_name = _resolve_checkpoint_layout(project_root)
+            _, dit_config, lm_model_name = _resolve_checkpoint_layout(
+                project_root, low_memory=low_memory
+            )
             os.environ["ACESTEP_PROJECT_ROOT"] = str(project_root)
             os.environ["ACESTEP_CHECKPOINT_DIR"] = str(ckpt_root)
 
@@ -178,40 +232,76 @@ class Adapter(BaseMusicAdapter):
                 from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
                 from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
 
-                dit = AceStepHandler()
-                init_kwargs = _filter_supported_kwargs(
-                    dit.initialize_service,
-                    {
-                        "project_root": str(project_root),
-                        "checkpoint_dir": str(ckpt_root),
-                        "config_path": dit_config,
-                        "device": torch_device,
-                        "use_flash_attention": False,
-                        "offload_to_cpu": torch_device == "cpu",
-                    },
-                )
-                dit_res = dit.initialize_service(**init_kwargs)
-                _check_init_result(dit_res, "DiT")
-                self._dit = dit
-
-                if lm_model_name:
-                    lm = LLMHandler()
-                    lm_backend = "mlx" if device == "mlx" else "pt"
-                    lm_kwargs = _filter_supported_kwargs(
-                        lm.initialize,
+                def _init_dit(target_device: str, offload: bool) -> Any:
+                    handler = AceStepHandler()
+                    init_kwargs = _filter_supported_kwargs(
+                        handler.initialize_service,
                         {
+                            "project_root": str(project_root),
                             "checkpoint_dir": str(ckpt_root),
-                            "lm_model_path": lm_model_name,
-                            "backend": lm_backend,
-                            "device": torch_device,
-                            "offload_to_cpu": torch_device == "cpu",
+                            "config_path": dit_config,
+                            "device": target_device,
+                            "use_flash_attention": False,
+                            "compile_model": False,
+                            "offload_to_cpu": offload,
+                            "offload_dit_to_cpu": offload,
+                            "use_mlx_dit": use_mlx_dit,
                         },
                     )
-                    lm_res = lm.initialize(**lm_kwargs)
-                    _check_init_result(lm_res, "5Hz-LM")
-                    self._lm = lm
-                else:
-                    self._lm = None
+                    res = handler.initialize_service(**init_kwargs)
+                    _check_init_result(res, "DiT")
+                    return handler
+
+                effective_torch_device = torch_device
+                try:
+                    self._dit = _init_dit(torch_device, offload_to_cpu)
+                except Exception as dit_exc:
+                    if torch_device == "mps" and _is_oom_error(dit_exc):
+                        logger.warning(
+                            "ACE-Step MPS out of memory during DiT init; retrying on CPU offload mode: %s",
+                            dit_exc,
+                        )
+                        _clear_torch_memory()
+                        effective_torch_device = "cpu"
+                        self._dit = _init_dit("cpu", True)
+                    else:
+                        raise
+
+                self._lm = None
+                if lm_model_name:
+                    is_heavy_lm = any(tag in lm_model_name.lower() for tag in ("1.7b", "4b"))
+                    if low_memory and effective_torch_device == "cpu" and is_heavy_lm:
+                        logger.info(
+                            "Skipping heavy 5Hz-LM '%s' after CPU fallback on low-RAM host; continuing in DiT-only mode",
+                            lm_model_name,
+                        )
+                    else:
+                        try:
+                            lm = LLMHandler()
+                            lm_backend = "mlx" if device == "mlx" else "pt"
+                            lm_kwargs = _filter_supported_kwargs(
+                                lm.initialize,
+                                {
+                                    "checkpoint_dir": str(ckpt_root),
+                                    "lm_model_path": lm_model_name,
+                                    "backend": lm_backend,
+                                    "device": effective_torch_device,
+                                    "offload_to_cpu": offload_to_cpu or low_memory,
+                                },
+                            )
+                            lm_res = lm.initialize(**lm_kwargs)
+                            _check_init_result(lm_res, "5Hz-LM")
+                            self._lm = lm
+                        except Exception as lm_exc:
+                            if low_memory or _is_oom_error(lm_exc):
+                                logger.warning(
+                                    "ACE-Step 5Hz-LM skipped due to memory constraints; continuing in DiT-only mode: %s",
+                                    lm_exc,
+                                )
+                                _clear_torch_memory()
+                                self._lm = None
+                            else:
+                                raise
 
             self._device = device
             self._model_dir = model_dir
@@ -321,4 +411,4 @@ class Adapter(BaseMusicAdapter):
         _cleanup_workspace(self._ckpt_link, self._workspace_dir)
         self._ckpt_link = None
         self._workspace_dir = None
-        gc.collect()
+        _clear_torch_memory()

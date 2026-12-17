@@ -1025,3 +1025,100 @@ def test_ace_step_adapter_load_sets_offline_env_and_checks_status(
     captured["should_fail"] = True
     with pytest.raises(RuntimeError, match="ACE-Step DiT initialization failed: boom"):
         adapter.load(str(hf_ace), "cpu", {})
+
+
+def test_ace_step_mps_oom_and_low_ram_lm_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    from types import ModuleType
+
+    hf_ace = tmp_path / "hf_ace_oom"
+    for sub in ("acestep-v15-turbo", "vae", "acestep-5Hz-lm-1.7B"):
+        sub_dir = hf_ace / sub
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        (sub_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    init_calls: list[dict[str, object]] = []
+    state: dict[str, bool] = {"fail_mps": True, "fail_lm": False}
+
+    class _FakeHandler:
+        def initialize_service(
+            self,
+            project_root: str,
+            checkpoint_dir: str,
+            config_path: str,
+            device: str,
+            offload_to_cpu: bool = False,
+            offload_dit_to_cpu: bool = False,
+            use_mlx_dit: bool = False,
+            compile_model: bool = False,
+            **kwargs: object,
+        ) -> tuple[str, bool]:
+            init_calls.append(
+                {
+                    "device": device,
+                    "offload_to_cpu": offload_to_cpu,
+                    "offload_dit_to_cpu": offload_dit_to_cpu,
+                    "use_mlx_dit": use_mlx_dit,
+                    "compile_model": compile_model,
+                }
+            )
+            if state["fail_mps"] and device == "mps":
+                return (
+                    "Error initializing model: MPS backend out of memory (MPS allocated: 10.66 GiB)",
+                    False,
+                )
+            return ("ok", True)
+
+    class _FakeLLM:
+        def initialize(self, **kwargs: object) -> tuple[str, bool]:
+            if state["fail_lm"]:
+                return ("MPS backend out of memory during LM load", False)
+            return ("ok", True)
+
+    acestep_pkg = ModuleType("acestep")
+    handler_mod = ModuleType("acestep.handler")
+    handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
+    llm_mod = ModuleType("acestep.llm_inference")
+    llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
+    monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
+    monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_adapter_oom_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "_detect_total_ram_bytes", lambda: 16 * 1024**3)
+
+    # 1. MPS OOM automatically retries on CPU offload and succeeds with MLX DiT flags
+    adapter = mod.Adapter()
+    adapter.load(str(hf_ace), "mlx", {})
+    try:
+        assert len(init_calls) == 2
+        assert init_calls[0] == {
+            "device": "mps",
+            "offload_to_cpu": True,
+            "offload_dit_to_cpu": True,
+            "use_mlx_dit": True,
+            "compile_model": False,
+        }
+        assert init_calls[1]["device"] == "cpu"
+        assert init_calls[1]["offload_to_cpu"] is True
+        assert adapter._lm is None
+    finally:
+        adapter.unload()
+
+    # 2. On low-RAM host when MPS DiT succeeds with offload, LM OOM falls back cleanly to DiT-only
+    state["fail_mps"] = False
+    state["fail_lm"] = True
+    adapter2 = mod.Adapter()
+    adapter2.load(str(hf_ace), "mlx", {})
+    try:
+        assert adapter2._dit is not None
+        assert adapter2._lm is None
+    finally:
+        adapter2.unload()
