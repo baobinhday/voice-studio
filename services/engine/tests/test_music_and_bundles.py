@@ -949,3 +949,79 @@ async def test_sync_local_hf_cache_registers_complete_and_skips_incomplete_and_d
             assert rescan_res.status_code == 200
             assert rescan_res.json()["count"] == 1
             assert rescan_res.json()["discovered"][0]["hf_repo_id"] == "ACE-Music/Ace-Step1.5"
+
+
+def test_ace_step_adapter_load_sets_offline_env_and_checks_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    import os
+    from types import ModuleType
+
+    hf_ace = tmp_path / "hf_ace"
+    for sub in ("acestep-v15-turbo", "vae", "Qwen3-Embedding-0.6B", "acestep-5Hz-lm-1.7B"):
+        sub_dir = hf_ace / sub
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        (sub_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    captured: dict[str, object] = {"should_fail": False}
+
+    class _FakeHandler:
+        def initialize_service(
+            self,
+            project_root: str,
+            config_path: str,
+            device: str,
+            **kwargs: object,
+        ) -> tuple[str, bool]:
+            captured["project_root"] = project_root
+            captured["config_path"] = config_path
+            captured["device"] = device
+            captured["env_project_root"] = os.environ.get("ACESTEP_PROJECT_ROOT")
+            captured["env_ckpt_dir"] = os.environ.get("ACESTEP_CHECKPOINT_DIR")
+            captured["env_hf_offline"] = os.environ.get("HF_HUB_OFFLINE")
+            captured["has_checkpoints_subdir"] = (Path(project_root) / "checkpoints" / config_path).is_dir()
+            if captured["should_fail"]:
+                return ("boom", False)
+            return ("ok", True)
+
+    class _FakeLLM:
+        def initialize(self, checkpoint_dir: str, lm_model_path: str, backend: str, **kwargs: object) -> tuple[str, bool]:
+            captured["lm_checkpoint_dir"] = checkpoint_dir
+            captured["lm_model_path"] = lm_model_path
+            captured["lm_backend"] = backend
+            return ("ok", True)
+
+    acestep_pkg = ModuleType("acestep")
+    handler_mod = ModuleType("acestep.handler")
+    handler_mod.AceStepHandler = _FakeHandler  # type: ignore[attr-defined]
+    llm_mod = ModuleType("acestep.llm_inference")
+    llm_mod.LLMHandler = _FakeLLM  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "acestep", acestep_pkg)
+    monkeypatch.setitem(sys.modules, "acestep.handler", handler_mod)
+    monkeypatch.setitem(sys.modules, "acestep.llm_inference", llm_mod)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+
+    adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "ace_step" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("ace_step_adapter_offline_test", adapter_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    adapter = mod.Adapter()
+    adapter.load(str(hf_ace), "mlx", {})
+    try:
+        assert captured["config_path"] == "acestep-v15-turbo"
+        assert captured["has_checkpoints_subdir"] is True
+        assert captured["env_hf_offline"] == "1"
+        assert captured["env_project_root"] == captured["project_root"]
+        assert captured["env_ckpt_dir"] == captured["lm_checkpoint_dir"]
+        assert captured["lm_backend"] == "mlx"
+        assert "HF_HUB_OFFLINE" not in os.environ
+    finally:
+        adapter.unload()
+
+    captured["should_fail"] = True
+    with pytest.raises(RuntimeError, match="ACE-Step DiT initialization failed: boom"):
+        adapter.load(str(hf_ace), "cpu", {})

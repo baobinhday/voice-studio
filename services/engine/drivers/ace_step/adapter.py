@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,27 @@ def _filter_supported_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, A
     return {k: v for k, v in kwargs.items() if k in valid and v is not None}
 
 
+@contextlib.contextmanager
+def _temp_env(overrides: dict[str, str]) -> Iterator[None]:
+    """Temporarily set environment variables and restore prior state on exit."""
+    previous = {key: os.environ.get(key) for key in overrides}
+    os.environ.update(overrides)
+    try:
+        yield
+    finally:
+        for key, prev_val in previous.items():
+            if prev_val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev_val
+
+
+def _check_init_result(res: Any, label: str) -> None:
+    """Raise RuntimeError if an ACE-Step initializer returns `(msg, False)`."""
+    if isinstance(res, tuple) and len(res) >= 2 and res[1] is False:
+        raise RuntimeError(f"ACE-Step {label} initialization failed: {res[0]}")
+
+
 def _probe_wav_meta(path: Path) -> tuple[int, float]:
     with wave.open(str(path), "rb") as wf:
         sr = int(wf.getframerate() or 44100)
@@ -133,9 +155,6 @@ class Adapter(BaseMusicAdapter):
         self._workspace_dir: tempfile.TemporaryDirectory[str] | None = None
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
-        from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
-        from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
-
         _cleanup_workspace(self._ckpt_link, self._workspace_dir)
         self._ckpt_link = None
         self._workspace_dir = None
@@ -148,38 +167,51 @@ class Adapter(BaseMusicAdapter):
 
         try:
             _, dit_config, lm_model_name = _resolve_checkpoint_layout(project_root)
+            os.environ["ACESTEP_PROJECT_ROOT"] = str(project_root)
+            os.environ["ACESTEP_CHECKPOINT_DIR"] = str(ckpt_root)
 
-            dit = AceStepHandler()
-            init_kwargs = _filter_supported_kwargs(
-                dit.initialize_service,
-                {
-                    "project_root": str(project_root),
-                    "config_path": dit_config,
-                    "device": torch_device,
-                    "use_flash_attention": False,
-                    "offload_to_cpu": torch_device == "cpu",
-                },
+            has_local_core = (ckpt_root / dit_config).is_dir() and (ckpt_root / "vae").is_dir()
+            offline_ctx = (
+                _temp_env({"HF_HUB_OFFLINE": "1"}) if has_local_core else contextlib.nullcontext()
             )
-            dit.initialize_service(**init_kwargs)
-            self._dit = dit
+            with offline_ctx:
+                from acestep.handler import AceStepHandler  # type: ignore[import-not-found]
+                from acestep.llm_inference import LLMHandler  # type: ignore[import-not-found]
 
-            if lm_model_name:
-                lm = LLMHandler()
-                lm_backend = "mlx" if device == "mlx" else "pt"
-                lm_kwargs = _filter_supported_kwargs(
-                    lm.initialize,
+                dit = AceStepHandler()
+                init_kwargs = _filter_supported_kwargs(
+                    dit.initialize_service,
                     {
+                        "project_root": str(project_root),
                         "checkpoint_dir": str(ckpt_root),
-                        "lm_model_path": lm_model_name,
-                        "backend": lm_backend,
+                        "config_path": dit_config,
                         "device": torch_device,
+                        "use_flash_attention": False,
                         "offload_to_cpu": torch_device == "cpu",
                     },
                 )
-                lm.initialize(**lm_kwargs)
-                self._lm = lm
-            else:
-                self._lm = None
+                dit_res = dit.initialize_service(**init_kwargs)
+                _check_init_result(dit_res, "DiT")
+                self._dit = dit
+
+                if lm_model_name:
+                    lm = LLMHandler()
+                    lm_backend = "mlx" if device == "mlx" else "pt"
+                    lm_kwargs = _filter_supported_kwargs(
+                        lm.initialize,
+                        {
+                            "checkpoint_dir": str(ckpt_root),
+                            "lm_model_path": lm_model_name,
+                            "backend": lm_backend,
+                            "device": torch_device,
+                            "offload_to_cpu": torch_device == "cpu",
+                        },
+                    )
+                    lm_res = lm.initialize(**lm_kwargs)
+                    _check_init_result(lm_res, "5Hz-LM")
+                    self._lm = lm
+                else:
+                    self._lm = None
 
             self._device = device
             self._model_dir = model_dir
