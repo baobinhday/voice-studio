@@ -1,0 +1,855 @@
+//! Hugging Face Hub Inspector: task detection, driver routing, size estimation, and security.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::AppError;
+use crate::hardware::HardwareProfile;
+use crate::hf::catalog::{
+    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility,
+};
+
+pub const WEIGHT_EXTENSIONS: &[&str] = &[
+    ".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth",
+];
+pub const CACHE_WEIGHT_EXTENSIONS: &[&str] = &[
+    ".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth", ".th",
+];
+const PICKLE_EXTENSIONS: &[&str] = &[".bin", ".pt", ".ckpt", ".pth"];
+pub const NON_WEIGHT_AUX_FILENAMES: &[&str] = &[
+    "training_args.bin", "optimizer.pt", "scheduler.pt", "scaler.pt",
+];
+const AUXILIARY_REPO_KEYWORDS: &[&str] = &[
+    "tokenizer",
+    "vocoder",
+    "vocos",
+    "feature-extractor",
+    "feature_extractor",
+    "embedding",
+    "embed",
+    "diariz",
+    "aligner",
+    "punctuation",
+    "silero",
+    "blink-code",
+];
+const SUPPORTED_TRANSFORMERS_TTS_MODEL_TYPES: &[&str] = &[
+    "bark",
+    "vits",
+    "speecht5",
+    "seamless_m4t",
+    "seamless_m4t_v2",
+    "fastspeech2_conformer",
+    "csm",
+    "mms",
+];
+const SUPPORTED_TRANSFORMERS_STT_MODEL_TYPES: &[&str] = &[
+    "whisper",
+    "wav2vec2",
+    "wav2vec2-bert",
+    "wav2vec2_bert",
+    "wav2vec2-conformer",
+    "hubert",
+    "sew",
+    "sew-d",
+    "unispeech",
+    "unispeech-sat",
+    "speech_to_text",
+    "seamless_m4t",
+    "seamless_m4t_v2",
+    "moonshine",
+    "granite_speech",
+    "mms",
+];
+const SUPPORTED_TRANSFORMERS_MUSIC_MODEL_TYPES: &[&str] = &["musicgen", "musicgen_melody"];
+const NON_AUDIO_MODEL_TYPES: &[&str] = &[
+    "llama", "mistral", "mixtral", "qwen2", "qwen3", "qwen2_vl", "qwen2_5_vl", "gemma",
+    "gemma2", "gemma3", "phi", "phi3", "deepseek_v2", "deepseek_v3", "gpt2", "gpt_neox",
+    "bert", "roberta", "xlm-roberta", "deberta", "electra", "t5", "mt5", "clip", "siglip",
+    "vit", "llava", "internvl", "blip", "florence2",
+];
+
+fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
+    match repo_id.to_ascii_lowercase().as_str() {
+        "pnnbao-ump/vieneu-tts"
+        | "pnnbao-ump/vieneu-tts-v3-turbo"
+        | "pnnbao-ump/vieneu-tts-0.3b-q4-gguf"
+        | "pnnbao-ump/vieneu-tts-0.3b" => Some(("tts", "vieneu-tts", true)),
+        "zeroweight-ai/zerotts" => Some(("tts", "zerotts", false)),
+        "onnx-community/kokoro-82m-v1.0-onnx" | "hexgrad/kokoro-82m" => {
+            Some(("tts", "kokoro", false))
+        }
+        "resembleai/chatterbox" => Some(("tts", "chatterbox", true)),
+        "qwen/qwen3-tts-12hz-1.7b-customvoice"
+        | "qwen/qwen3-tts-12hz-1.7b-voicedesign" => Some(("tts", "qwen3-tts", true)),
+        "openbmb/voxcpm2" => Some(("tts", "voxcpm", true)),
+        "mlx-community/voxcpm2-4bit" | "mlx-community/voxcpm2-bf16" => {
+            Some(("tts", "mlx-audio", true))
+        }
+        "k2-fsa/omnivoice" => Some(("tts", "omnivoice", true)),
+        "mlx-community/omnivoice-8bit" | "mlx-community/omnivoice-bf16" => {
+            Some(("tts", "mlx-audio", true))
+        }
+        "systran/faster-whisper-large-v3"
+        | "ggerganov/whisper.cpp"
+        | "ggml-org/whisper.cpp" => Some(("stt", "faster-whisper", false)),
+        "swivid/f5-tts" | "hynt/f5-tts-vietnamese-vivoice" => Some(("tts", "f5-tts", true)),
+        "mlx-community/f5-tts-mlx" => Some(("tts", "mlx-audio", true)),
+        "fishaudio/openaudio-s1-mini" | "fishaudio/fish-speech-1.5" => {
+            Some(("tts", "fish-speech", true))
+        }
+        "funaudiollm/cosyvoice2-0.5b" => Some(("tts", "cosyvoice", true)),
+        "coqui/xtts-v2" | "capleaf/vixtts" => Some(("tts", "coqui-tts", true)),
+        "openai/whisper-large-v3-turbo" => Some(("stt", "transformers", false)),
+        "ace-step/ace-step1.5" | "ace-music/ace-step1.5" => Some(("music", "ace-step", false)),
+        "heartmula/heartmula-oss-3b" => Some(("music", "heartmula", false)),
+        "facebook/musicgen-small" | "facebook/musicgen-medium" => {
+            Some(("music", "transformers", false))
+        }
+        "lainlives/audio-separator-models" => Some(("stem", "audio-separator", false)),
+        "amphion/vevo1.5" => Some(("svc", "amphion-vevo", true)),
+        _ => None,
+    }
+}
+
+/// Security report for a Hugging Face repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HFSecurityReport {
+    pub badge: String,
+    pub requires_trust_remote_code: bool,
+    pub has_pickle_weights: bool,
+    pub python_files: Vec<String>,
+    pub summary: String,
+}
+
+/// File entry from the Hugging Face Hub API `siblings` array.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HFSibling {
+    pub rfilename: String,
+    pub size: u64,
+}
+
+/// Structured inspection output returned before downloading a repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HFInspectResult {
+    pub repo_id: String,
+    pub revision_sha: String,
+    pub pipeline_tag: Option<String>,
+    pub task_type: String,
+    pub recommended_driver: String,
+    pub supported_drivers: Vec<String>,
+    pub capabilities: Value,
+    pub estimated_disk_bytes: u64,
+    pub estimated_ram_bytes: u64,
+    pub files_count: usize,
+    pub security: HFSecurityReport,
+    pub compatibility: Option<ModelCompatibility>,
+    pub tags: Vec<String>,
+    #[serde(skip_serializing)]
+    pub siblings: Vec<HFSibling>,
+}
+
+/// Resolve the Hugging Face endpoint (`VOICE_STUDIO_HF_ENDPOINT` override or default).
+#[must_use]
+pub fn resolve_hf_endpoint(configured: Option<&str>) -> String {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| "https://huggingface.co".to_string())
+}
+
+/// Extract canonical `owner/repo` from a Hugging Face repo ID or URL.
+pub fn normalize_repo_id(raw: &str) -> Result<String, AppError> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(AppError::BadRequest(
+            "Repository ID or URL cannot be empty".into(),
+        ));
+    }
+    let candidate = if text.starts_with("http://") || text.starts_with("https://") {
+        let without_scheme = text.split_once("://").map(|(_, r)| r).unwrap_or("");
+        let (host, path) = without_scheme
+            .split_once('/')
+            .unwrap_or((without_scheme, ""));
+        if !host.to_ascii_lowercase().contains("huggingface.co") {
+            return Err(AppError::BadRequest(
+                "URL must point to huggingface.co".into(),
+            ));
+        }
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() < 2 {
+            return Err(AppError::BadRequest(format!(
+                "Invalid Hugging Face URL: {raw}"
+            )));
+        }
+        format!("{}/{}", parts[0], parts[1])
+    } else {
+        text.trim_matches('/').to_string()
+    };
+
+    let Some((owner, repo)) = candidate.split_once('/') else {
+        return Err(AppError::BadRequest(format!(
+            "Expected 'owner/repo' format, got: {raw}"
+        )));
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if repo.contains('/') || !valid_part(owner) || !valid_part(repo) {
+        return Err(AppError::BadRequest(format!(
+            "Expected 'owner/repo' format, got: {raw}"
+        )));
+    }
+    Ok(candidate)
+}
+
+/// Classify a Hugging Face repo into `tts`, `stt`, `music`, `stem`, `svc`, or `unknown`.
+#[must_use]
+pub fn classify_task(
+    repo_id: &str,
+    pipeline_tag: Option<&str>,
+    tags: &[String],
+    config_data: &Value,
+) -> String {
+    if let Some((task, _, _)) = curated_recipe(repo_id) {
+        return task.to_string();
+    }
+    let lowered_repo = repo_id.to_ascii_lowercase();
+    let lowered_tags: HashSet<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    if lowered_repo.contains("audio-separator")
+        || lowered_repo.contains("roformer")
+        || lowered_repo.contains("demucs")
+        || lowered_tags.contains("demucs")
+        || pipeline_tag == Some("source-separation")
+        || lowered_tags.contains("source-separation")
+    {
+        return "stem".to_string();
+    }
+    if lowered_repo.contains("vevo")
+        || lowered_tags.contains("vevo")
+        || pipeline_tag == Some("voice-conversion")
+        || lowered_tags.contains("voice-conversion")
+    {
+        return "svc".to_string();
+    }
+    if lowered_repo.contains("ace-step")
+        || lowered_tags.contains("ace-step")
+        || lowered_repo.contains("heartmula")
+        || lowered_tags.contains("heartmula")
+        || lowered_repo.contains("musicgen")
+        || matches!(pipeline_tag, Some("text-to-music" | "music-generation"))
+        || lowered_tags.contains("text-to-music")
+        || lowered_tags.contains("music-generation")
+    {
+        return "music".to_string();
+    }
+    if matches!(pipeline_tag, Some("text-to-speech" | "text-to-audio"))
+        || lowered_tags.contains("text-to-speech")
+    {
+        return "tts".to_string();
+    }
+    if pipeline_tag == Some("automatic-speech-recognition")
+        || lowered_tags.contains("automatic-speech-recognition")
+    {
+        return "stt".to_string();
+    }
+    let model_type = config_data
+        .get("model_type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let model_arch = config_data
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ["whisper", "wav2vec2", "hubert", "parakeet", "sensevoice"]
+        .iter()
+        .any(|k| model_type.contains(k))
+    {
+        return "stt".to_string();
+    }
+    if ["acestep", "ace_step", "musicgen"]
+        .iter()
+        .any(|k| model_type.contains(k))
+    {
+        return "music".to_string();
+    }
+    if model_arch == "xtts"
+        || [
+            "bark", "vits", "speecht5", "kokoro", "qwen3_tts", "tts", "xtts", "voxcpm",
+            "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice",
+        ]
+        .iter()
+        .any(|k| model_type.contains(k))
+    {
+        return "tts".to_string();
+    }
+    if [
+        "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
+        "f5-tts", "fish-speech", "openaudio", "cosyvoice",
+    ]
+    .iter()
+    .any(|k| lowered_repo.contains(k))
+    {
+        return "tts".to_string();
+    }
+    if ["whisper", "asr", "stt", "transcrib"]
+        .iter()
+        .any(|k| lowered_repo.contains(k))
+    {
+        return "stt".to_string();
+    }
+    "unknown".to_string()
+}
+
+fn push_front(candidates: &mut Vec<String>, driver: &str) {
+    candidates.retain(|c| c != driver);
+    candidates.insert(0, driver.to_string());
+}
+
+/// Select preferred and supported drivers for a Hugging Face repository.
+#[must_use]
+pub fn select_driver(
+    repo_id: &str,
+    siblings: &[String],
+    tags: &[String],
+    config_data: &Value,
+    hw: &HardwareProfile,
+) -> (String, Vec<String>) {
+    let lowered_files: Vec<String> = siblings.iter().map(|f| f.to_ascii_lowercase()).collect();
+    let lowered_tags: HashSet<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    let lowered_repo = repo_id.to_ascii_lowercase();
+    let model_type = config_data
+        .get("model_type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let model_arch = config_data
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let has_gguf = lowered_files.iter().any(|f| f.ends_with(".gguf"));
+    let has_onnx = lowered_files.iter().any(|f| f.ends_with(".onnx"));
+    let has_ggml_whisper = lowered_files.iter().any(|f| {
+        let leaf = f.rsplit('/').next().unwrap_or(f);
+        leaf.starts_with("ggml-") && leaf.ends_with(".bin")
+    });
+    let has_mlx = hw.accelerators.iter().any(|a| a.eq_ignore_ascii_case("mlx"));
+    let is_mlx = lowered_tags.contains("mlx")
+        || lowered_repo.starts_with("mlx-community/")
+        || lowered_repo.contains("mlx");
+
+    let mut candidates = Vec::new();
+    if is_mlx && has_mlx {
+        candidates.push("mlx-audio".to_string());
+    }
+    if has_onnx || has_gguf {
+        candidates.push("onnx-gguf".to_string());
+    }
+    if lowered_files.iter().any(|f| f == "config.json")
+        || config_data.as_object().is_some_and(|o| !o.is_empty())
+        || lowered_tags.contains("transformers")
+    {
+        candidates.push("transformers".to_string());
+    }
+
+    if let Some((_, curated_driver, _)) = curated_recipe(repo_id) {
+        if !(is_mlx && has_mlx) || curated_driver == "mlx-audio" {
+            push_front(&mut candidates, curated_driver);
+        } else if !candidates.iter().any(|c| c == curated_driver) {
+            candidates.push(curated_driver.to_string());
+        }
+    } else if lowered_repo.contains("vieneu-tts") && !is_mlx {
+        push_front(&mut candidates, "vieneu-tts");
+    } else if lowered_repo.contains("zerotts")
+        && !has_gguf
+        && !lowered_repo.contains("gguf")
+        && !is_mlx
+    {
+        push_front(&mut candidates, "zerotts");
+    } else if lowered_repo.contains("faster-whisper")
+        || lowered_repo.contains("whisper.cpp")
+        || has_ggml_whisper
+    {
+        push_front(&mut candidates, "faster-whisper");
+    } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts") && !is_mlx {
+        push_front(&mut candidates, "qwen3-tts");
+    } else if (lowered_repo.contains("voxcpm") || model_type == "voxcpm") && !is_mlx {
+        push_front(&mut candidates, "voxcpm");
+    } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice") && !is_mlx {
+        push_front(&mut candidates, "omnivoice");
+    } else if lowered_repo.contains("kokoro") && !is_mlx {
+        push_front(&mut candidates, "kokoro");
+    } else if lowered_repo.contains("f5-tts") && !is_mlx {
+        push_front(&mut candidates, "f5-tts");
+    } else if (lowered_repo.contains("fish-speech") || lowered_repo.contains("openaudio")) && !is_mlx
+    {
+        push_front(&mut candidates, "fish-speech");
+    } else if (lowered_repo.contains("cosyvoice") || model_type.contains("cosyvoice")) && !is_mlx {
+        push_front(&mut candidates, "cosyvoice");
+    } else if lowered_repo.contains("ace-step") {
+        push_front(&mut candidates, "ace-step");
+    } else if lowered_repo.contains("heartmula") {
+        push_front(&mut candidates, "heartmula");
+    } else if lowered_repo.contains("musicgen") {
+        push_front(&mut candidates, "transformers");
+    } else if lowered_repo.contains("audio-separator")
+        || lowered_repo.contains("roformer")
+        || lowered_repo.contains("demucs")
+    {
+        push_front(&mut candidates, "audio-separator");
+    } else if lowered_repo.contains("amphion/vevo") || lowered_repo.contains("vevosing") {
+        push_front(&mut candidates, "amphion-vevo");
+    } else if (lowered_repo.contains("xtts") || model_type == "xtts" || model_arch == "xtts")
+        && !is_mlx
+    {
+        push_front(&mut candidates, "coqui-tts");
+    }
+
+    if candidates.is_empty() {
+        candidates.push("transformers".to_string());
+    }
+    let recommended = candidates[0].clone();
+    (recommended, candidates)
+}
+
+/// Evaluate repository security posture based on executable Python files & pickle weights.
+#[must_use]
+pub fn build_security_report(siblings: &[String], config_data: &Value) -> HFSecurityReport {
+    let py_files: Vec<String> = siblings
+        .iter()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".py"))
+        .cloned()
+        .collect();
+    let has_auto_map = config_data
+        .get("auto_map")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    let requires_remote = !py_files.is_empty() || has_auto_map;
+    let has_safetensors = siblings
+        .iter()
+        .any(|f| f.to_ascii_lowercase().ends_with(".safetensors"));
+    let has_pickle = !has_safetensors
+        && siblings.iter().any(|f| {
+            let lower = f.to_ascii_lowercase();
+            let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+            PICKLE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+                && !(leaf.starts_with("ggml-") && leaf.ends_with(".bin"))
+        });
+
+    if requires_remote {
+        HFSecurityReport {
+            badge: "requires_remote_code".to_string(),
+            requires_trust_remote_code: true,
+            has_pickle_weights: has_pickle,
+            python_files: py_files,
+            summary: "Repo contains Python code / auto_map requiring explicit user approval."
+                .to_string(),
+        }
+    } else if has_pickle {
+        HFSecurityReport {
+            badge: "pickle_warning".to_string(),
+            requires_trust_remote_code: false,
+            has_pickle_weights: true,
+            python_files: Vec::new(),
+            summary: "Repo uses legacy pickle weights (.bin/.pt) instead of safetensors/onnx/gguf."
+                .to_string(),
+        }
+    } else {
+        HFSecurityReport {
+            badge: "verified_safe".to_string(),
+            requires_trust_remote_code: false,
+            has_pickle_weights: false,
+            python_files: Vec::new(),
+            summary: "Weights-only repository (safetensors/onnx/gguf); no executable Python code."
+                .to_string(),
+        }
+    }
+}
+
+/// Inspect a Hugging Face repo over HTTPS (`GET /api/models/{repo_id}?blobs=true`).
+pub async fn inspect_repo(
+    client: &reqwest::Client,
+    endpoint: &str,
+    raw_repo: &str,
+    hw: &HardwareProfile,
+    hf_token: Option<&str>,
+) -> Result<HFInspectResult, AppError> {
+    let repo_id = normalize_repo_id(raw_repo)?;
+    let base = resolve_hf_endpoint(Some(endpoint));
+    let url = format!("{base}/api/models/{repo_id}?blobs=true");
+
+    let mut req = client.get(&url);
+    if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("HF inspect request failed: {e}")))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(AppError::NotFound(format!(
+            "Hugging Face repository '{repo_id}' not found"
+        )));
+    }
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "HF API returned {} for '{repo_id}'",
+            resp.status()
+        )));
+    }
+    let info: Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("Invalid HF model JSON: {e}")))?;
+
+    let resolved_id = info
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&repo_id)
+        .to_string();
+    let revision_sha = info
+        .get("sha")
+        .and_then(Value::as_str)
+        .unwrap_or("main")
+        .to_string();
+    let pipeline_tag = info
+        .get("pipeline_tag")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let tags: Vec<String> = info
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+
+    let mut siblings = Vec::new();
+    let mut filenames = Vec::new();
+    let mut weight_bytes = 0_u64;
+    let mut total_bytes = 0_u64;
+    if let Some(arr) = info.get("siblings").and_then(Value::as_array) {
+        for s in arr {
+            let Some(name) = s.get("rfilename").and_then(Value::as_str) else {
+                continue;
+            };
+            let size = s.get("size").and_then(Value::as_u64).unwrap_or(0);
+            total_bytes = total_bytes.saturating_add(size);
+            let lower = name.to_ascii_lowercase();
+            if WEIGHT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+                weight_bytes = weight_bytes.saturating_add(size);
+            }
+            filenames.push(name.to_string());
+            siblings.push(HFSibling {
+                rfilename: name.to_string(),
+                size,
+            });
+        }
+    }
+
+    let mut config_data = json!({});
+    if filenames.iter().any(|f| f == "config.json") {
+        let cfg_url = format!("{base}/{resolved_id}/resolve/{revision_sha}/config.json");
+        let mut cfg_req = client.get(&cfg_url);
+        if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg_req = cfg_req.bearer_auth(tok);
+        }
+        if let Ok(cfg_resp) = cfg_req.send().await
+            && cfg_resp.status().is_success()
+            && let Ok(parsed) = cfg_resp.json::<Value>().await
+        {
+            config_data = parsed;
+        }
+    }
+
+    let estimated_disk = if total_bytes > 0 {
+        total_bytes
+    } else {
+        weight_bytes
+    };
+    let estimated_ram = (((if weight_bytes > 0 {
+        weight_bytes
+    } else {
+        estimated_disk
+    }) as f64)
+        * 1.35) as u64
+        + 512 * MIB;
+
+    let task_type = classify_task(&repo_id, pipeline_tag.as_deref(), &tags, &config_data);
+    let (recommended_driver, supported_drivers) =
+        select_driver(&repo_id, &filenames, &tags, &config_data, hw);
+    let security = build_security_report(&filenames, &config_data);
+    let compatibility = evaluate_compatibility(
+        &resolved_id,
+        &task_type,
+        pipeline_tag.as_deref(),
+        &tags,
+        &recommended_driver,
+        estimated_ram,
+        hw,
+        &[],
+        &[],
+    );
+    let cloning = curated_recipe(&repo_id).is_some_and(|(_, _, c)| c);
+
+    Ok(HFInspectResult {
+        repo_id: resolved_id,
+        revision_sha,
+        pipeline_tag,
+        task_type,
+        recommended_driver,
+        supported_drivers,
+        capabilities: json!({
+            "voice_cloning": cloning,
+            "multilingual": !tags.is_empty(),
+        }),
+        estimated_disk_bytes: estimated_disk,
+        estimated_ram_bytes: estimated_ram,
+        files_count: filenames.len(),
+        security,
+        compatibility: Some(compatibility),
+        tags: tags.into_iter().take(15).collect(),
+        siblings,
+    })
+}
+
+/// Search Hugging Face Hub models filtered by task and host compatibility.
+#[allow(clippy::too_many_arguments)]
+pub async fn search_hf_models(
+    client: &reqwest::Client,
+    endpoint: &str,
+    query: &str,
+    task: Option<&str>,
+    limit: usize,
+    hf_token: Option<&str>,
+    hw: &HardwareProfile,
+    compatible_only: bool,
+    smooth_only: bool,
+) -> Result<Value, AppError> {
+    let base = resolve_hf_endpoint(Some(endpoint));
+    let pipeline_filters: &[&str] = match task {
+        Some("tts") => &["text-to-speech"],
+        Some("stt") => &["automatic-speech-recognition"],
+        Some("music") => &["text-to-audio"],
+        Some("stem" | "svc") => &["audio-to-audio"],
+        Some("music_suite") => &["text-to-audio", "audio-to-audio"],
+        _ => &[
+            "text-to-speech",
+            "automatic-speech-recognition",
+            "text-to-audio",
+            "audio-to-audio",
+        ],
+    };
+    let fetch_limit = (limit * 3).clamp(24, 60);
+    let per_filter = (fetch_limit / pipeline_filters.len()).max(12);
+    let q_trimmed = query.trim();
+
+    let mut seen = HashSet::new();
+    let mut raw_models = Vec::new();
+    let encode_q = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    let mut fetch_list = async |filter: Option<&str>| -> Result<(), AppError> {
+        let mut qs = format!("sort=downloads&direction=-1&limit={per_filter}");
+        if !q_trimmed.is_empty() {
+            qs.push_str("&search=");
+            qs.push_str(&encode_q(q_trimmed));
+        }
+        if let Some(f) = filter {
+            qs.push_str("&filter=");
+            qs.push_str(&encode_q(f));
+        }
+        let mut req = client.get(format!("{base}/api/models?{qs}"));
+        if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("HF search request failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Internal(format!(
+                "HF search API returned {}",
+                resp.status()
+            )));
+        }
+        let list: Vec<Value> = resp
+            .json()
+            .await
+            .map_err(|e| AppError::Internal(format!("Invalid HF search JSON: {e}")))?;
+        for m in list {
+            if let Some(id) = m.get("id").and_then(Value::as_str)
+                && seen.insert(id.to_string())
+            {
+                raw_models.push(m);
+            }
+        }
+        Ok(())
+    };
+
+    for pf in pipeline_filters {
+        fetch_list(Some(pf)).await?;
+    }
+    if !q_trimmed.is_empty() {
+        let _ = fetch_list(None).await;
+    }
+
+    let mut scored: Vec<(u8, u64, Value)> = Vec::new();
+    let mut filtered_out_count = 0_usize;
+    let empty_cfg = json!({});
+
+    for model in raw_models {
+        let Some(repo_id) = model.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let pipeline_tag = model.get("pipeline_tag").and_then(Value::as_str);
+        let downloads = model.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+        let likes = model.get("likes").and_then(Value::as_u64).unwrap_or(0);
+        let tags: Vec<String> = model
+            .get("tags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let task_type = classify_task(repo_id, pipeline_tag, &tags, &empty_cfg);
+        match task {
+            Some("music_suite") if !matches!(task_type.as_str(), "music" | "stem" | "svc") => {
+                filtered_out_count += 1;
+                continue;
+            }
+            Some(t @ ("tts" | "stt" | "music" | "stem" | "svc")) if task_type != t => {
+                filtered_out_count += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let est_ram = estimate_ram_from_metadata(repo_id, &tags, None);
+        let (driver, _) = select_driver(repo_id, &[], &tags, &empty_cfg, hw);
+        let compat = evaluate_compatibility(
+            repo_id,
+            &task_type,
+            pipeline_tag,
+            &tags,
+            &driver,
+            est_ram,
+            hw,
+            &[],
+            &[],
+        );
+        if (compatible_only && !compat.compatible) || (smooth_only && !compat.smooth) {
+            filtered_out_count += 1;
+            continue;
+        }
+        let rank = match compat.tier.as_str() {
+            "optimal" => 0,
+            "compatible" => 1,
+            "heavy" => 2,
+            _ => 3,
+        };
+        let trimmed_tags: Vec<String> = tags.into_iter().take(8).collect();
+        scored.push((
+            rank,
+            downloads,
+            json!({
+                "repo_id": repo_id,
+                "pipeline_tag": pipeline_tag,
+                "task_type": task_type,
+                "recommended_driver": driver,
+                "estimated_ram_bytes": est_ram,
+                "downloads": downloads,
+                "likes": likes,
+                "tags": trimmed_tags,
+                "compatibility": compat,
+            }),
+        ));
+    }
+
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, _, v)| v).collect();
+    Ok(json!({ "items": items, "filtered_out_count": filtered_out_count }))
+}
+
+/// Return `true` if repo looks like a non-standalone auxiliary component.
+#[must_use]
+pub fn is_auxiliary_audio_repo(repo_id: &str) -> bool {
+    let lowered = repo_id.trim().to_ascii_lowercase();
+    if curated_recipe(&lowered).is_some() {
+        return false;
+    }
+    if AUXILIARY_REPO_KEYWORDS.iter().any(|kw| lowered.contains(kw)) {
+        return true;
+    }
+    lowered.split(['-', '_', '/']).any(|seg| seg == "vad")
+}
+
+/// Check if local `config.json` matches a runnable `transformers` audio architecture.
+#[must_use]
+pub fn is_supported_transformers_config(task_type: &str, config_data: &Value) -> bool {
+    let model_type = config_data
+        .get("model_type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let archs: Vec<&str> = config_data
+        .get("architectures")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    match task_type {
+        "tts" => {
+            SUPPORTED_TRANSFORMERS_TTS_MODEL_TYPES.contains(&model_type.as_str())
+                || archs.iter().any(|a| {
+                    a.contains("TextToAudio")
+                        || a.contains("VitsModel")
+                        || a.contains("BarkModel")
+                        || a.contains("SpeechT5ForTextToSpeech")
+                })
+        }
+        "stt" => {
+            SUPPORTED_TRANSFORMERS_STT_MODEL_TYPES.contains(&model_type.as_str())
+                || archs
+                    .iter()
+                    .any(|a| a.contains("ForCTC") || a.contains("ForSpeechSeq2Seq"))
+        }
+        "music" => {
+            SUPPORTED_TRANSFORMERS_MUSIC_MODEL_TYPES.contains(&model_type.as_str())
+                || archs.iter().any(|a| a.contains("Musicgen"))
+        }
+        _ => false,
+    }
+}
+
+/// Reject known non-audio LLMs/vision models when scanning local MLX snapshots.
+#[must_use]
+pub fn is_supported_mlx_audio_config(config_data: &Value) -> bool {
+    let model_type = config_data
+        .get("model_type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    model_type.is_empty() || !NON_AUDIO_MODEL_TYPES.contains(&model_type.as_str())
+}

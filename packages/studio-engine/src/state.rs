@@ -9,6 +9,7 @@ use crate::config::Settings;
 use crate::db::Database;
 use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
+use crate::hf::downloader::DownloadRegistry;
 use crate::queue::PriorityJobQueue;
 use crate::security::SecurityState;
 use crate::workers::{EnvProvisioner, ModelPool};
@@ -24,5 +25,7 @@ pub struct AppState {
     pub queue: PriorityJobQueue,
     pub pool: ModelPool,
     pub provisioner: EnvProvisioner,
+    pub downloads: DownloadRegistry,
+    pub http_client: reqwest::Client,
     pub shutdown: Arc<Notify>,
 }

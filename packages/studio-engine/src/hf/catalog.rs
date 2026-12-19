@@ -1,0 +1,1558 @@
+//! Hardware-aware curated model catalog, capability bundles, and compatibility evaluation.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::db::ModelRow;
+use crate::error::AppError;
+use crate::hardware::HardwareProfile;
+use crate::workers::DriverSpec;
+
+pub const GIB: u64 = 1024 * 1024 * 1024;
+pub const MIB: u64 = 1024 * 1024;
+
+const AUDIO_PIPELINE_TAGS: &[&str] = &[
+    "text-to-speech",
+    "text-to-audio",
+    "text-to-music",
+    "music-generation",
+    "automatic-speech-recognition",
+    "audio-to-audio",
+    "source-separation",
+    "voice-conversion",
+];
+
+const CUDA_ONLY_KEYWORDS: &[&str] = &[
+    "tensorrt",
+    "trt-llm",
+    "exl2",
+    "awq",
+    "gptq",
+    "vllm",
+    "flash-attn",
+    "cuda-only",
+];
+
+const CPU_OFFLOADABLE_DRIVERS: &[&str] = &[
+    "vieneu-tts",
+    "onnx-gguf",
+    "faster-whisper",
+    "kokoro",
+    "zerotts",
+    "coqui-tts",
+    "audio-separator",
+];
+
+const GPU_ACCEL_DRIVERS: &[&str] = &[
+    "transformers",
+    "faster-whisper",
+    "chatterbox",
+    "qwen3-tts",
+    "kokoro",
+    "vieneu-tts",
+    "voxcpm",
+    "omnivoice",
+    "f5-tts",
+    "fish-speech",
+    "cosyvoice",
+    "coqui-tts",
+    "ace-step",
+    "audio-separator",
+    "amphion-vevo",
+    "heartmula",
+];
+
+/// Compatibility assessment for a model against host hardware.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCompatibility {
+    pub tier: String,
+    pub compatible: bool,
+    pub smooth: bool,
+    pub reason_code: String,
+    pub estimated_ram_bytes: u64,
+    pub device_budget_bytes: u64,
+}
+
+/// Static metadata descriptor for a curated AI audio/music model.
+#[derive(Debug, Clone)]
+pub struct CatalogModelEntry {
+    pub repo_id: &'static str,
+    pub name: &'static str,
+    pub task_type: &'static str,
+    pub recommended_driver: &'static str,
+    pub summary_vi: &'static str,
+    pub summary_en: &'static str,
+    pub languages: &'static [&'static str],
+    pub capabilities: &'static [&'static str],
+    pub estimated_disk_bytes: u64,
+    pub estimated_ram_bytes: u64,
+    pub featured: bool,
+    pub requires_tasks: &'static [&'static str],
+    pub allow_patterns: &'static [&'static str],
+    pub required_accelerators: &'static [&'static str],
+    pub hide_if_accelerators: &'static [&'static str],
+    pub excluded_os: &'static [&'static str],
+    pub tags: &'static [&'static str],
+    pub aliases: &'static [&'static str],
+    pub github_url: Option<&'static str>,
+}
+
+/// Curated catalog matching `services/engine/app/hf/catalog.py`.
+pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
+    CatalogModelEntry {
+        repo_id: "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+        name: "VieNeu-TTS v3 Turbo",
+        task_type: "tts",
+        recommended_driver: "vieneu-tts",
+        summary_vi: "Tiếng Việt & tiếng Anh tự nhiên, phản hồi nhanh, hỗ trợ nhân bản giọng không cần lời mẫu.",
+        summary_en: "Fast natural Vietnamese & English speech with zero-transcript voice cloning.",
+        languages: &["VI", "EN"],
+        capabilities: &["preset_voices", "voice_cloning", "fast"],
+        estimated_disk_bytes: 800 * MIB,
+        estimated_ram_bytes: 1_843 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "gguf"],
+        aliases: &[],
+        github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+        name: "VieNeu-TTS 0.3B (Q4 Lite)",
+        task_type: "tts",
+        recommended_driver: "vieneu-tts",
+        summary_vi: "Phiên bản GGUF nén nhẹ, chạy mượt cả trên máy RAM khiêm tốn hoặc chỉ dùng CPU.",
+        summary_en: "Compact Q4 GGUF build that runs smoothly even on lower-RAM or CPU-only systems.",
+        languages: &["VI", "EN"],
+        capabilities: &["preset_voices", "voice_cloning", "fast"],
+        estimated_disk_bytes: 350 * MIB,
+        estimated_ram_bytes: 950 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "gguf"],
+        aliases: &[],
+        github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "pnnbao-ump/VieNeu-TTS",
+        name: "VieNeu-TTS Studio",
+        task_type: "tts",
+        recommended_driver: "vieneu-tts",
+        summary_vi: "Bản chuẩn tiếng Việt chất lượng cao với đầy đủ giọng đọc vùng miền và nhân bản giọng.",
+        summary_en: "Full-precision Vietnamese speech model with regional presets and voice cloning.",
+        languages: &["VI", "EN"],
+        capabilities: &["preset_voices", "voice_cloning"],
+        estimated_disk_bytes: 1_536 * MIB,
+        estimated_ram_bytes: 3_276 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "zeroweight-ai/ZeroTTS",
+        name: "ZeroTTS (48kHz Fast CPU)",
+        task_type: "tts",
+        recommended_driver: "zerotts",
+        summary_vi: "Tiếng Việt & tiếng Anh xen kẽ 48kHz tự nhiên, chạy thuần ONNX siêu nhanh trên CPU không cần GPU.",
+        summary_en: "Fast 48kHz Vietnamese & code-switched English speech running pure ONNX on CPU with no GPU required.",
+        languages: &["VI", "EN"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 900 * MIB,
+        estimated_ram_bytes: 1_638 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx", "vietnamese"],
+        aliases: &[],
+        github_url: Some("https://github.com/zeroweight-ai/ZeroTTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "hynt/F5-TTS-Vietnamese-ViVoice",
+        name: "F5-TTS Vietnamese (ViVoice 6000h)",
+        task_type: "tts",
+        recommended_driver: "f5-tts",
+        summary_vi: "Bản F5-TTS tiếng Việt (6.000 giờ ViVoice) nhân bản giọng zero-shot tự nhiên. Cần giọng mẫu (.wav), phi thương mại (CC-BY-NC-SA).",
+        summary_en: "Vietnamese F5-TTS fine-tune (6,000h ViVoice) with natural zero-shot voice cloning. Requires a reference voice clip; non-commercial (CC-BY-NC-SA).",
+        languages: &["VI"],
+        capabilities: &["voice_cloning"],
+        estimated_disk_bytes: 2_662 * MIB,
+        estimated_ram_bytes: 2_867 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "vietnamese", "f5-tts"],
+        aliases: &[],
+        github_url: Some("https://github.com/SWivid/F5-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "capleaf/viXTTS",
+        name: "viXTTS (Vietnamese + 17 Languages)",
+        task_type: "tts",
+        recommended_driver: "coqui-tts",
+        summary_vi: "Bản fine-tune XTTS-v2 hỗ trợ tiếng Việt (18 ngôn ngữ) kèm 10 giọng Việt mẫu & nhân bản giọng zero-shot. Trọng số phi thương mại (CPML).",
+        summary_en: "Vietnamese fine-tune of XTTS-v2 (18 languages) with 10 built-in Vietnamese reference voices and zero-shot cloning. Non-commercial weights (CPML).",
+        languages: &["VI", "EN", "18 languages", "ES", "FR", "DE", "ZH", "JA", "KO"],
+        capabilities: &["preset_voices", "voice_cloning"],
+        estimated_disk_bytes: 1_843 * MIB,
+        estimated_ram_bytes: 3_276 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "xtts", "vietnamese"],
+        aliases: &[],
+        github_url: Some("https://github.com/thinhlpg/vixtts-demo"),
+    },
+    CatalogModelEntry {
+        repo_id: "coqui/XTTS-v2",
+        name: "Coqui XTTS-v2",
+        task_type: "tts",
+        recommended_driver: "coqui-tts",
+        summary_vi: "TTS đa ngôn ngữ kinh điển (17 ngôn ngữ) với 58 giọng đọc sẵn & nhân bản giọng 6 giây không cần lời mẫu. Trọng số phi thương mại (CPML).",
+        summary_en: "Battle-tested 17-language TTS with 58 built-in speakers and 6s zero-transcript voice cloning. Non-commercial weights (CPML).",
+        languages: &["EN", "ES", "17 languages", "FR", "DE", "ZH", "JA", "KO"],
+        capabilities: &["preset_voices", "voice_cloning"],
+        estimated_disk_bytes: 1_996 * MIB,
+        estimated_ram_bytes: 3_276 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "xtts", "multilingual"],
+        aliases: &[],
+        github_url: Some("https://github.com/idiap/coqui-ai-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/OmniVoice-8bit",
+        name: "OmniVoice 0.6B (MLX)",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Hỗ trợ hơn 600 ngôn ngữ, nhân bản giọng 3–10 giây và tạo giọng từ mô tả trên Apple Silicon.",
+        summary_en: "600+ language zero-shot TTS with 3–10s voice cloning and voice design on Apple Silicon.",
+        languages: &["VI", "EN", "600+ languages"],
+        capabilities: &["voice_cloning", "voice_design", "fast"],
+        estimated_disk_bytes: 800 * MIB,
+        estimated_ram_bytes: 1_638 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/k2-fsa/OmniVoice"),
+    },
+    CatalogModelEntry {
+        repo_id: "k2-fsa/OmniVoice",
+        name: "OmniVoice 0.6B",
+        task_type: "tts",
+        recommended_driver: "omnivoice",
+        summary_vi: "Mô hình đa ngôn ngữ (600+ ngôn ngữ) với nhân bản giọng linh hoạt và tạo giọng theo mô tả.",
+        summary_en: "Massively multilingual (600+ languages) zero-shot voice cloning and attribute voice design.",
+        languages: &["VI", "EN", "600+ languages"],
+        capabilities: &["voice_cloning", "voice_design"],
+        estimated_disk_bytes: 1_331 * MIB,
+        estimated_ram_bytes: 2_662 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/k2-fsa/OmniVoice"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/VoxCPM2-4bit",
+        name: "VoxCPM2 2B (MLX 4-bit)",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Chất lượng 48kHz phòng thu (30 ngôn ngữ), tạo giọng từ mô tả và nhân bản giọng siêu thực.",
+        summary_en: "48kHz studio-grade multilingual TTS with creative voice design and ultra-realistic cloning.",
+        languages: &["VI", "EN", "ZH", "30 languages"],
+        capabilities: &["voice_cloning", "voice_design", "fast"],
+        estimated_disk_bytes: 1_843 * MIB,
+        estimated_ram_bytes: 3_686 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/OpenBMB/VoxCPM"),
+    },
+    CatalogModelEntry {
+        repo_id: "openbmb/VoxCPM2",
+        name: "VoxCPM2 2B",
+        task_type: "tts",
+        recommended_driver: "voxcpm",
+        summary_vi: "Mô hình 2B xuất âm thanh 48kHz hỗ trợ 30 ngôn ngữ, nhân bản giọng và thiết kế giọng nói.",
+        summary_en: "2B tokenizer-free 48kHz speech synthesis across 30 languages with voice design & cloning.",
+        languages: &["VI", "EN", "ZH", "30 languages"],
+        capabilities: &["voice_cloning", "voice_design"],
+        estimated_disk_bytes: 4_300 * MIB,
+        estimated_ram_bytes: 6_348 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/OpenBMB/VoxCPM"),
+    },
+    CatalogModelEntry {
+        repo_id: "onnx-community/Kokoro-82M-v1.0-ONNX",
+        name: "Kokoro 82M (ONNX Native)",
+        task_type: "tts",
+        recommended_driver: "kokoro",
+        summary_vi: "Đa ngôn ngữ siêu nhẹ (~120 MB) chạy thuần Rust ONNX tốc độ cao, nhiều giọng đọc sẵn.",
+        summary_en: "Ultra-lightweight (~120 MB) multilingual TTS running natively via Rust ONNX with built-in voices.",
+        languages: &["EN", "JA", "ZH", "ES", "FR"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 120 * MIB,
+        estimated_ram_bytes: 420 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["config.json", "onnx/model_quantized.onnx", "voices/*.bin"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx"],
+        aliases: &[],
+        github_url: Some("https://github.com/hexgrad/kokoro"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/Kokoro-82M-bf16",
+        name: "Kokoro 82M (MLX)",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Đa ngôn ngữ siêu nhanh tối ưu riêng cho chip Apple Silicon, nhiều giọng đọc sẵn.",
+        summary_en: "Ultra-fast multilingual TTS tuned for Apple Silicon with built-in speaker presets.",
+        languages: &["EN", "JA", "ZH", "ES", "FR"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 320 * MIB,
+        estimated_ram_bytes: GIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/hexgrad/kokoro"),
+    },
+    CatalogModelEntry {
+        repo_id: "hexgrad/Kokoro-82M",
+        name: "Kokoro 82M",
+        task_type: "tts",
+        recommended_driver: "kokoro",
+        summary_vi: "Mô hình đa ngôn ngữ gọn nhẹ, tốc độ tạo giọng nhanh và ít tốn tài nguyên.",
+        summary_en: "Lightweight multilingual speech synthesis with fast generation and low footprint.",
+        languages: &["EN", "JA", "ZH", "ES", "FR"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 330 * MIB,
+        estimated_ram_bytes: 1_126 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/hexgrad/kokoro"),
+    },
+    CatalogModelEntry {
+        repo_id: "ResembleAI/chatterbox",
+        name: "Chatterbox TTS",
+        task_type: "tts",
+        recommended_driver: "chatterbox",
+        summary_vi: "Giọng tiếng Anh biểu cảm giàu cảm xúc, thích hợp kể chuyện và nhân bản giọng.",
+        summary_en: "Expressive English speech with strong emotion control and zero-shot cloning.",
+        languages: &["EN"],
+        capabilities: &["voice_cloning"],
+        estimated_disk_bytes: 2_150 * MIB,
+        estimated_ram_bytes: 4_915 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/resemble-ai/chatterbox"),
+    },
+    CatalogModelEntry {
+        repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        name: "Qwen3-TTS CustomVoice",
+        task_type: "tts",
+        recommended_driver: "qwen3-tts",
+        summary_vi: "Đọc đa ngôn ngữ chất lượng phòng thu, hỗ trợ giọng có sẵn và nhân bản chi tiết.",
+        summary_en: "Studio-grade multilingual speech supporting built-in speakers and voice cloning.",
+        languages: &["ZH", "EN", "JA", "KO"],
+        capabilities: &["preset_voices", "voice_cloning"],
+        estimated_disk_bytes: 3_584 * MIB,
+        estimated_ram_bytes: 6_656 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/QwenLM/Qwen3-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+        name: "Qwen3-TTS VoiceDesign",
+        task_type: "tts",
+        recommended_driver: "qwen3-tts",
+        summary_vi: "Tạo giọng đọc mới hoàn toàn từ mô tả văn bản về tuổi tác, âm sắc và phong cách.",
+        summary_en: "Design custom voices from natural-language prompts describing tone and persona.",
+        languages: &["ZH", "EN"],
+        capabilities: &["voice_design"],
+        estimated_disk_bytes: 3_584 * MIB,
+        estimated_ram_bytes: 6_656 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/QwenLM/Qwen3-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "SWivid/F5-TTS",
+        name: "F5-TTS",
+        task_type: "tts",
+        recommended_driver: "f5-tts",
+        summary_vi: "Nhân bản giọng tiếng Anh, Trung & hỗ trợ cộng đồng tiếng Việt theo ngữ điệu mẫu tham chiếu.",
+        summary_en: "Natural zero-shot voice cloning matching reference prosody across English & Chinese.",
+        languages: &["EN", "ZH", "VI (Community)"],
+        capabilities: &["voice_cloning"],
+        estimated_disk_bytes: 1_433 * MIB,
+        estimated_ram_bytes: 2_867 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/SWivid/F5-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "fishaudio/openaudio-s1-mini",
+        name: "OpenAudio S1 Mini (Fish Speech)",
+        task_type: "tts",
+        recommended_driver: "fish-speech",
+        summary_vi: "Nhân bản giọng đa ngôn ngữ truyền cảm với thẻ cảm xúc tự nhiên.",
+        summary_en: "Expressive multilingual voice cloning with rich inline emotion markers.",
+        languages: &["EN", "ZH", "JA", "KO", "FR", "DE"],
+        capabilities: &["voice_cloning"],
+        estimated_disk_bytes: 1_843 * MIB,
+        estimated_ram_bytes: 3_481 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/fishaudio/fish-speech"),
+    },
+    CatalogModelEntry {
+        repo_id: "FunAudioLLM/CosyVoice2-0.5B",
+        name: "CosyVoice 2 (0.5B)",
+        task_type: "tts",
+        recommended_driver: "cosyvoice",
+        summary_vi: "Độ trễ thấp, hỗ trợ nhân bản giọng xuyên ngôn ngữ và điều khiển giọng bằng mô tả.",
+        summary_en: "Low-latency cross-lingual voice cloning and natural-language instruct control.",
+        languages: &["ZH", "EN", "JA", "KO"],
+        capabilities: &["voice_cloning", "voice_design"],
+        estimated_disk_bytes: 1_638 * MIB,
+        estimated_ram_bytes: 3 * GIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/FunAudioLLM/CosyVoice"),
+    },
+    CatalogModelEntry {
+        repo_id: "ggerganov/whisper.cpp",
+        name: "Whisper Large v3 Turbo (GGML Native)",
+        task_type: "stt",
+        recommended_driver: "faster-whisper",
+        summary_vi: "Nhận diện giọng nói GGML siêu nhẹ nạp tức thì bằng Rust, rất phù hợp đọc chính tả toàn cục.",
+        summary_en: "Ultra-lightweight GGML Whisper model with instant mmap loading, ideal for Global Dictation.",
+        languages: &["VI", "EN", "Multilingual"],
+        capabilities: &["fast"],
+        estimated_disk_bytes: 574 * MIB,
+        estimated_ram_bytes: 1_228 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["ggml-large-v3-turbo-q5_0.bin"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition", "ggml"],
+        aliases: &["ggml-org/whisper.cpp"],
+        github_url: Some("https://github.com/ggml-org/whisper.cpp"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/whisper-large-v3-turbo",
+        name: "Whisper Large v3 Turbo (MLX)",
+        task_type: "stt",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Nhận diện giọng nói đa ngôn ngữ (có tiếng Việt) tối ưu tốc độ cao trên Apple Silicon.",
+        summary_en: "High-accuracy multilingual speech recognition accelerated natively on Apple Silicon.",
+        languages: &["VI", "EN", "Multilingual"],
+        capabilities: &["fast"],
+        estimated_disk_bytes: 1_638 * MIB,
+        estimated_ram_bytes: 3 * GIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/Blaizzy/mlx-audio"),
+    },
+    CatalogModelEntry {
+        repo_id: "Systran/faster-whisper-large-v3",
+        name: "Faster-Whisper Large v3",
+        task_type: "stt",
+        recommended_driver: "faster-whisper",
+        summary_vi: "Nhận diện giọng nói độ chính xác cao cho phụ đề, đọc chính tả và bóc băng dài.",
+        summary_en: "High-precision speech recognition built for transcription, subtitles, and dictation.",
+        languages: &["VI", "EN", "Multilingual"],
+        capabilities: &[],
+        estimated_disk_bytes: 3 * GIB,
+        estimated_ram_bytes: 4_915 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition"],
+        aliases: &[],
+        github_url: Some("https://github.com/SYSTRAN/faster-whisper"),
+    },
+    CatalogModelEntry {
+        repo_id: "Systran/faster-whisper-small",
+        name: "Faster-Whisper Small",
+        task_type: "stt",
+        recommended_driver: "faster-whisper",
+        summary_vi: "Nhận diện giọng nói gọn nhẹ, khởi động tức thì cho đọc chính tả thời gian thực.",
+        summary_en: "Lightweight speech recognition with fast startup for live voice dictation.",
+        languages: &["VI", "EN", "Multilingual"],
+        capabilities: &["fast"],
+        estimated_disk_bytes: 500 * MIB,
+        estimated_ram_bytes: 1_228 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition"],
+        aliases: &[],
+        github_url: Some("https://github.com/SYSTRAN/faster-whisper"),
+    },
+    CatalogModelEntry {
+        repo_id: "openai/whisper-large-v3-turbo",
+        name: "Whisper Large v3 Turbo",
+        task_type: "stt",
+        recommended_driver: "transformers",
+        summary_vi: "Nhận diện giọng nói thế hệ mới cân bằng giữa tốc độ nhanh và độ chuẩn xác cao.",
+        summary_en: "Balanced speech recognition delivering fast inference with large-model accuracy.",
+        languages: &["VI", "EN", "Multilingual"],
+        capabilities: &["fast"],
+        estimated_disk_bytes: 1_638 * MIB,
+        estimated_ram_bytes: 3_891 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition"],
+        aliases: &[],
+        github_url: Some("https://github.com/openai/whisper"),
+    },
+    CatalogModelEntry {
+        repo_id: "ACE-Music/Ace-Step1.5",
+        name: "ACE-Step 1.5 (Music Studio)",
+        task_type: "music",
+        recommended_driver: "ace-step",
+        summary_vi: "Sáng tác bài hát hoàn chỉnh bằng AI (50+ ngôn ngữ gồm tiếng Việt), viết lời tự động, nhạc nền không lời, Cover/Remix và sửa từng đoạn (MIT).",
+        summary_en: "Full AI song generation across 50+ languages (incl. Vietnamese) with auto-lyrics, instrumental BGM, Cover/Remix, and section Repaint (MIT).",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "50+ languages"],
+        capabilities: &["vocals", "instrumental", "music_cover", "music_repaint", "fast"],
+        estimated_disk_bytes: 4_915 * MIB,
+        estimated_ram_bytes: 6 * GIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-audio", "music", "ace-step"],
+        aliases: &["ACE-Step/Ace-Step1.5"],
+        github_url: Some("https://github.com/ACE-Music/ACE-Step-1.5"),
+    },
+    CatalogModelEntry {
+        repo_id: "HeartMuLa/HeartMuLa-oss-3B",
+        name: "HeartMuLa 3B (48kHz Multilingual Songs)",
+        task_type: "music",
+        recommended_driver: "heartmula",
+        summary_vi: "Sinh bài hát 48kHz chất lượng phòng thu đa ngôn ngữ từ style tags và lời [Verse]/[Chorus] (Apache-2.0). Yêu cầu RAM/VRAM cao hơn ACE-Step.",
+        summary_en: "48kHz studio-grade multilingual song generation from style tags and [Verse]/[Chorus] lyrics (Apache-2.0). Higher RAM/VRAM requirement than ACE-Step.",
+        languages: &["EN", "ZH", "JA", "KO", "VI", "Multilingual"],
+        capabilities: &["vocals", "instrumental"],
+        estimated_disk_bytes: 6_963 * MIB,
+        estimated_ram_bytes: 14 * GIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-audio", "music", "heartmula"],
+        aliases: &[],
+        github_url: Some("https://github.com/HeartMuLa/heartlib"),
+    },
+    CatalogModelEntry {
+        repo_id: "facebook/musicgen-small",
+        name: "MusicGen Small (Fast BGM via Transformers)",
+        task_type: "music",
+        recommended_driver: "transformers",
+        summary_vi: "Tạo nhạc nền BGM không lời gọn nhẹ qua Transformers (không cần gói audiocraft). Trọng số phi thương mại (CC-BY-NC 4.0).",
+        summary_en: "Lightweight instrumental BGM generator running natively via Transformers (no legacy audiocraft package required). Non-commercial weights (CC-BY-NC 4.0).",
+        languages: &["Instrumental"],
+        capabilities: &["instrumental", "fast"],
+        estimated_disk_bytes: 1_228 * MIB,
+        estimated_ram_bytes: 2_457 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-audio", "music", "musicgen"],
+        aliases: &[],
+        github_url: Some("https://github.com/facebookresearch/audiocraft"),
+    },
+    CatalogModelEntry {
+        repo_id: "lainlives/audio-separator-models",
+        name: "Audio Separator (BS-RoFormer & HTDemucs)",
+        task_type: "stem",
+        recommended_driver: "audio-separator",
+        summary_vi: "Tách Vocal, Instrumental siêu sạch (BS-RoFormer SOTA) và tách 4-stem (HTDemucs: Vocals, Drums, Bass, Other) qua 1 driver PyPI gọn nhẹ (MIT).",
+        summary_en: "SOTA BS-RoFormer 2-stem vocal/instrumental isolation plus 4-stem HTDemucs (Vocals, Drums, Bass, Other) in one PyPI driver (MIT).",
+        languages: &["Multilingual"],
+        capabilities: &["stem_2", "stem_4", "fast"],
+        estimated_disk_bytes: 640 * MIB,
+        estimated_ram_bytes: 2 * GIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["*model_bs_roformer_ep_317_sdr_12.9755*", "*htdemucs_ft*", "README.md"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["audio-to-audio", "source-separation", "audio-separator"],
+        aliases: &[],
+        github_url: Some("https://github.com/nomadkaraoke/python-audio-separator"),
+    },
+    CatalogModelEntry {
+        repo_id: "amphion/Vevo1.5",
+        name: "Amphion Vevo 1.5 (Singing Voice Swap)",
+        task_type: "svc",
+        recommended_driver: "amphion-vevo",
+        summary_vi: "Đổi giọng hát zero-shot từ thư viện Voices bằng Flow Matching (VevoSing), hỗ trợ chỉnh Pitch Shift ±12 bán cung. Trọng số phi thương mại (CC-BY-NC-ND-4.0).",
+        summary_en: "Zero-shot Singing Voice Conversion via Flow Matching (VevoSing) using saved Voices with ±12 semitone pitch shift. Non-commercial weights (CC-BY-NC-ND-4.0).",
+        languages: &["Multilingual"],
+        capabilities: &["voice_cloning", "pitch_shift"],
+        requires_tasks: &["stem"],
+        estimated_disk_bytes: 2_252 * MIB,
+        estimated_ram_bytes: 4_300 * MIB,
+        featured: true,
+        allow_patterns: &[
+            "tokenizer/contentstyle_fvq16384_12.5hz/*",
+            "acoustic_modeling/fm_emilia101k_singnet7k/*",
+            "acoustic_modeling/Vocoder/*",
+            "README.md",
+        ],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["audio-to-audio", "voice-conversion", "amphion"],
+        aliases: &[],
+        github_url: Some("https://github.com/open-mmlab/Amphion"),
+    },
+];
+
+/// Single role + capability predicate for a feature bundle.
+pub struct FeatureRequirement {
+    pub task: &'static str,
+    pub required_capabilities: &'static [&'static str],
+}
+
+/// Declarative capability bundle descriptor.
+pub struct FeatureBundleSpec {
+    pub id: &'static str,
+    pub name_en: &'static str,
+    pub name_vi: &'static str,
+    pub requirements: &'static [FeatureRequirement],
+}
+
+pub const FEATURE_BUNDLES: &[FeatureBundleSpec] = &[
+    FeatureBundleSpec {
+        id: "music_core",
+        name_en: "Music Studio Core",
+        name_vi: "Tạo nhạc cơ bản (Create)",
+        requirements: &[FeatureRequirement { task: "music", required_capabilities: &[] }],
+    },
+    FeatureBundleSpec {
+        id: "music_cover",
+        name_en: "Music Cover & Remix",
+        name_vi: "Cover & Remix bài hát",
+        requirements: &[FeatureRequirement {
+            task: "music",
+            required_capabilities: &["music_cover"],
+        }],
+    },
+    FeatureBundleSpec {
+        id: "music_repaint",
+        name_en: "Music Section Repaint",
+        name_vi: "Sửa từng đoạn (Repaint)",
+        requirements: &[FeatureRequirement {
+            task: "music",
+            required_capabilities: &["music_repaint"],
+        }],
+    },
+    FeatureBundleSpec {
+        id: "music_stems",
+        name_en: "Stem Separation",
+        name_vi: "Tách Stems (Vocal / Beat)",
+        requirements: &[FeatureRequirement { task: "stem", required_capabilities: &[] }],
+    },
+    FeatureBundleSpec {
+        id: "music_voice_swap",
+        name_en: "Singing Voice Swap",
+        name_vi: "Đổi giọng hát (Voice Swap)",
+        requirements: &[
+            FeatureRequirement { task: "stem", required_capabilities: &[] },
+            FeatureRequirement { task: "svc", required_capabilities: &[] },
+        ],
+    },
+    FeatureBundleSpec {
+        id: "music_pro_all",
+        name_en: "Full Music Pro Pack",
+        name_vi: "Trọn bộ Music Pro (3 gói)",
+        requirements: &[
+            FeatureRequirement {
+                task: "music",
+                required_capabilities: &["vocals", "music_cover", "music_repaint"],
+            },
+            FeatureRequirement { task: "stem", required_capabilities: &[] },
+            FeatureRequirement { task: "svc", required_capabilities: &[] },
+        ],
+    },
+];
+
+/// Find a feature bundle definition by ID.
+#[must_use]
+pub fn find_bundle(bundle_id: &str) -> Option<&'static FeatureBundleSpec> {
+    FEATURE_BUNDLES.iter().find(|b| b.id == bundle_id)
+}
+
+/// Find curated catalog entry by case-insensitive repo ID or alias.
+#[must_use]
+pub fn find_catalog_entry(repo_id: &str) -> Option<&'static CatalogModelEntry> {
+    let key = repo_id.trim().to_ascii_lowercase();
+    CURATED_CATALOG.iter().find(|entry| {
+        entry.repo_id.eq_ignore_ascii_case(&key)
+            || entry.aliases.iter().any(|a| a.eq_ignore_ascii_case(&key))
+    })
+}
+
+/// Return lowercase canonical repo ID and aliases for `repo_id`.
+#[must_use]
+pub fn repo_id_variants(repo_id: &str) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let cleaned = repo_id.trim().to_ascii_lowercase();
+    if !cleaned.is_empty() {
+        set.insert(cleaned);
+    }
+    if let Some(entry) = find_catalog_entry(repo_id) {
+        set.insert(entry.repo_id.to_ascii_lowercase());
+        for alias in entry.aliases {
+            set.insert(alias.to_ascii_lowercase());
+        }
+    }
+    set
+}
+
+/// Build user-facing hardware summary JSON for the Models header.
+#[must_use]
+pub fn summarize_hardware(hw: &HardwareProfile) -> Value {
+    let accels: HashSet<String> = hw.accelerators.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let os_lower = hw.os.to_ascii_lowercase();
+    let os_label = match os_lower.as_str() {
+        "darwin" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let (device_label, recommended_backends): (&str, Vec<&str>) = if accels.contains("mlx") {
+        ("Apple Silicon", vec!["MLX", "GGUF", "ONNX"])
+    } else if accels.contains("cuda") {
+        ("NVIDIA CUDA", vec!["CUDA", "GGUF", "PyTorch"])
+    } else if accels.contains("rocm") {
+        ("AMD ROCm", vec!["ROCm", "GGUF", "PyTorch"])
+    } else if hw.os.eq_ignore_ascii_case("darwin")
+        && matches!(hw.arch.to_ascii_lowercase().as_str(), "x86_64" | "amd64")
+    {
+        ("Intel Mac (CPU)", vec!["GGUF", "ONNX", "CPU"])
+    } else {
+        ("CPU", vec!["GGUF", "ONNX"])
+    };
+    json!({
+        "os": hw.os,
+        "arch": hw.arch,
+        "os_label": os_label,
+        "device_label": device_label,
+        "accelerators": hw.accelerators,
+        "recommended_backends": recommended_backends,
+        "total_ram_bytes": hw.total_ram_bytes,
+        "available_ram_bytes": hw.available_ram_bytes,
+        "vram_bytes": hw.vram_bytes,
+    })
+}
+
+fn parse_param_count(lowered_repo: &str) -> Option<f64> {
+    let bytes = lowered_repo.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || matches!(bytes[i - 1], b'-' | b'_' | b'/');
+        if at_boundary && bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut seen_dot = false;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && !seen_dot)) {
+                if bytes[i] == b'.' {
+                    seen_dot = true;
+                }
+                i += 1;
+            }
+            let num_end = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && matches!(bytes[i], b'b' | b'm') {
+                let next_ok = i + 1 == bytes.len() || matches!(bytes[i + 1], b'-' | b'_' | b'/');
+                if next_ok
+                    && let Ok(qty) = lowered_repo[start..num_end].parse::<f64>()
+                {
+                    let mult = if bytes[i] == b'b' { 1e9 } else { 1e6 };
+                    return Some(qty * mult);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Estimate runtime RAM/VRAM footprint from disk size or repo ID/tags.
+#[must_use]
+pub fn estimate_ram_from_metadata(
+    repo_id: &str,
+    tags: &[String],
+    estimated_disk_bytes: Option<u64>,
+) -> u64 {
+    if let Some(disk) = estimated_disk_bytes
+        && disk > 0
+    {
+        return ((disk as f64) * 1.35) as u64 + 512 * MIB;
+    }
+    let lowered_repo = repo_id.to_ascii_lowercase();
+    let joined_tags = tags
+        .iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lowered = format!("{lowered_repo} {joined_tags}");
+
+    let params_count = parse_param_count(&lowered_repo).or_else(|| {
+        if lowered.contains("large-v3-turbo") || lowered.contains("large_v3_turbo") {
+            Some(0.8e9)
+        } else if lowered.contains("large") {
+            Some(1.5e9)
+        } else if lowered.contains("medium") {
+            Some(0.77e9)
+        } else if lowered.contains("small") {
+            Some(0.24e9)
+        } else if lowered.contains("base") {
+            Some(0.08e9)
+        } else if lowered.contains("tiny") {
+            Some(0.04e9)
+        } else {
+            None
+        }
+    });
+    let Some(params) = params_count else {
+        return 2 * GIB;
+    };
+    let bytes_per_param = if ["q4", "4bit", "4-bit", "int4"].iter().any(|k| lowered.contains(k)) {
+        0.7
+    } else if ["q8", "8bit", "8-bit", "int8"].iter().any(|k| lowered.contains(k)) {
+        1.2
+    } else if ["fp16", "bf16"].iter().any(|k| lowered.contains(k)) {
+        2.2
+    } else {
+        2.0
+    };
+    (params * bytes_per_param) as u64 + 512 * MIB
+}
+
+/// Return estimated runtime RAM/VRAM footprint for an installed or curated repo.
+#[must_use]
+pub fn get_model_estimated_ram_bytes(repo_id: &str, size_bytes: i64) -> u64 {
+    if let Some(entry) = find_catalog_entry(repo_id) {
+        return entry.estimated_ram_bytes;
+    }
+    let disk = (size_bytes > 0).then_some(size_bytes as u64);
+    estimate_ram_from_metadata(repo_id, &[], disk)
+}
+
+fn is_mlx_repo(lowered_repo: &str, lowered_tags: &HashSet<String>) -> bool {
+    lowered_tags.contains("mlx")
+        || lowered_repo.starts_with("mlx-community/")
+        || lowered_repo.contains("-mlx")
+        || lowered_repo.contains("_mlx")
+        || lowered_repo.contains("/mlx-")
+}
+
+fn device_budget_bytes(driver: &str, hw: &HardwareProfile) -> u64 {
+    let accels: HashSet<String> = hw.accelerators.iter().map(|a| a.to_ascii_lowercase()).collect();
+    if accels.contains("mlx") {
+        return ((hw.total_ram_bytes as f64) * 0.68) as u64;
+    }
+    if (accels.contains("cuda") || accels.contains("rocm"))
+        && let Some(vram) = hw.vram_bytes
+        && vram > 0
+    {
+        if CPU_OFFLOADABLE_DRIVERS.contains(&driver) {
+            let v = ((vram as f64) * 0.85) as u64;
+            let r = ((hw.total_ram_bytes as f64) * 0.60) as u64;
+            return v.max(r);
+        }
+        return ((vram as f64) * 0.90) as u64;
+    }
+    ((hw.total_ram_bytes as f64) * 0.60) as u64
+}
+
+fn incompatible(reason_code: &str, estimated_ram_bytes: u64, budget: u64) -> ModelCompatibility {
+    ModelCompatibility {
+        tier: "incompatible".to_string(),
+        compatible: false,
+        smooth: false,
+        reason_code: reason_code.to_string(),
+        estimated_ram_bytes,
+        device_budget_bytes: budget,
+    }
+}
+
+/// Evaluate hardware/OS/task compatibility tier for a Hugging Face model.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_compatibility(
+    repo_id: &str,
+    task_type: &str,
+    pipeline_tag: Option<&str>,
+    tags: &[String],
+    driver: &str,
+    estimated_ram_bytes: u64,
+    hw: &HardwareProfile,
+    required_accelerators: &[&str],
+    excluded_os: &[&str],
+) -> ModelCompatibility {
+    let lowered_repo = repo_id.to_ascii_lowercase();
+    let lowered_tags: HashSet<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    let accels: HashSet<String> = hw.accelerators.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let budget = device_budget_bytes(driver, hw);
+
+    if excluded_os.iter().any(|os| os.eq_ignore_ascii_case(&hw.os)) {
+        return incompatible("unsupported_os", estimated_ram_bytes, budget);
+    }
+    if let Some(pt) = pipeline_tag
+        && !AUDIO_PIPELINE_TAGS.contains(&pt)
+    {
+        return incompatible("non_audio_task", estimated_ram_bytes, budget);
+    }
+    if task_type == "unknown" && pipeline_tag.is_none() {
+        return incompatible("non_audio_task", estimated_ram_bytes, budget);
+    }
+    let requires_mlx =
+        required_accelerators.contains(&"mlx") || is_mlx_repo(&lowered_repo, &lowered_tags);
+    if requires_mlx && !accels.contains("mlx") {
+        return incompatible("requires_apple_silicon", estimated_ram_bytes, budget);
+    }
+    let requires_cuda = required_accelerators.contains(&"cuda")
+        || CUDA_ONLY_KEYWORDS
+            .iter()
+            .any(|kw| lowered_repo.contains(kw) || lowered_tags.contains(*kw));
+    if requires_cuda && !accels.contains("cuda") {
+        return incompatible("requires_cuda_gpu", estimated_ram_bytes, budget);
+    }
+    if estimated_ram_bytes > budget {
+        return ModelCompatibility {
+            tier: "heavy".to_string(),
+            compatible: true,
+            smooth: false,
+            reason_code: "heavy_ram".to_string(),
+            estimated_ram_bytes,
+            device_budget_bytes: budget,
+        };
+    }
+    let (tier, reason) = if accels.contains("mlx")
+        && (driver == "mlx-audio" || is_mlx_repo(&lowered_repo, &lowered_tags))
+    {
+        ("optimal", "mlx_apple_silicon")
+    } else if (accels.contains("cuda") || accels.contains("rocm"))
+        && GPU_ACCEL_DRIVERS.contains(&driver)
+    {
+        ("optimal", "gpu_accelerated")
+    } else if (lowered_repo.contains("gguf")
+        || lowered_repo.contains("onnx")
+        || matches!(driver, "onnx-gguf" | "vieneu-tts" | "faster-whisper" | "zerotts"))
+        && estimated_ram_bytes <= 2_560 * MIB
+    {
+        ("optimal", "gguf_fast_cpu")
+    } else {
+        ("compatible", "compatible_device")
+    };
+    ModelCompatibility {
+        tier: tier.to_string(),
+        compatible: true,
+        smooth: true,
+        reason_code: reason.to_string(),
+        estimated_ram_bytes,
+        device_budget_bytes: budget,
+    }
+}
+
+/// Default Hugging Face pipeline tag for a Voice Studio task type.
+#[must_use]
+pub fn pipeline_tag_for_task(task: &str) -> &'static str {
+    match task {
+        "tts" => "text-to-speech",
+        "stt" => "automatic-speech-recognition",
+        "music" => "text-to-audio",
+        _ => "audio-to-audio",
+    }
+}
+
+fn tier_rank(tier: &str) -> u8 {
+    match tier {
+        "optimal" => 0,
+        "compatible" => 1,
+        "heavy" => 2,
+        _ => 3,
+    }
+}
+
+/// Filter and rank curated catalog entries compatible with host hardware.
+#[must_use]
+pub fn get_compatible_catalog(
+    hw: &HardwareProfile,
+    task: Option<&str>,
+    smooth_only: bool,
+) -> Vec<Value> {
+    let accels: HashSet<String> = hw.accelerators.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let mut rows: Vec<(u8, u8, u64, Value)> = Vec::new();
+
+    for entry in CURATED_CATALOG {
+        match task {
+            Some("music_suite") => {
+                if !matches!(entry.task_type, "music" | "stem" | "svc") {
+                    continue;
+                }
+            }
+            Some(t) if !t.is_empty() && entry.task_type != t => continue,
+            _ => {}
+        }
+        if entry
+            .hide_if_accelerators
+            .iter()
+            .any(|a| accels.contains(&a.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        let tags_owned: Vec<String> = entry.tags.iter().map(|s| (*s).to_string()).collect();
+        let compat = evaluate_compatibility(
+            entry.repo_id,
+            entry.task_type,
+            Some(pipeline_tag_for_task(entry.task_type)),
+            &tags_owned,
+            entry.recommended_driver,
+            entry.estimated_ram_bytes,
+            hw,
+            entry.required_accelerators,
+            entry.excluded_os,
+        );
+        if !compat.compatible || (smooth_only && !compat.smooth) {
+            continue;
+        }
+        let feat_rank = u8::from(!entry.featured);
+        let t_rank = tier_rank(&compat.tier);
+        rows.push((
+            feat_rank,
+            t_rank,
+            entry.estimated_ram_bytes,
+            json!({
+                "repo_id": entry.repo_id,
+                "aliases": entry.aliases,
+                "name": entry.name,
+                "task_type": entry.task_type,
+                "summary_vi": entry.summary_vi,
+                "summary_en": entry.summary_en,
+                "languages": entry.languages,
+                "capabilities": entry.capabilities,
+                "requires_tasks": entry.requires_tasks,
+                "recommended_driver": entry.recommended_driver,
+                "estimated_disk_bytes": entry.estimated_disk_bytes,
+                "estimated_ram_bytes": entry.estimated_ram_bytes,
+                "featured": entry.featured,
+                "github_url": entry.github_url,
+                "compatibility": compat,
+            }),
+        ));
+    }
+    rows.sort_by_key(|(f, t, ram, _)| (*f, *t, *ram));
+    rows.into_iter().map(|(_, _, _, v)| v).collect()
+}
+
+/// Collect union of capability flags from catalog, driver manifest, and DB metadata JSON.
+#[must_use]
+pub fn get_model_capabilities(
+    repo_id: &str,
+    driver_id: &str,
+    metadata_json: &str,
+    driver_registry: &HashMap<String, DriverSpec>,
+) -> HashSet<String> {
+    let mut caps = HashSet::new();
+    if let Some(entry) = find_catalog_entry(repo_id) {
+        for cap in entry.capabilities {
+            caps.insert((*cap).to_string());
+        }
+    }
+    if let Some(spec) = driver_registry.get(driver_id) {
+        if spec.manifest.capabilities.voice_cloning {
+            caps.insert("voice_cloning".to_string());
+        }
+        if spec.manifest.capabilities.voice_design {
+            caps.insert("voice_design".to_string());
+        }
+        if spec.manifest.capabilities.streaming {
+            caps.insert("streaming".to_string());
+        }
+        let manifest_path = spec.root_dir.join("manifest.yaml");
+        if let Ok(raw) = std::fs::read_to_string(manifest_path)
+            && let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw)
+            && let Some(map) = doc.get("capabilities").and_then(serde_yaml::Value::as_mapping)
+        {
+            for (k, v) in map {
+                if v.as_bool() == Some(true)
+                    && let Some(name) = k.as_str()
+                {
+                    caps.insert(name.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(meta) = serde_json::from_str::<Value>(metadata_json) {
+        match meta.get("capabilities") {
+            Some(Value::Object(map)) => {
+                for (k, v) in map {
+                    if v.as_bool() == Some(true) {
+                        caps.insert(k.clone());
+                    }
+                }
+            }
+            Some(Value::Array(arr)) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        caps.insert(s.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    caps
+}
+
+/// Return ordered companion task requirements for a model or driver.
+#[must_use]
+pub fn get_model_requires_tasks(repo_id: &str, _driver_id: &str) -> Vec<String> {
+    let mut tasks = Vec::new();
+    if let Some(entry) = find_catalog_entry(repo_id) {
+        for t in entry.requires_tasks {
+            tasks.push((*t).to_string());
+        }
+    }
+    tasks
+}
+
+fn model_satisfies(
+    model: &ModelRow,
+    task: &str,
+    required_capabilities: &[&str],
+    registry: &HashMap<String, DriverSpec>,
+) -> bool {
+    if model.task_type != task {
+        return false;
+    }
+    if required_capabilities.is_empty() {
+        return true;
+    }
+    let caps =
+        get_model_capabilities(&model.hf_repo_id, &model.driver_id, &model.metadata_json, registry);
+    required_capabilities.iter().all(|c| caps.contains(*c))
+}
+
+fn catalog_candidates_for_req(hw: &HardwareProfile, req: &FeatureRequirement) -> Vec<Value> {
+    let candidates = get_compatible_catalog(hw, Some(req.task), false);
+    if req.required_capabilities.is_empty() {
+        return candidates;
+    }
+    let matching: Vec<Value> = candidates
+        .iter()
+        .filter(|item| {
+            let caps: HashSet<&str> = item
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            req.required_capabilities.iter().all(|c| caps.contains(*c))
+        })
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        candidates
+    } else {
+        matching
+    }
+}
+
+/// Evaluate readiness of every multi-model feature bundle against installed models.
+#[must_use]
+pub fn resolve_feature_readiness(
+    hw: &HardwareProfile,
+    installed: &[ModelRow],
+    registry: &HashMap<String, DriverSpec>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for spec in FEATURE_BUNDLES {
+        let mut missing_reqs = Vec::new();
+        let mut seen_defaults = HashSet::new();
+        let mut total_missing_bytes = 0_u64;
+
+        for req in spec.requirements {
+            let satisfied = installed
+                .iter()
+                .any(|m| model_satisfies(m, req.task, req.required_capabilities, registry));
+            if satisfied {
+                continue;
+            }
+            let candidates = catalog_candidates_for_req(hw, req);
+            let default_item = candidates.first();
+            let default_repo = default_item
+                .and_then(|c| c.get("repo_id").and_then(Value::as_str))
+                .map(str::to_string);
+            if let (Some(item), Some(repo)) = (default_item, default_repo.as_ref())
+                && seen_defaults.insert(repo.to_ascii_lowercase())
+            {
+                total_missing_bytes += item
+                    .get("estimated_disk_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+            }
+            let compact_candidates: Vec<Value> = candidates
+                .iter()
+                .map(|c| {
+                    json!({
+                        "repo_id": c["repo_id"],
+                        "name": c["name"],
+                        "estimated_disk_bytes": c["estimated_disk_bytes"],
+                        "estimated_ram_bytes": c["estimated_ram_bytes"],
+                        "capabilities": c["capabilities"],
+                        "tier": c["compatibility"]["tier"],
+                    })
+                })
+                .collect();
+            missing_reqs.push(json!({
+                "task": req.task,
+                "required_capabilities": req.required_capabilities,
+                "default_repo_id": default_repo,
+                "candidates": compact_candidates,
+            }));
+        }
+
+        out.insert(
+            spec.id.to_string(),
+            json!({
+                "id": spec.id,
+                "name_en": spec.name_en,
+                "name_vi": spec.name_vi,
+                "ready": missing_reqs.is_empty(),
+                "missing_requirements": missing_reqs,
+                "total_missing_bytes": total_missing_bytes,
+            }),
+        );
+    }
+    out
+}
+
+/// Build dependency-first deduplicated install plan excluding already-installed models.
+pub fn resolve_install_plan(
+    hw: &HardwareProfile,
+    installed: &[ModelRow],
+    registry: &HashMap<String, DriverSpec>,
+    bundle_id: Option<&str>,
+    repo_ids: &[String],
+    overrides: &HashMap<String, String>,
+    include_dependencies: bool,
+) -> Result<Vec<Value>, AppError> {
+    let installed_repos: HashSet<String> = installed
+        .iter()
+        .map(|m| m.hf_repo_id.to_ascii_lowercase())
+        .collect();
+    let mut seeds = Vec::new();
+    if let Some(bid) = bundle_id.filter(|s| !s.is_empty()) {
+        let spec = find_bundle(bid)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown feature bundle: {bid}")))?;
+        for req in spec.requirements {
+            if installed
+                .iter()
+                .any(|m| model_satisfies(m, req.task, req.required_capabilities, registry))
+            {
+                continue;
+            }
+            let chosen = if let Some(ov) = overrides.get(req.task).filter(|s| !s.trim().is_empty()) {
+                ov.trim().to_string()
+            } else {
+                let cands = catalog_candidates_for_req(hw, req);
+                cands
+                    .first()
+                    .and_then(|c| c.get("repo_id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        AppError::BadRequest(format!(
+                            "No compatible catalog model found for task '{}'",
+                            req.task
+                        ))
+                    })?
+            };
+            seeds.push(chosen);
+        }
+    }
+    for r in repo_ids {
+        let cleaned = r.trim();
+        if !cleaned.is_empty() {
+            seeds.push(cleaned.to_string());
+        }
+    }
+
+    let mut ordered = Vec::new();
+    let mut visited = HashSet::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        repo_id: &str,
+        stack: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+        ordered: &mut Vec<Value>,
+        hw: &HardwareProfile,
+        installed: &[ModelRow],
+        installed_repos: &HashSet<String>,
+        registry: &HashMap<String, DriverSpec>,
+        overrides: &HashMap<String, String>,
+        include_dependencies: bool,
+    ) {
+        let key = repo_id.to_ascii_lowercase();
+        if visited.contains(&key) || stack.contains(&key) {
+            return;
+        }
+        let entry = find_catalog_entry(repo_id);
+        if include_dependencies
+            && let Some(ent) = entry
+        {
+            stack.insert(key.clone());
+            for req_task in get_model_requires_tasks(ent.repo_id, ent.recommended_driver) {
+                if installed
+                    .iter()
+                    .any(|m| model_satisfies(m, &req_task, &[], registry))
+                {
+                    continue;
+                }
+                let dep_repo = overrides
+                    .get(&req_task)
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+                    .or_else(|| {
+                        get_compatible_catalog(hw, Some(&req_task), false)
+                            .first()
+                            .and_then(|c| c.get("repo_id").and_then(Value::as_str))
+                            .map(str::to_string)
+                    });
+                if let Some(dep) = dep_repo {
+                    visit(
+                        &dep,
+                        stack,
+                        visited,
+                        ordered,
+                        hw,
+                        installed,
+                        installed_repos,
+                        registry,
+                        overrides,
+                        include_dependencies,
+                    );
+                }
+            }
+            stack.remove(&key);
+        }
+        visited.insert(key.clone());
+        if installed_repos.contains(&key) {
+            return;
+        }
+        let (canonical, name, task_type, disk) = match entry {
+            Some(ent) => (ent.repo_id, ent.name, ent.task_type, ent.estimated_disk_bytes),
+            None => (
+                repo_id,
+                repo_id.rsplit('/').next().unwrap_or(repo_id),
+                "unknown",
+                0,
+            ),
+        };
+        ordered.push(json!({
+            "repo_id": canonical,
+            "name": name,
+            "task_type": task_type,
+            "estimated_disk_bytes": disk,
+        }));
+    }
+
+    let mut stack = HashSet::new();
+    for seed in seeds {
+        visit(
+            &seed,
+            &mut stack,
+            &mut visited,
+            &mut ordered,
+            hw,
+            installed,
+            &installed_repos,
+            registry,
+            overrides,
+            include_dependencies,
+        );
+    }
+    Ok(ordered)
+}
+
+/// Compute installed models and bundles that would break if `target` is removed.
+#[must_use]
+pub fn compute_model_dependents(
+    target: &ModelRow,
+    all_installed: &[ModelRow],
+    registry: &HashMap<String, DriverSpec>,
+) -> Value {
+    let remaining: Vec<&ModelRow> = all_installed.iter().filter(|m| m.id != target.id).collect();
+    let mut dep_models = Vec::new();
+    for m in &remaining {
+        for req_task in get_model_requires_tasks(&m.hf_repo_id, &m.driver_id) {
+            let was_ok = all_installed
+                .iter()
+                .any(|x| model_satisfies(x, &req_task, &[], registry));
+            let still_ok = remaining
+                .iter()
+                .any(|x| model_satisfies(x, &req_task, &[], registry));
+            if was_ok && !still_ok {
+                dep_models.push(m.hf_repo_id.clone());
+                break;
+            }
+        }
+    }
+    let mut dep_features = Vec::new();
+    for spec in FEATURE_BUNDLES {
+        if spec.id == "music_pro_all" {
+            continue;
+        }
+        let was_ready = spec.requirements.iter().all(|r| {
+            all_installed
+                .iter()
+                .any(|x| model_satisfies(x, r.task, r.required_capabilities, registry))
+        });
+        let still_ready = spec.requirements.iter().all(|r| {
+            remaining
+                .iter()
+                .any(|x| model_satisfies(x, r.task, r.required_capabilities, registry))
+        });
+        if was_ready && !still_ready {
+            dep_features.push(spec.id.to_string());
+        }
+    }
+    json!({ "models": dep_models, "features": dep_features })
+}

@@ -39,6 +39,20 @@ pub struct ModelRow {
     pub created_at: String,
 }
 
+/// Input parameters for upserting a `models` row.
+#[derive(Debug, Clone)]
+pub struct NewModel<'a> {
+    pub hf_repo_id: &'a str,
+    pub revision_sha: &'a str,
+    pub task_type: &'a str,
+    pub driver_id: &'a str,
+    pub local_path: &'a str,
+    pub size_bytes: i64,
+    pub trust_remote_code_approved: bool,
+    pub status: &'a str,
+    pub metadata_json: &'a str,
+}
+
 /// Row from `voice_profiles` table.
 #[derive(Debug, Clone)]
 pub struct VoiceProfileRow {
@@ -460,6 +474,19 @@ impl Database {
         Ok(())
     }
 
+    /// Fetch a single JSON-encoded setting by key.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<Value>, AppError> {
+        let row = sqlx::query("SELECT value_json FROM settings WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let raw: String = row.try_get("value_json")?;
+        Ok(Some(serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)))
+    }
+
     /// Return all non-revoked API keys sorted newest first.
     pub async fn list_active_api_keys(&self) -> Result<Vec<ApiKeyRow>, AppError> {
         let rows = sqlx::query(
@@ -674,6 +701,42 @@ impl Database {
             metadata_json: "{}".to_string(),
             created_at,
         })
+    }
+
+    /// Upsert a model record keyed by `hf_repo_id`.
+    pub async fn upsert_model(&self, input: NewModel<'_>) -> Result<ModelRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO models (id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                                 size_bytes, trust_remote_code_approved, status, metadata_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(hf_repo_id) DO UPDATE SET
+                 revision_sha = excluded.revision_sha,
+                 task_type = excluded.task_type,
+                 driver_id = excluded.driver_id,
+                 local_path = excluded.local_path,
+                 size_bytes = excluded.size_bytes,
+                 trust_remote_code_approved = excluded.trust_remote_code_approved,
+                 status = excluded.status,
+                 metadata_json = excluded.metadata_json",
+        )
+        .bind(&id)
+        .bind(input.hf_repo_id)
+        .bind(input.revision_sha)
+        .bind(input.task_type)
+        .bind(input.driver_id)
+        .bind(input.local_path)
+        .bind(input.size_bytes)
+        .bind(input.trust_remote_code_approved)
+        .bind(input.status)
+        .bind(input.metadata_json)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await?;
+        self.get_model_by_repo(input.hf_repo_id)
+            .await?
+            .ok_or_else(|| AppError::Internal("failed to reload upserted model".into()))
     }
 
     /// Delete a model record by ID, returning `true` when deleted.

@@ -5,6 +5,7 @@
  *   - apps/desktop/src-tauri/resources/engine (+ requirements-engine.txt)
  *   - apps/desktop/src-tauri/resources/adapter-sdk
  *   - apps/desktop/src-tauri/binaries/voice-studio-mcp-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/voice-studio-engine-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/voice-studio-uv-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/voice-studio-ffmpeg-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/voice-studio-ffprobe-<triple>[.exe]
@@ -52,6 +53,7 @@ function parseArgs(argv) {
   const opts = {
     target: detectHostTriple(),
     skipMcpBuild: false,
+    skipStudioEngine: false,
     skipNativeWorkers: false,
     uvBin: null,
     ffmpegBin: null,
@@ -66,6 +68,8 @@ function parseArgs(argv) {
       opts.target = arg.slice("--target=".length);
     } else if (arg === "--skip-mcp-build") {
       opts.skipMcpBuild = true;
+    } else if (arg === "--skip-studio-engine") {
+      opts.skipStudioEngine = true;
     } else if (arg === "--skip-native-workers") {
       opts.skipNativeWorkers = true;
     } else if (arg === "--uv-bin" && argv[i + 1]) {
@@ -403,6 +407,35 @@ function stageMcpBridge(opts) {
   installBinary(builtPath, "voice-studio-mcp", opts.target);
 }
 
+function stageStudioEngine(opts) {
+  if (opts.skipStudioEngine) {
+    console.log("[prepare-bundle] Skipping studio-engine build (--skip-studio-engine)");
+    return;
+  }
+  const isWin = opts.target.includes("windows");
+  const ext = isWin ? ".exe" : "";
+  console.log(`[prepare-bundle] Building voice-studio-engine for ${opts.target}`);
+  runOrThrow("cargo", [
+    "build",
+    "--release",
+    "--target",
+    opts.target,
+    "--manifest-path",
+    "packages/studio-engine/Cargo.toml",
+  ]);
+  const builtPath = path.join(
+    REPO_ROOT,
+    "packages/studio-engine/target",
+    opts.target,
+    "release",
+    `voice-studio-engine${ext}`,
+  );
+  if (!fs.existsSync(builtPath)) {
+    throw new Error(`Missing built studio-engine binary at ${builtPath}`);
+  }
+  installBinary(builtPath, "voice-studio-engine", opts.target);
+}
+
 function stageNativeWorkers(opts) {
   if (opts.skipNativeWorkers) {
     console.log("[prepare-bundle] Skipping native worker build (--skip-native-workers)");
@@ -446,6 +479,9 @@ function verifyStagedOutputs(target, opts) {
     path.join(BINARIES_DIR, `voice-studio-ffprobe-${target}${ext}`),
     path.join(BINARIES_DIR, `voice-studio-mcp-${target}${ext}`),
   ];
+  if (!opts?.skipStudioEngine) {
+    requiredFiles.push(path.join(BINARIES_DIR, `voice-studio-engine-${target}${ext}`));
+  }
   if (!opts?.skipNativeWorkers) {
     for (const binName of NATIVE_WORKER_BINS) {
       requiredFiles.push(path.join(BINARIES_DIR, `${binName}-${target}${ext}`));
@@ -464,6 +500,7 @@ async function main() {
   console.log(`[prepare-bundle] Target: ${opts.target}`);
   stagePythonSources();
   stageMcpBridge(opts);
+  stageStudioEngine(opts);
   stageNativeWorkers(opts);
   await stageUv(opts);
   await stageFfmpegAndFfprobe(opts);

@@ -1,6 +1,7 @@
 //! HTTP route modules for Voice Studio Rust Axum engine.
 
 pub mod adapters;
+pub mod hf;
 pub mod inference;
 pub mod mcp;
 pub mod models;

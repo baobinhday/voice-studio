@@ -5,6 +5,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod hardware;
+pub mod hf;
 pub mod inference;
 pub mod media;
 pub mod media_production;
@@ -56,6 +57,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::system::router())
         .merge(routes::settings::router())
         .merge(routes::adapters::router())
+        .merge(routes::hf::router())
         .merge(routes::models::router())
         .merge(routes::voices::router())
         .merge(routes::inference::router())

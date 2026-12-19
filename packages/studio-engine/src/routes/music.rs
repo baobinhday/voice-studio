@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::db::{ModelRow, MusicTrackRow, NewMusicTrack};
 use crate::error::AppError;
 use crate::hardware::HardwareProfile;
+use crate::hf::catalog::resolve_feature_readiness;
 use crate::inference::{acquire_driver_worker_opts, resolve_driver, resolve_voice_reference};
 use crate::media::wav_meta;
 use crate::media_production::{
@@ -102,13 +103,29 @@ fn default_mp3() -> String {
     "mp3".to_string()
 }
 
-fn missing_models_error(message: String, feature_id: &str) -> AppError {
+fn missing_models_error(
+    message: String,
+    feature_id: &str,
+    hw: &HardwareProfile,
+    installed: &[ModelRow],
+    registry: &HashMap<String, DriverSpec>,
+) -> AppError {
+    let readiness = resolve_feature_readiness(hw, installed, registry);
+    let bundle = readiness.get(feature_id);
+    let missing_reqs = bundle
+        .and_then(|b| b.get("missing_requirements"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let total_missing = bundle
+        .and_then(|b| b.get("total_missing_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     AppError::FailedDependency(json!({
         "code": "missing_models",
         "message": message,
         "feature_id": feature_id,
-        "missing_requirements": [],
-        "total_missing_bytes": 0,
+        "missing_requirements": missing_reqs,
+        "total_missing_bytes": total_missing,
     }))
 }
 
@@ -163,8 +180,9 @@ async fn resolve_capable_model(
 
     if let Some(raw) = model_id.map(str::trim).filter(|s| !s.is_empty()) {
         let candidate = rows
-            .into_iter()
+            .iter()
             .find(|r| r.id == raw || r.hf_repo_id == raw)
+            .cloned()
             .ok_or_else(|| AppError::NotFound(format!("Model '{raw}' not found")))?;
         if candidate.task_type != task_type {
             return Err(AppError::NotFound(format!(
@@ -187,6 +205,9 @@ async fn resolve_capable_model(
                     missing.join(", ")
                 ),
                 feature_id,
+                &state.hardware,
+                &rows,
+                &registry,
             ));
         }
         let resolved = resolve_driver(state, &candidate).await?;
@@ -194,12 +215,13 @@ async fn resolve_capable_model(
     }
 
     let matching: Vec<ModelRow> = rows
-        .into_iter()
+        .iter()
         .filter(|r| r.task_type == task_type)
         .filter(|r| {
             let caps = model_capabilities(r, registry.get(&r.driver_id));
             required_capabilities.iter().all(|c| caps.contains(*c))
         })
+        .cloned()
         .collect();
 
     if matching.is_empty() {
@@ -211,6 +233,9 @@ async fn resolve_capable_model(
         return Err(missing_models_error(
             format!("No installed model satisfies task '{task_type}'{suffix}"),
             feature_id,
+            &state.hardware,
+            &rows,
+            &registry,
         ));
     }
 

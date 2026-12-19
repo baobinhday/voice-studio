@@ -20,6 +20,7 @@ pub struct Settings {
     pub lan_mode: bool,
     pub api_key_hash: Option<String>,
     pub hf_token: Option<String>,
+    pub hf_endpoint: Option<String>,
     pub parent_pid: Option<u32>,
 }
 
@@ -62,6 +63,10 @@ impl Settings {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let hf_endpoint = env::var("VOICE_STUDIO_HF_ENDPOINT")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
         let parent_pid = env::var("VOICE_STUDIO_PARENT_PID")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
@@ -79,6 +84,7 @@ impl Settings {
             lan_mode,
             api_key_hash,
             hf_token,
+            hf_endpoint,
             parent_pid,
         }
     }
@@ -98,6 +104,7 @@ impl Settings {
             lan_mode: false,
             api_key_hash: None,
             hf_token: None,
+            hf_endpoint: None,
             parent_pid: None,
         }
     }

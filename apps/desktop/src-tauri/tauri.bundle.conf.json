@@ -6,6 +6,7 @@
       "binaries/voice-studio-ffmpeg",
       "binaries/voice-studio-ffprobe",
       "binaries/voice-studio-mcp",
+      "binaries/voice-studio-engine",
       "binaries/vs-worker-onnx",
       "binaries/vs-worker-whisper",
       "binaries/vs-worker-gguf"

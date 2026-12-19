@@ -221,6 +221,38 @@ async fn is_voice_studio_healthy(client: &reqwest::Client, base_url: &str) -> bo
     json.get("service").and_then(|v| v.as_str()) == Some("voice-studio-engine")
 }
 
+fn resolve_rust_engine_bin(engine_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    if std::env::var("VOICE_STUDIO_ENGINE_BACKEND")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("python"))
+    {
+        return None;
+    }
+    if let Some(explicit) = std::env::var_os("VOICE_STUDIO_ENGINE_BIN")
+        && !explicit.is_empty()
+    {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(bundled) = resolve_bundled_bin("voice-studio-engine") {
+        return Some(bundled);
+    }
+    let bin_name = exe_filename("voice-studio-engine");
+    if let Some(dir) = engine_dir {
+        for ancestor in dir.ancestors().take(4) {
+            let cand = ancestor
+                .join("packages/studio-engine/target/release")
+                .join(&bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 /// Ensure the local Voice Studio engine is healthy, spawning it headless if needed.
 ///
 /// # Errors
@@ -230,46 +262,54 @@ pub async fn ensure_engine_running(client: &reqwest::Client, base_url: &str) -> 
         return Ok(base_url.to_string());
     }
 
-    let engine_dir = resolve_engine_dir().context("services/engine directory not found")?;
+    let engine_dir = resolve_engine_dir();
     let uv_bin = resolve_uv();
-    let sdk_dir = resolve_sdk_dir(&engine_dir);
+    let sdk_dir = engine_dir.as_deref().and_then(resolve_sdk_dir);
     let data_dir = studio_data_dir();
     let port = resolve_configured_port();
     let port_str = port.to_string();
 
-    let prebuilt_python = resolve_venv_python(&engine_dir.join(".venv")).or_else(|| {
-        data_dir
-            .as_ref()
-            .and_then(|d| resolve_venv_python(&d.join("engine-venv")))
-    });
-
-    let mut cmd = if let Some(python_bin) = prebuilt_python {
-        let mut c = Command::new(python_bin);
-        c.args([
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port_str,
-        ])
-        .current_dir(&engine_dir);
+    let mut cmd = if let Some(rust_bin) = resolve_rust_engine_bin(engine_dir.as_deref()) {
+        let mut c = Command::new(rust_bin);
+        if let Some(ref dir) = engine_dir {
+            c.env("VOICE_STUDIO_DRIVERS_DIR", dir.join("drivers"));
+        }
         c
     } else {
-        let mut c = Command::new(&uv_bin);
-        c.args([
-            "run",
-            "--directory",
-            &engine_dir.to_string_lossy(),
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port_str,
-        ]);
-        c
+        let py_dir = engine_dir.context("services/engine directory not found")?;
+        let prebuilt_python = resolve_venv_python(&py_dir.join(".venv")).or_else(|| {
+            data_dir
+                .as_ref()
+                .and_then(|d| resolve_venv_python(&d.join("engine-venv")))
+        });
+        if let Some(python_bin) = prebuilt_python {
+            let mut c = Command::new(python_bin);
+            c.args([
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port_str,
+            ])
+            .current_dir(&py_dir);
+            c
+        } else {
+            let mut c = Command::new(&uv_bin);
+            c.args([
+                "run",
+                "--directory",
+                &py_dir.to_string_lossy(),
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port_str,
+            ]);
+            c
+        }
     };
 
     cmd.env("VOICE_STUDIO_PORT", &port_str)
@@ -286,6 +326,13 @@ pub async fn ensure_engine_running(client: &reqwest::Client, base_url: &str) -> 
     }
     if let Some(bundled_ffprobe) = resolve_bundled_bin("voice-studio-ffprobe") {
         cmd.env("VOICE_STUDIO_FFPROBE_BIN", bundled_ffprobe);
+    }
+    if let Some(native_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
+        .iter()
+        .find_map(|name| resolve_bundled_bin(name))
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    {
+        cmd.env("VOICE_STUDIO_NATIVE_WORKERS_DIR", native_dir);
     }
     if let Some(ref sdk) = sdk_dir {
         cmd.env("VOICE_STUDIO_SDK_DIR", sdk);

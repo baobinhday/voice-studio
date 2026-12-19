@@ -11,6 +11,7 @@ use studio_engine::config::{Settings, expand_tilde, write_network_config, write_
 use studio_engine::db::Database;
 use studio_engine::events::EventBus;
 use studio_engine::hardware::{detect_hardware, pid_exists};
+use studio_engine::hf::downloader::DownloadRegistry;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
@@ -102,6 +103,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let runtime_file = cfg.runtime_file();
     write_runtime_file(&runtime_file, &bind_host, cfg.port, std::process::id())?;
 
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(20))
+        .build()?;
     let parent_pid = cfg.parent_pid;
     let state = Arc::new(AppState {
         settings: RwLock::new(cfg),
@@ -113,6 +118,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         queue,
         pool,
         provisioner: EnvProvisioner::new(),
+        downloads: DownloadRegistry::default(),
+        http_client,
         shutdown: shutdown.clone(),
     });
 

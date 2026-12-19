@@ -10,8 +10,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::AppError;
+use crate::hf::catalog::{
+    compute_model_dependents, get_model_capabilities, get_model_estimated_ram_bytes,
+    get_model_requires_tasks,
+};
 use crate::inference::{acquire_driver_worker, resolve_driver};
 use crate::state::AppState;
+use crate::workers::load_driver_registry;
 
 /// Register installed model listing, loading, preset inspection, and deletion routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -29,12 +34,14 @@ struct LoadQuery {
 }
 
 async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
+    let cfg = state.settings.read().await.clone();
+    let registry = load_driver_registry(&cfg);
     let rows = state.db.list_models().await?;
     let pool_status = state.pool.status().await;
     let slots = pool_status.get("slots").and_then(Value::as_object);
 
     let models: Vec<Value> = rows
-        .into_iter()
+        .iter()
         .map(|m| {
             let active_slot = slots.and_then(|map| {
                 map.values()
@@ -46,6 +53,14 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 .map(str::to_string);
             let metadata: Value =
                 serde_json::from_str(&m.metadata_json).unwrap_or_else(|_| json!({}));
+            let mut caps: Vec<String> =
+                get_model_capabilities(&m.hf_repo_id, &m.driver_id, &m.metadata_json, &registry)
+                    .into_iter()
+                    .collect();
+            caps.sort();
+            let requires_tasks = get_model_requires_tasks(&m.hf_repo_id, &m.driver_id);
+            let dependents = compute_model_dependents(m, &rows, &registry);
+            let estimated_ram_bytes = get_model_estimated_ram_bytes(&m.hf_repo_id, m.size_bytes);
             json!({
                 "id": m.id,
                 "hf_repo_id": m.hf_repo_id,
@@ -60,6 +75,10 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 "created_at": m.created_at,
                 "loaded": loaded,
                 "runtime": runtime,
+                "estimated_ram_bytes": estimated_ram_bytes,
+                "capabilities": caps,
+                "requires_tasks": requires_tasks,
+                "dependents": dependents,
             })
         })
         .collect();

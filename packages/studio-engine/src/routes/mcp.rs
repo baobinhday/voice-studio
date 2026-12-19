@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::db::NewVoiceProfile;
+use crate::hf::downloader::install_hf_model_job;
+use crate::hf::inspector::{inspect_repo, resolve_hf_endpoint};
 use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline, run_tts_pipeline};
 use crate::media::{TranscriptSegment, format_segments_as_srt, format_segments_as_vtt};
 use crate::media_production::normalize_to_24k_mono_wav;
@@ -231,9 +233,68 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 .collect();
             Ok(json!({ "models": models, "pool": pool_status }))
         }
-        "inspect_hf_model" | "install_hf_model" => Err(
-            "Hugging Face Hub HTTP client is pending Slice 4.3B in studio-engine".to_string(),
-        ),
+        "inspect_hf_model" => {
+            let repo_id = args
+                .get("repo_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "repo_id is required".to_string())?;
+            let cfg = state.settings.read().await.clone();
+            let endpoint = resolve_hf_endpoint(cfg.hf_endpoint.as_deref());
+            let res = inspect_repo(
+                &state.http_client,
+                &endpoint,
+                repo_id,
+                &state.hardware,
+                cfg.hf_token.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "install_hf_model" => {
+            let repo_id = args
+                .get("repo_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "repo_id is required".to_string())?;
+            let driver_override = args
+                .get("driver_override")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let cfg = state.settings.read().await.clone();
+            let endpoint = resolve_hf_endpoint(cfg.hf_endpoint.as_deref());
+            let inspect_res = inspect_repo(
+                &state.http_client,
+                &endpoint,
+                repo_id,
+                &state.hardware,
+                cfg.hf_token.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if inspect_res.security.requires_trust_remote_code {
+                return Ok(json!({
+                    "installed": false,
+                    "error": "Repository requires trust_remote_code=True; please review Python files and approve installation inside the Voice Studio Desktop UI.",
+                    "python_files": inspect_res.security.python_files,
+                }));
+            }
+            let job_id = install_hf_model_job(
+                repo_id.to_string(),
+                driver_override,
+                false,
+                None,
+                cfg,
+                state.db.clone(),
+                state.event_bus.clone(),
+                state.hardware.clone(),
+                state.queue.clone(),
+                state.downloads.clone(),
+                state.http_client.clone(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "installed": true, "job_id": job_id, "status": "queued" }))
+        }
         "list_voices" => {
             let include_presets = args
                 .get("include_presets")

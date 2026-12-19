@@ -17,6 +17,7 @@ use studio_engine::config::Settings;
 use studio_engine::db::Database;
 use studio_engine::events::EventBus;
 use studio_engine::hardware::detect_hardware;
+use studio_engine::hf::downloader::DownloadRegistry;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
@@ -45,6 +46,8 @@ async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
         queue,
         pool,
         provisioner: EnvProvisioner::new(),
+        downloads: DownloadRegistry::default(),
+        http_client: reqwest::Client::new(),
         shutdown: Arc::new(Notify::new()),
     });
     (tmp, state)

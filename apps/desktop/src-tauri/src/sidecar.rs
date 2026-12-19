@@ -218,6 +218,51 @@ impl BackendState {
         Self::resolve_bundled_bin_from(name, exe.as_deref(), res_dir.as_deref())
     }
 
+    /// Locate the compiled Rust `voice-studio-engine` binary unless explicitly opted out.
+    fn resolve_rust_engine_bin_from(
+        engine_dir: Option<&Path>,
+        exe: Option<&Path>,
+        resource_dir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if std::env::var("VOICE_STUDIO_ENGINE_BACKEND")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("python"))
+        {
+            return None;
+        }
+        if let Some(explicit) = std::env::var_os("VOICE_STUDIO_ENGINE_BIN")
+            && !explicit.is_empty()
+        {
+            let p = PathBuf::from(explicit);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Some(bundled) =
+            Self::resolve_bundled_bin_from("voice-studio-engine", exe, resource_dir)
+        {
+            return Some(bundled);
+        }
+        let bin_name = exe_filename("voice-studio-engine");
+        if let Some(dir) = engine_dir {
+            for ancestor in dir.ancestors().take(4) {
+                let release_cand = ancestor
+                    .join("packages/studio-engine/target/release")
+                    .join(&bin_name);
+                if release_cand.is_file() {
+                    return Some(release_cand);
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_rust_engine_bin(&self, engine_dir: Option<&Path>) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok();
+        let res_dir = self.current_resource_dir();
+        Self::resolve_rust_engine_bin_from(engine_dir, exe.as_deref(), res_dir.as_deref())
+    }
+
     /// Locate `uv` binary from env override, bundled sidecar, or standard installation paths.
     fn resolve_uv(&self) -> PathBuf {
         if let Some(explicit) = std::env::var_os("VOICE_STUDIO_UV_BIN")
@@ -502,63 +547,75 @@ impl BackendState {
             DEFAULT_ENGINE_HOST
         };
 
-        let engine_dir = self.resolve_engine_dir()?;
+        let engine_dir = self.resolve_engine_dir().ok();
         let res_dir = self.current_resource_dir();
-        let sdk_dir = Self::resolve_sdk_dir(&engine_dir, res_dir.as_deref());
+        let sdk_dir = engine_dir
+            .as_deref()
+            .and_then(|d| Self::resolve_sdk_dir(d, res_dir.as_deref()));
         let uv_bin = self.resolve_uv();
         let data_dir = studio_data_dir();
         let port_str = port.to_string();
         let parent_pid = std::process::id().to_string();
 
-        let dev_venv_python = Self::resolve_venv_python(&engine_dir.join(".venv"));
-        let mut cmd = if let Some(python_bin) = dev_venv_python {
+        let mut cmd = if let Some(rust_bin) = self.resolve_rust_engine_bin(engine_dir.as_deref()) {
             self.set_phase("starting");
-            let mut c = Command::new(python_bin);
-            c.args([
-                "-m",
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                bind_host,
-                "--port",
-                &port_str,
-            ])
-            .current_dir(&engine_dir);
-            c
-        } else if engine_dir.join("requirements-engine.txt").is_file()
-            && let Some(ref dir) = data_dir
-        {
-            let python_bin = self
-                .ensure_packaged_engine_venv(&uv_bin, &engine_dir, sdk_dir.as_deref(), dir)
-                .await?;
-            self.set_phase("starting");
-            let mut c = Command::new(python_bin);
-            c.args([
-                "-m",
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                bind_host,
-                "--port",
-                &port_str,
-            ])
-            .current_dir(&engine_dir);
+            let mut c = Command::new(rust_bin);
+            if let Some(ref dir) = engine_dir {
+                c.env("VOICE_STUDIO_DRIVERS_DIR", dir.join("drivers"));
+            }
             c
         } else {
-            self.set_phase("starting");
-            let mut c = Command::new(&uv_bin);
-            c.args([
-                "run",
-                "--directory",
-                &engine_dir.to_string_lossy(),
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                bind_host,
-                "--port",
-                &port_str,
-            ]);
-            c
+            let py_engine_dir = engine_dir.clone().ok_or(SidecarError::EngineDirNotFound)?;
+            let dev_venv_python = Self::resolve_venv_python(&py_engine_dir.join(".venv"));
+            if let Some(python_bin) = dev_venv_python {
+                self.set_phase("starting");
+                let mut c = Command::new(python_bin);
+                c.args([
+                    "-m",
+                    "uvicorn",
+                    "app.main:app",
+                    "--host",
+                    bind_host,
+                    "--port",
+                    &port_str,
+                ])
+                .current_dir(&py_engine_dir);
+                c
+            } else if py_engine_dir.join("requirements-engine.txt").is_file()
+                && let Some(ref dir) = data_dir
+            {
+                let python_bin = self
+                    .ensure_packaged_engine_venv(&uv_bin, &py_engine_dir, sdk_dir.as_deref(), dir)
+                    .await?;
+                self.set_phase("starting");
+                let mut c = Command::new(python_bin);
+                c.args([
+                    "-m",
+                    "uvicorn",
+                    "app.main:app",
+                    "--host",
+                    bind_host,
+                    "--port",
+                    &port_str,
+                ])
+                .current_dir(&py_engine_dir);
+                c
+            } else {
+                self.set_phase("starting");
+                let mut c = Command::new(&uv_bin);
+                c.args([
+                    "run",
+                    "--directory",
+                    &py_engine_dir.to_string_lossy(),
+                    "uvicorn",
+                    "app.main:app",
+                    "--host",
+                    bind_host,
+                    "--port",
+                    &port_str,
+                ]);
+                c
+            }
         };
 
         cmd.env("VOICE_STUDIO_HOST", bind_host)
@@ -795,6 +852,32 @@ mod tests {
         assert_eq!(read_log_tail(&log_path, 100), "dòng 1\ndòng 2\nTiếng Việt ok");
         assert_eq!(read_log_tail(&log_path, 13), "Tiếng Việt ok");
         let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn resolves_rust_engine_bin_from_resource_dir() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "voice_studio_rust_bin_test_{}",
+            std::process::id()
+        ));
+        let bin_dir = temp_root.join("bin");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin_name = super::exe_filename("voice-studio-engine");
+        let fake_bin = bin_dir.join(&bin_name);
+        std::fs::write(&fake_bin, b"stub").unwrap();
+
+        let found = BackendState::resolve_rust_engine_bin_from(None, None, Some(&temp_root));
+        if std::env::var("VOICE_STUDIO_ENGINE_BACKEND")
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("python"))
+        {
+            assert!(found.is_none());
+        } else {
+            assert_eq!(found, Some(fake_bin));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
 
