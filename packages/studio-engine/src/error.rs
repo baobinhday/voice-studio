@@ -25,18 +25,30 @@ pub enum AppError {
     Conflict(String),
 
     #[error("{0}")]
+    PayloadTooLarge(String),
+
+    #[error("missing required dependencies")]
+    FailedDependency(serde_json::Value),
+
+    #[error("{0}")]
+    ClientClosed(String),
+
+    #[error("{0}")]
     Internal(String),
 }
 
 impl AppError {
     #[must_use]
-    pub const fn status_code(&self) -> StatusCode {
+    pub fn status_code(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::FailedDependency(_) => StatusCode::FAILED_DEPENDENCY,
+            Self::ClientClosed(_) => StatusCode::from_u16(499).unwrap_or(StatusCode::REQUEST_TIMEOUT),
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -45,7 +57,11 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status_code();
-        let body = Json(json!({ "detail": self.to_string() }));
+        let detail = match self {
+            Self::FailedDependency(val) => val,
+            other => json!(other.to_string()),
+        };
+        let body = Json(json!({ "detail": detail }));
         (status, body).into_response()
     }
 }

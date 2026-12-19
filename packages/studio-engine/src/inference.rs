@@ -40,6 +40,30 @@ pub struct SttPipelineRequest {
     pub priority: JobPriority,
 }
 
+/// Input parameters for [`synthesize_to_wav_unlocked`].
+pub struct SynthesizeWavParams {
+    pub model_id_or_repo: Option<String>,
+    pub text: String,
+    pub voice_id_or_name: Option<String>,
+    pub speed: f32,
+    pub language: Option<String>,
+    pub extra_params: Value,
+    pub output_path: PathBuf,
+    pub record_history: bool,
+    pub job_id: Option<String>,
+    pub report_progress: bool,
+    pub voice_anchor_path: Option<PathBuf>,
+}
+
+/// Result metadata produced by [`synthesize_to_wav_unlocked`].
+pub struct SynthesizeWavOutcome {
+    pub generation_id: Option<String>,
+    pub sample_rate: u32,
+    pub duration_sec: f64,
+    pub chunks_count: usize,
+    pub output_path: PathBuf,
+}
+
 /// Resolve an installed model by UUID, Hugging Face repo ID, or latest model for `task_type`.
 pub async fn resolve_model(
     state: &AppState,
@@ -72,7 +96,8 @@ pub async fn resolve_driver(state: &AppState, model: &ModelRow) -> Result<Driver
         .ok_or_else(|| AppError::NotFound(format!("Driver '{}' not found", model.driver_id)))
 }
 
-async fn resolve_voice(
+/// Resolve a voice reference (`default`, `preset:...`, cloned profile UUID/name, or preset row).
+pub async fn resolve_voice_reference(
     state: &AppState,
     voice_id_or_name: Option<&str>,
 ) -> Result<(Option<VoiceProfileRow>, Option<VoiceSampleRow>, Option<String>, Option<String>), AppError> {
@@ -142,6 +167,17 @@ pub async fn acquire_driver_worker(
     driver: &DriverSpec,
     task_type: &str,
 ) -> Result<Arc<WorkerProcess>, AppError> {
+    acquire_driver_worker_opts(state, model, driver, task_type, task_type == "music").await
+}
+
+/// Acquire a warm worker with explicit `exclusive` slot control.
+pub async fn acquire_driver_worker_opts(
+    state: &AppState,
+    model: &ModelRow,
+    driver: &DriverSpec,
+    task_type: &str,
+    exclusive: bool,
+) -> Result<Arc<WorkerProcess>, AppError> {
     if let Some(warm) = state.pool.get_loaded_worker(&model.id).await {
         return Ok(warm);
     }
@@ -173,7 +209,7 @@ pub async fn acquire_driver_worker(
                 runtime_kind: "native".to_string(),
                 pinned,
                 config: load_config.clone(),
-                exclusive: task_type == "music",
+                exclusive,
                 estimated_ram_bytes: model.size_bytes.max(0) as u64,
                 env: env.clone(),
             })
@@ -217,7 +253,7 @@ pub async fn acquire_driver_worker(
             runtime_kind: "python".to_string(),
             pinned: false,
             config: load_config,
-            exclusive: task_type == "music",
+            exclusive,
             estimated_ram_bytes: model.size_bytes.max(0) as u64,
             env,
         })
@@ -265,25 +301,28 @@ fn make_notification_callback(
     })
 }
 
-/// Queue and execute a TTS synthesis pipeline through the PriorityJobQueue.
-pub async fn run_tts_pipeline(
+/// Synthesize text directly to `params.output_path` without enqueueing onto `PriorityJobQueue`.
+///
+/// Must only be called from inside an already-queued worker closure (or single-shot pipeline)
+/// to avoid deadlocking the serialized job queue.
+pub async fn synthesize_to_wav_unlocked(
     state: Arc<AppState>,
-    req: TtsPipelineRequest,
-) -> Result<Value, AppError> {
-    let text = req.text.trim().to_string();
+    params: SynthesizeWavParams,
+) -> Result<SynthesizeWavOutcome, AppError> {
+    let text = params.text.trim().to_string();
     if text.is_empty() {
         return Err(AppError::BadRequest("text cannot be empty".into()));
     }
     let (voice_profile, voice_sample, preset_id, preset_model_id) =
-        resolve_voice(&state, req.voice_id_or_name.as_deref()).await?;
+        resolve_voice_reference(&state, params.voice_id_or_name.as_deref()).await?;
 
     let effective_model_ref = preset_model_id
         .as_deref()
-        .or(req.model_id_or_repo.as_deref());
+        .or(params.model_id_or_repo.as_deref());
     let model = resolve_model(&state, effective_model_ref, "tts").await?;
     let driver = resolve_driver(&state, &model).await?;
 
-    let mut extra_map = req.extra_params.as_object().cloned().unwrap_or_default();
+    let mut extra_map = params.extra_params.as_object().cloned().unwrap_or_default();
     let sentence_pause = extra_map
         .remove("sentence_pause_sec")
         .and_then(|v| v.as_f64())
@@ -297,7 +336,9 @@ pub async fn run_tts_pipeline(
     extra_map.remove("lock_default_voice");
 
     if let Some(pid) = preset_id {
-        extra_map.entry("preset_voice_id".to_string()).or_insert(json!(pid));
+        extra_map
+            .entry("preset_voice_id".to_string())
+            .or_insert(json!(pid));
     }
     if voice_sample.is_none()
         && let Some(ref vp) = voice_profile
@@ -316,145 +357,222 @@ pub async fn run_tts_pipeline(
         ));
     }
 
-    let speed = req.speed.clamp(0.5, 2.0);
-    let lang = req
+    let speed = params.speed.clamp(0.5, 2.0);
+    let lang = params
         .language
         .filter(|l| !l.trim().is_empty() && !l.eq_ignore_ascii_case("auto"));
-    let ref_audio_path = voice_sample.as_ref().map(|s| s.audio_path.clone());
+    let ref_audio_path = voice_sample
+        .as_ref()
+        .map(|s| s.audio_path.clone())
+        .or_else(|| {
+            params
+                .voice_anchor_path
+                .as_ref()
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().to_string())
+        });
     let ref_text = voice_sample.as_ref().map(|s| s.transcript.clone());
     let voice_id_for_db = voice_profile.as_ref().map(|p| p.id.clone());
-    let record_history = req.record_history;
-    let st_for_job = state.clone();
+
+    let outputs_dir = state.settings.read().await.outputs_dir();
+    if let Some(parent) = params.output_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::create_dir_all(&outputs_dir)?;
+
+    let job_id = params.job_id.unwrap_or_default();
+    let mut worker = acquire_driver_worker(&state, &model, &driver, "tts").await?;
+    let total = segments.len();
+    let mut chunk_files: Vec<(PathBuf, f64)> = Vec::with_capacity(total);
+
+    let exec_res: Result<(u32, f64), AppError> = async {
+        for (idx, seg) in segments.iter().enumerate() {
+            if !job_id.is_empty() && state.queue.is_cancelled(&job_id).await {
+                return Err(AppError::ClientClosed("TTS generation cancelled".into()));
+            }
+            let chunk_path = outputs_dir.join(format!(
+                ".chunk_{}_{}.wav",
+                &Uuid::new_v4().simple().to_string()[..10],
+                idx
+            ));
+            let cb = if params.report_progress && !job_id.is_empty() {
+                let mut meta = Map::new();
+                meta.insert("recycling".to_string(), json!(false));
+                Some(make_notification_callback(
+                    state.clone(),
+                    job_id.clone(),
+                    idx,
+                    total,
+                    meta,
+                ))
+            } else {
+                None
+            };
+            let rpc_params = json!({
+                "text": seg.text,
+                "output_path": chunk_path.to_string_lossy(),
+                "voice_sample_path": ref_audio_path,
+                "reference_text": ref_text,
+                "language": lang,
+                "speed": speed,
+                "extra_params": extra_map,
+            });
+            worker
+                .call("synthesize", rpc_params, Duration::from_secs(300), cb)
+                .await?;
+            chunk_files.push((chunk_path, seg.pause_after_sec));
+
+            if params.report_progress && !job_id.is_empty() {
+                state
+                    .queue
+                    .update_progress(
+                        &job_id,
+                        (idx + 1) as f64 / total as f64,
+                        Some(json!({
+                            "chunk": idx + 1,
+                            "total_chunks": total,
+                            "recycling": false,
+                        })),
+                    )
+                    .await;
+            }
+
+            if idx + 1 < total
+                && state
+                    .pool
+                    .record_chunk_and_should_recycle(&model.id, 50, 85.0, None)
+                    .await
+            {
+                let _ = state.pool.unload_model(&model.id).await;
+                worker = acquire_driver_worker(&state, &model, &driver, "tts").await?;
+            }
+        }
+        stitch_wav_files(&chunk_files, &params.output_path)
+    }
+    .await;
+
+    let first_chunk_for_anchor = chunk_files.first().map(|(p, _)| p.clone());
+    if exec_res.is_ok()
+        && voice_sample.is_none()
+        && let Some(anchor_dst) = params.voice_anchor_path.as_ref()
+        && !anchor_dst.is_file()
+        && let Some(src_chunk) = first_chunk_for_anchor
+    {
+        let _ = fs::copy(src_chunk, anchor_dst);
+    }
+
+    for (path, _) in &chunk_files {
+        let _ = fs::remove_file(path);
+    }
+    let (sample_rate, duration_sec) = match exec_res {
+        Ok(meta) => meta,
+        Err(err) => {
+            let _ = fs::remove_file(&params.output_path);
+            return Err(err);
+        }
+    };
+
+    let generation_id = if params.record_history {
+        let params_json =
+            serde_json::to_string(&json!({ "speed": speed })).unwrap_or_else(|_| "{}".to_string());
+        let rec = state
+            .db
+            .insert_generation(
+                Some(&model.id),
+                voice_id_for_db.as_deref(),
+                &text,
+                &params.output_path.to_string_lossy(),
+                sample_rate,
+                duration_sec,
+                &params_json,
+            )
+            .await?;
+        Some(rec.id)
+    } else {
+        None
+    };
+
+    Ok(SynthesizeWavOutcome {
+        generation_id,
+        sample_rate,
+        duration_sec,
+        chunks_count: total,
+        output_path: params.output_path,
+    })
+}
+
+/// Queue and execute a TTS synthesis pipeline through the PriorityJobQueue.
+pub async fn run_tts_pipeline(
+    state: Arc<AppState>,
+    req: TtsPipelineRequest,
+) -> Result<Value, AppError> {
+    let text = req.text.trim().to_string();
+    if text.is_empty() {
+        return Err(AppError::BadRequest("text cannot be empty".into()));
+    }
+    let (_, _, _, preset_model_id) =
+        resolve_voice_reference(&state, req.voice_id_or_name.as_deref()).await?;
+    let effective_model_ref = preset_model_id
+        .as_deref()
+        .or(req.model_id_or_repo.as_deref());
+    let model = resolve_model(&state, effective_model_ref, "tts").await?;
     let model_id_for_job = model.id.clone();
 
+    let st_for_job = state.clone();
     let job_id_slot = Arc::new(tokio::sync::RwLock::new(String::new()));
     let job_id_read = job_id_slot.clone();
 
     let (job_state, rx) = state
         .queue
-        .submit("tts_generate", req.priority, json!({"model_id": model_id_for_job}), move || async move {
-            let job_id = job_id_read.read().await.clone();
-            let outputs_dir = st_for_job.settings.read().await.outputs_dir();
-            fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
-            let target_path = outputs_dir.join(format!("tts_{}.wav", &Uuid::new_v4().simple().to_string()[..12]));
+        .submit(
+            "tts_generate",
+            req.priority,
+            json!({"model_id": model_id_for_job}),
+            move || async move {
+                let job_id = job_id_read.read().await.clone();
+                let outputs_dir = st_for_job.settings.read().await.outputs_dir();
+                fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
+                let target_path = outputs_dir.join(format!(
+                    "tts_{}.wav",
+                    &Uuid::new_v4().simple().to_string()[..12]
+                ));
 
-            let mut worker = acquire_driver_worker(&st_for_job, &model, &driver, "tts")
+                let outcome = synthesize_to_wav_unlocked(
+                    st_for_job,
+                    SynthesizeWavParams {
+                        model_id_or_repo: req.model_id_or_repo,
+                        text,
+                        voice_id_or_name: req.voice_id_or_name,
+                        speed: req.speed,
+                        language: req.language,
+                        extra_params: req.extra_params,
+                        output_path: target_path,
+                        record_history: req.record_history,
+                        job_id: if job_id.is_empty() { None } else { Some(job_id) },
+                        report_progress: true,
+                        voice_anchor_path: None,
+                    },
+                )
                 .await
                 .map_err(|e| e.to_string())?;
-            let total = segments.len();
-            let mut chunk_files: Vec<(PathBuf, f64)> = Vec::with_capacity(total);
 
-            let exec_res: Result<(u32, f64), String> = async {
-                for (idx, seg) in segments.iter().enumerate() {
-                    if !job_id.is_empty() && st_for_job.queue.is_cancelled(&job_id).await {
-                        return Err("TTS generation cancelled".to_string());
-                    }
-                    let chunk_path = outputs_dir.join(format!(
-                        ".chunk_{}_{}.wav",
-                        &Uuid::new_v4().simple().to_string()[..10],
-                        idx
-                    ));
-                    let mut meta = Map::new();
-                    meta.insert("recycling".to_string(), json!(false));
-                    let cb = make_notification_callback(
-                        st_for_job.clone(),
-                        job_id.clone(),
-                        idx,
-                        total,
-                        meta,
-                    );
-                    let params = json!({
-                        "text": seg.text,
-                        "output_path": chunk_path.to_string_lossy(),
-                        "voice_sample_path": ref_audio_path,
-                        "reference_text": ref_text,
-                        "language": lang,
-                        "speed": speed,
-                        "extra_params": extra_map,
-                    });
-                    worker
-                        .call("synthesize", params, Duration::from_secs(300), Some(cb))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    chunk_files.push((chunk_path, seg.pause_after_sec));
-
-                    if !job_id.is_empty() {
-                        st_for_job
-                            .queue
-                            .update_progress(
-                                &job_id,
-                                (idx + 1) as f64 / total as f64,
-                                Some(json!({
-                                    "chunk": idx + 1,
-                                    "total_chunks": total,
-                                    "recycling": false,
-                                })),
-                            )
-                            .await;
-                    }
-
-                    if idx + 1 < total
-                        && st_for_job
-                            .pool
-                            .record_chunk_and_should_recycle(&model.id, 50, 85.0, None)
-                            .await
-                    {
-                        let _ = st_for_job.pool.unload_model(&model.id).await;
-                        worker = acquire_driver_worker(&st_for_job, &model, &driver, "tts")
-                            .await
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-                stitch_wav_files(&chunk_files, &target_path).map_err(|e| e.to_string())
-            }
-            .await;
-
-            for (path, _) in &chunk_files {
-                let _ = fs::remove_file(path);
-            }
-            let (sample_rate, duration_sec) = match exec_res {
-                Ok(meta) => meta,
-                Err(err) => {
-                    let _ = fs::remove_file(&target_path);
-                    return Err(err);
-                }
-            };
-
-            let generation_id = if record_history {
-                let params_json = serde_json::to_string(&json!({ "speed": speed })).unwrap_or_else(|_| "{}".to_string());
-                let rec = st_for_job
-                    .db
-                    .insert_generation(
-                        Some(&model.id),
-                        voice_id_for_db.as_deref(),
-                        &text,
-                        &target_path.to_string_lossy(),
-                        sample_rate,
-                        duration_sec,
-                        &params_json,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Some(rec.id)
-            } else {
-                None
-            };
-
-            let filename = target_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("output.wav")
-                .to_string();
-            Ok(json!({
-                "generation_id": generation_id,
-                "filename": filename,
-                "audio_path": target_path.to_string_lossy(),
-                "audio_url": format!("/api/v1/outputs/{filename}"),
-                "sample_rate": sample_rate,
-                "duration_sec": duration_sec,
-                "chunks_count": total,
-            }))
-        })
+                let filename = outcome
+                    .output_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("output.wav")
+                    .to_string();
+                Ok(json!({
+                    "generation_id": outcome.generation_id,
+                    "filename": filename,
+                    "audio_path": outcome.output_path.to_string_lossy(),
+                    "audio_url": format!("/api/v1/outputs/{filename}"),
+                    "sample_rate": outcome.sample_rate,
+                    "duration_sec": outcome.duration_sec,
+                    "chunks_count": outcome.chunks_count,
+                }))
+            },
+        )
         .await;
 
     *job_id_slot.write().await = job_state.id.clone();

@@ -7,6 +7,7 @@ pub mod events;
 pub mod hardware;
 pub mod inference;
 pub mod media;
+pub mod media_production;
 pub mod queue;
 pub mod routes;
 pub mod security;
@@ -59,6 +60,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::voices::router())
         .merge(routes::inference::router())
         .merge(routes::openai::router())
+        .merge(routes::timeline::router())
+        .merge(routes::production::router())
+        .merge(routes::music::router())
+        .merge(routes::mcp::router())
         .layer(middleware::from_fn_with_state(sec_state, security_middleware))
         .layer(cors)
         .with_state(state)

@@ -123,6 +123,124 @@ pub struct VoiceProfilePatch {
     pub is_default: Option<bool>,
 }
 
+/// Row from `projects` table.
+#[derive(Debug, Clone)]
+pub struct ProjectRow {
+    pub id: String,
+    pub name: String,
+    pub project_type: String,
+    pub metadata_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Row from `timeline_tracks` table.
+#[derive(Debug, Clone)]
+pub struct TimelineTrackRow {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub track_type: String,
+    pub order_index: i64,
+    pub gain_db: f64,
+    pub pan: f64,
+    pub muted: bool,
+    pub solo: bool,
+}
+
+/// Row from `timeline_clips` table.
+#[derive(Debug, Clone)]
+pub struct TimelineClipRow {
+    pub id: String,
+    pub track_id: String,
+    pub generation_id: Option<String>,
+    pub label: String,
+    pub audio_path: String,
+    pub start_sec: f64,
+    pub offset_sec: f64,
+    pub duration_sec: f64,
+    pub fade_in_sec: f64,
+    pub fade_out_sec: f64,
+    pub gain_db: f64,
+}
+
+/// Input spec for replacing a track inside `replace_project_tracks`.
+#[derive(Debug, Clone)]
+pub struct NewTimelineTrack {
+    pub id: Option<String>,
+    pub name: String,
+    pub track_type: String,
+    pub gain_db: f64,
+    pub pan: f64,
+    pub muted: bool,
+    pub solo: bool,
+    pub clips: Vec<NewTimelineClip>,
+}
+
+/// Input spec for replacing a clip inside `replace_project_tracks`.
+#[derive(Debug, Clone)]
+pub struct NewTimelineClip {
+    pub id: Option<String>,
+    pub generation_id: Option<String>,
+    pub label: String,
+    pub audio_path: String,
+    pub start_sec: f64,
+    pub offset_sec: f64,
+    pub duration_sec: f64,
+    pub fade_in_sec: f64,
+    pub fade_out_sec: f64,
+    pub gain_db: f64,
+}
+
+/// Row from `music_tracks` table.
+#[derive(Debug, Clone)]
+pub struct MusicTrackRow {
+    pub id: String,
+    pub title: String,
+    pub mode: String,
+    pub parent_track_id: Option<String>,
+    pub model_id: Option<String>,
+    pub voice_id: Option<String>,
+    pub prompt: String,
+    pub lyrics: String,
+    pub style_tags: String,
+    pub instrumental: bool,
+    pub language: Option<String>,
+    pub bpm: Option<i64>,
+    pub musical_key: Option<String>,
+    pub duration_sec: f64,
+    pub sample_rate: i64,
+    pub seed: Option<i64>,
+    pub audio_path: String,
+    pub stems_json: String,
+    pub params_json: String,
+    pub created_at: String,
+}
+
+/// Input parameters for inserting a `music_tracks` row.
+#[derive(Debug, Clone)]
+pub struct NewMusicTrack<'a> {
+    pub id: Option<&'a str>,
+    pub title: &'a str,
+    pub mode: &'a str,
+    pub parent_track_id: Option<&'a str>,
+    pub model_id: Option<&'a str>,
+    pub voice_id: Option<&'a str>,
+    pub prompt: &'a str,
+    pub lyrics: &'a str,
+    pub style_tags: &'a str,
+    pub instrumental: bool,
+    pub language: Option<&'a str>,
+    pub bpm: Option<i64>,
+    pub musical_key: Option<&'a str>,
+    pub duration_sec: f64,
+    pub sample_rate: i64,
+    pub seed: Option<i64>,
+    pub audio_path: &'a str,
+    pub stems_json: &'a str,
+    pub params_json: &'a str,
+}
+
 const SCHEMA_STATEMENTS: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS models (
         id VARCHAR(36) PRIMARY KEY,
@@ -916,6 +1034,380 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(Some(audio_path))
+    }
+
+    fn map_project_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectRow, AppError> {
+        Ok(ProjectRow {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            project_type: row.try_get("project_type")?,
+            metadata_json: row.try_get("metadata_json")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+
+    fn map_track_row(row: &sqlx::sqlite::SqliteRow) -> Result<TimelineTrackRow, AppError> {
+        Ok(TimelineTrackRow {
+            id: row.try_get("id")?,
+            project_id: row.try_get("project_id")?,
+            name: row.try_get("name")?,
+            track_type: row.try_get("track_type")?,
+            order_index: row.try_get("order_index")?,
+            gain_db: row.try_get("gain_db")?,
+            pan: row.try_get("pan")?,
+            muted: row.try_get("muted")?,
+            solo: row.try_get("solo")?,
+        })
+    }
+
+    fn map_clip_row(row: &sqlx::sqlite::SqliteRow) -> Result<TimelineClipRow, AppError> {
+        Ok(TimelineClipRow {
+            id: row.try_get("id")?,
+            track_id: row.try_get("track_id")?,
+            generation_id: row.try_get("generation_id")?,
+            label: row.try_get("label")?,
+            audio_path: row.try_get("audio_path")?,
+            start_sec: row.try_get("start_sec")?,
+            offset_sec: row.try_get("offset_sec")?,
+            duration_sec: row.try_get("duration_sec")?,
+            fade_in_sec: row.try_get("fade_in_sec")?,
+            fade_out_sec: row.try_get("fade_out_sec")?,
+            gain_db: row.try_get("gain_db")?,
+        })
+    }
+
+    fn map_music_track_row(row: &sqlx::sqlite::SqliteRow) -> Result<MusicTrackRow, AppError> {
+        Ok(MusicTrackRow {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            mode: row.try_get("mode")?,
+            parent_track_id: row.try_get("parent_track_id")?,
+            model_id: row.try_get("model_id")?,
+            voice_id: row.try_get("voice_id")?,
+            prompt: row.try_get("prompt")?,
+            lyrics: row.try_get("lyrics")?,
+            style_tags: row.try_get("style_tags")?,
+            instrumental: row.try_get("instrumental")?,
+            language: row.try_get("language")?,
+            bpm: row.try_get("bpm")?,
+            musical_key: row.try_get("musical_key")?,
+            duration_sec: row.try_get("duration_sec")?,
+            sample_rate: row.try_get("sample_rate")?,
+            seed: row.try_get("seed")?,
+            audio_path: row.try_get("audio_path")?,
+            stems_json: row.try_get("stems_json")?,
+            params_json: row.try_get("params_json")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+
+    /// List all timeline projects ordered by most recently updated.
+    pub async fn list_projects(&self) -> Result<Vec<ProjectRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, name, project_type, metadata_json, created_at, updated_at
+             FROM projects ORDER BY updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_project_row).collect()
+    }
+
+    /// Fetch a single timeline project by ID.
+    pub async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, name, project_type, metadata_json, created_at, updated_at
+             FROM projects WHERE id = ?1",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_project_row).transpose()
+    }
+
+    /// Create a timeline project with default Voice 1 and Background Music tracks.
+    pub async fn create_project(
+        &self,
+        name: &str,
+        project_type: &str,
+    ) -> Result<ProjectRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let voice_track_id = Uuid::new_v4().to_string();
+        let bgm_track_id = Uuid::new_v4().to_string();
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO projects (id, name, project_type, metadata_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(project_type)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO timeline_tracks
+             (id, project_id, name, track_type, order_index, gain_db, pan, muted, solo)
+             VALUES (?1, ?2, 'Voice 1', 'voice', 0, 0.0, 0.0, 0, 0)",
+        )
+        .bind(&voice_track_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO timeline_tracks
+             (id, project_id, name, track_type, order_index, gain_db, pan, muted, solo)
+             VALUES (?1, ?2, 'Background Music', 'bgm', 1, -6.0, 0.0, 0, 0)",
+        )
+        .bind(&bgm_track_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(ProjectRow {
+            id,
+            name: name.to_string(),
+            project_type: project_type.to_string(),
+            metadata_json: "{}".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// List ordered tracks for `project_id`.
+    pub async fn list_project_tracks(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TimelineTrackRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, name, track_type, order_index, gain_db, pan, muted, solo
+             FROM timeline_tracks WHERE project_id = ?1 ORDER BY order_index ASC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_track_row).collect()
+    }
+
+    /// List clips for `track_id` ordered by `start_sec`.
+    pub async fn list_clips_for_track(
+        &self,
+        track_id: &str,
+    ) -> Result<Vec<TimelineClipRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, track_id, generation_id, label, audio_path,
+                    start_sec, offset_sec, duration_sec, fade_in_sec, fade_out_sec, gain_db
+             FROM timeline_clips WHERE track_id = ?1 ORDER BY start_sec ASC",
+        )
+        .bind(track_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_clip_row).collect()
+    }
+
+    /// Atomically replace tracks and clips for a project (optionally renaming it).
+    pub async fn replace_project_tracks(
+        &self,
+        project_id: &str,
+        name: Option<&str>,
+        tracks: &[NewTimelineTrack],
+    ) -> Result<Option<ProjectRow>, AppError> {
+        let mut tx = self.pool.begin().await?;
+        let existing = sqlx::query(
+            "SELECT id, name, project_type, metadata_json, created_at, updated_at
+             FROM projects WHERE id = ?1",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(existing_row) = existing else {
+            return Ok(None);
+        };
+        let mut project = Self::map_project_row(&existing_row)?;
+        if let Some(new_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            project.name = new_name.to_string();
+        }
+        project.updated_at = Utc::now().to_rfc3339();
+
+        sqlx::query("UPDATE projects SET name = ?2, updated_at = ?3 WHERE id = ?1")
+            .bind(&project.id)
+            .bind(&project.name)
+            .bind(&project.updated_at)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("DELETE FROM timeline_tracks WHERE project_id = ?1")
+            .bind(&project.id)
+            .execute(&mut *tx)
+            .await?;
+
+        for (idx, tr) in tracks.iter().enumerate() {
+            let tid = tr
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
+            sqlx::query(
+                "INSERT INTO timeline_tracks
+                 (id, project_id, name, track_type, order_index, gain_db, pan, muted, solo)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )
+            .bind(&tid)
+            .bind(&project.id)
+            .bind(&tr.name)
+            .bind(&tr.track_type)
+            .bind(idx as i64)
+            .bind(tr.gain_db)
+            .bind(tr.pan)
+            .bind(tr.muted)
+            .bind(tr.solo)
+            .execute(&mut *tx)
+            .await?;
+
+            for clip in &tr.clips {
+                let cid = clip
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
+                sqlx::query(
+                    "INSERT INTO timeline_clips
+                     (id, track_id, generation_id, label, audio_path,
+                      start_sec, offset_sec, duration_sec, fade_in_sec, fade_out_sec, gain_db)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .bind(&cid)
+                .bind(&tid)
+                .bind(&clip.generation_id)
+                .bind(&clip.label)
+                .bind(&clip.audio_path)
+                .bind(clip.start_sec)
+                .bind(clip.offset_sec)
+                .bind(clip.duration_sec)
+                .bind(clip.fade_in_sec)
+                .bind(clip.fade_out_sec)
+                .bind(clip.gain_db)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(Some(project))
+    }
+
+    /// Delete a timeline project (cascades tracks and clips).
+    pub async fn delete_project(&self, project_id: &str) -> Result<bool, AppError> {
+        let res = sqlx::query("DELETE FROM projects WHERE id = ?1")
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// List saved Music Studio tracks ordered newest first.
+    pub async fn list_music_tracks(&self) -> Result<Vec<MusicTrackRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, title, mode, parent_track_id, model_id, voice_id, prompt, lyrics,
+                    style_tags, instrumental, language, bpm, musical_key, duration_sec,
+                    sample_rate, seed, audio_path, stems_json, params_json, created_at
+             FROM music_tracks ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_music_track_row).collect()
+    }
+
+    /// Fetch a single music track by ID.
+    pub async fn get_music_track(&self, track_id: &str) -> Result<Option<MusicTrackRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, title, mode, parent_track_id, model_id, voice_id, prompt, lyrics,
+                    style_tags, instrumental, language, bpm, musical_key, duration_sec,
+                    sample_rate, seed, audio_path, stems_json, params_json, created_at
+             FROM music_tracks WHERE id = ?1",
+        )
+        .bind(track_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_music_track_row).transpose()
+    }
+
+    /// Insert a new music track record.
+    pub async fn insert_music_track(
+        &self,
+        input: NewMusicTrack<'_>,
+    ) -> Result<MusicTrackRow, AppError> {
+        let id = input
+            .id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO music_tracks
+             (id, title, mode, parent_track_id, model_id, voice_id, prompt, lyrics, style_tags,
+              instrumental, language, bpm, musical_key, duration_sec, sample_rate, seed,
+              audio_path, stems_json, params_json, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+        )
+        .bind(&id)
+        .bind(input.title)
+        .bind(input.mode)
+        .bind(input.parent_track_id)
+        .bind(input.model_id)
+        .bind(input.voice_id)
+        .bind(input.prompt)
+        .bind(input.lyrics)
+        .bind(input.style_tags)
+        .bind(input.instrumental)
+        .bind(input.language)
+        .bind(input.bpm)
+        .bind(input.musical_key)
+        .bind(input.duration_sec)
+        .bind(input.sample_rate)
+        .bind(input.seed)
+        .bind(input.audio_path)
+        .bind(input.stems_json)
+        .bind(input.params_json)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await?;
+        self.get_music_track(&id)
+            .await?
+            .ok_or_else(|| AppError::Internal("failed to reload created music track".into()))
+    }
+
+    /// Update `stems_json` for an existing music track.
+    pub async fn update_music_track_stems(
+        &self,
+        track_id: &str,
+        stems_json: &str,
+    ) -> Result<Option<MusicTrackRow>, AppError> {
+        let res = sqlx::query("UPDATE music_tracks SET stems_json = ?2 WHERE id = ?1")
+            .bind(track_id)
+            .bind(stems_json)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_music_track(track_id).await
+    }
+
+    /// Delete a music track by ID.
+    pub async fn delete_music_track(&self, track_id: &str) -> Result<bool, AppError> {
+        let res = sqlx::query("DELETE FROM music_tracks WHERE id = ?1")
+            .bind(track_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// List all user table names in `studio.db`.
