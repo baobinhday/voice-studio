@@ -1,7 +1,9 @@
 id: kokoro
 name: Kokoro-82M Multilingual TTS
-version: "1.0.1"
+version: "1.0.2"
 task: tts
+runtime: hybrid
+native_binary: vs-worker-onnx
 python: "3.12"
 capabilities:
   voice_cloning: false
@@ -19,4 +21,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["hexgrad/Kokoro-82M*", "*kokoro*"]
+  repo_patterns: ["onnx-community/Kokoro*", "hexgrad/Kokoro-82M*", "*kokoro*"]

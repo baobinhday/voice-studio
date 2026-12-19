@@ -30,6 +30,7 @@ from app.workers.manager import (
 from app.workers.runtimes import (
     detect_local_model_format,
     is_format_compatible_with_native_binary,
+    resolve_espeak_ng_dylib,
     resolve_ort_dylib,
     verify_file_sha256,
 )
@@ -371,3 +372,58 @@ async def test_compiled_vs_worker_whisper_rpc_lifecycle(tmp_path: Path) -> None:
     finally:
         await worker.terminate()
     assert not worker.is_alive
+
+
+def test_espeak_ng_runtime_env_and_kokoro_hybrid_routing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    espeak_dir = cfg.runtimes_dir / "espeak-ng"
+    (espeak_dir / "espeak-ng-data").mkdir(parents=True)
+    lib_name = (
+        "espeak-ng.dll"
+        if sys.platform == "win32"
+        else ("libespeak-ng.dylib" if sys.platform == "darwin" else "libespeak-ng.so.1")
+    )
+    espeak_lib = espeak_dir / lib_name
+    espeak_lib.write_bytes(b"fake-espeak")
+
+    monkeypatch.delenv("ESPEAK_NG_DYLIB_PATH", raising=False)
+    monkeypatch.delenv("ESPEAK_NG_DATA_PATH", raising=False)
+    found_lib, found_data = resolve_espeak_ng_dylib(cfg)
+    assert found_lib == espeak_lib
+    assert found_data == espeak_dir
+
+    env = build_sanitized_env(cfg)
+    assert env["ESPEAK_NG_DYLIB_PATH"] == str(espeak_lib)
+    assert env["ESPEAK_NG_DATA_PATH"] == str(espeak_dir)
+
+    registry = load_driver_registry(cfg)
+    kokoro_drv = registry["kokoro"]
+    assert kokoro_drv.manifest.runtime == "hybrid"
+    assert kokoro_drv.manifest.native_binary == "vs-worker-onnx"
+
+    bin_name = "vs-worker-onnx.exe" if sys.platform == "win32" else "vs-worker-onnx"
+    fake_onnx_bin = _write_executable(cfg.runtimes_dir / "bin" / bin_name, FAKE_NATIVE_WORKER)
+    monkeypatch.setenv("VOICE_STUDIO_NATIVE_WORKERS_DIR", str(tmp_path / "empty_native"))
+
+    onnx_dir = tmp_path / "kokoro_onnx"
+    (onnx_dir / "onnx").mkdir(parents=True)
+    (onnx_dir / "onnx" / "model_quantized.onnx").write_bytes(b"onnx")
+    assert resolve_native_binary_for_driver(kokoro_drv, onnx_dir, cfg) == fake_onnx_bin
+
+    pt_dir = tmp_path / "kokoro_pt"
+    pt_dir.mkdir()
+    (pt_dir / "kokoro-v1_0.pth").write_bytes(b"pt")
+    assert resolve_native_binary_for_driver(kokoro_drv, pt_dir, cfg) is None
+
+    driver, _ = _select_driver(
+        "onnx-community/Kokoro-82M-v1.0-ONNX",
+        ["config.json", "onnx/model_quantized.onnx", "voices/af_heart.bin"],
+        ["text-to-speech", "onnx"],
+        {},
+        _test_hw(),
+    )
+    assert driver == "kokoro"

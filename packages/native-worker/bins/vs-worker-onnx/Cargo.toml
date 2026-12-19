@@ -9,12 +9,13 @@ name = "vs-worker-onnx"
 path = "src/main.rs"
 
 [dependencies]
+native-worker-g2p = { path = "../../crates/native-worker-g2p" }
 native-worker-rpc = { path = "../../crates/native-worker-rpc" }
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 serde.workspace = true
 serde_json.workspace = true
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
-unicode-normalization = "0.1"
+unicode-normalization.workspace = true
 
 [lints]
 workspace = true

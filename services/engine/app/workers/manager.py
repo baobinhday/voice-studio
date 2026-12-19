@@ -24,6 +24,7 @@ from ..media.audio_ops import subprocess_no_window_kwargs
 from .runtimes import (
     detect_local_model_format,
     is_format_compatible_with_native_binary,
+    resolve_espeak_ng_dylib,
     resolve_native_binary,
     resolve_ort_dylib,
 )
@@ -50,6 +51,8 @@ SAFE_ENV_KEYS = (
     "VOICE_STUDIO_RUNTIMES_DIR",
     "VOICE_STUDIO_NATIVE_WORKERS_DIR",
     "ORT_DYLIB_PATH",
+    "ESPEAK_NG_DYLIB_PATH",
+    "ESPEAK_NG_DATA_PATH",
     "UV_CACHE_DIR",
     "UV_PYTHON_INSTALL_DIR",
     "ZEROTTS_VOICES_HOME",
@@ -68,6 +71,11 @@ def build_sanitized_env(settings: Settings) -> dict[str, str]:
     ort_dylib = resolve_ort_dylib(settings)
     if ort_dylib is not None:
         env["ORT_DYLIB_PATH"] = str(ort_dylib)
+    espeak_lib, espeak_data = resolve_espeak_ng_dylib(settings)
+    if espeak_lib is not None:
+        env["ESPEAK_NG_DYLIB_PATH"] = str(espeak_lib)
+    if espeak_data is not None:
+        env["ESPEAK_NG_DATA_PATH"] = str(espeak_data)
     env["PYTHONUNBUFFERED"] = "1"
     env["TOKENIZERS_PARALLELISM"] = "false"
     env["OMP_NUM_THREADS"] = "4"
@@ -146,6 +154,10 @@ def resolve_native_binary_for_driver(
         fmt = detect_local_model_format(model_dir)
         if fmt != "unknown" and not is_format_compatible_with_native_binary(binary_name, fmt):
             return None
+        if fmt == "unknown" and driver.manifest.runtime == "hybrid":
+            return None
+    elif driver.manifest.runtime == "hybrid":
+        return None
     return binary_path
 
 

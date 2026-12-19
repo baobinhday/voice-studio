@@ -25,6 +25,7 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "pnnbao-ump/vieneu-tts-0.3b-q4-gguf": {"task": "tts", "driver": "vieneu-tts", "cloning": True},
     "pnnbao-ump/vieneu-tts-0.3b": {"task": "tts", "driver": "vieneu-tts", "cloning": True},
     "zeroweight-ai/zerotts": {"task": "tts", "driver": "zerotts", "cloning": False},
+    "onnx-community/kokoro-82m-v1.0-onnx": {"task": "tts", "driver": "kokoro", "cloning": False},
     "hexgrad/kokoro-82m": {"task": "tts", "driver": "kokoro", "cloning": False},
     "resembleai/chatterbox": {"task": "tts", "driver": "chatterbox", "cloning": True},
     "qwen/qwen3-tts-12hz-1.7b-customvoice": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
@@ -357,6 +358,8 @@ def _select_driver(
         and "omnivoice" not in candidates
     ):
         candidates.insert(0, "omnivoice")
+    elif "kokoro" in lowered_repo and not is_mlx and "kokoro" not in candidates:
+        candidates.insert(0, "kokoro")
     elif "f5-tts" in lowered_repo and not is_mlx and "f5-tts" not in candidates:
         candidates.insert(0, "f5-tts")
     elif (

@@ -166,6 +166,58 @@ def resolve_ort_dylib(settings: Settings) -> Path | None:
     return None
 
 
+def resolve_espeak_ng_dylib(settings: Settings) -> tuple[Path | None, Path | None]:
+    """Locate dynamic libespeak-ng shared library and optional espeak-ng-data parent directory."""
+    explicit_lib = os.environ.get("ESPEAK_NG_DYLIB_PATH", "").strip()
+    explicit_data = os.environ.get("ESPEAK_NG_DATA_PATH", "").strip()
+    data_path: Path | None = None
+    if explicit_data:
+        cand_data = Path(explicit_data).expanduser()
+        if cand_data.is_dir():
+            data_path = cand_data
+
+    if explicit_lib:
+        cand_lib = Path(explicit_lib).expanduser()
+        if cand_lib.is_file():
+            if data_path is None and (cand_lib.parent / "espeak-ng-data").is_dir():
+                data_path = cand_lib.parent
+            return cand_lib, data_path
+
+    if sys.platform == "darwin":
+        lib_names = ("libespeak-ng.dylib", "libespeak-ng.1.dylib")
+        os_paths = (
+            Path("/opt/homebrew/lib/libespeak-ng.dylib"),
+            Path("/usr/local/lib/libespeak-ng.dylib"),
+        )
+    elif sys.platform == "win32":
+        lib_names = ("espeak-ng.dll", "libespeak-ng.dll")
+        os_paths = (
+            Path(r"C:\Program Files\eSpeak NG\libespeak-ng.dll"),
+            Path(r"C:\Program Files\eSpeak NG\espeak-ng.dll"),
+        )
+    else:
+        lib_names = ("libespeak-ng.so.1", "libespeak-ng.so")
+        os_paths = (
+            Path("/usr/lib/x86_64-linux-gnu/libespeak-ng.so.1"),
+            Path("/usr/lib/aarch64-linux-gnu/libespeak-ng.so.1"),
+            Path("/usr/lib/libespeak-ng.so.1"),
+        )
+
+    espeak_dir = settings.runtimes_dir / "espeak-ng"
+    if espeak_dir.is_dir():
+        if data_path is None and (espeak_dir / "espeak-ng-data").is_dir():
+            data_path = espeak_dir
+        for name in lib_names:
+            cand = espeak_dir / name
+            if cand.is_file():
+                return cand, data_path
+
+    for cand in os_paths:
+        if cand.is_file():
+            return cand, data_path
+    return None, data_path
+
+
 def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
     """Stream-hash path with SHA-256 and compare in constant time."""
     expected = expected_sha256.strip().lower()

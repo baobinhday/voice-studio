@@ -1,6 +1,8 @@
-//! Specialized Rust native worker binary for ONNX TTS engines (`ZeroTTS`, future `Kokoro-ONNX`).
+//! Specialized Rust native worker binary for ONNX TTS engines (`ZeroTTS`, `Kokoro-ONNX`).
 
+mod kokoro;
 mod npy;
+mod ort_util;
 mod zerotts;
 
 use std::path::Path;
@@ -10,10 +12,16 @@ use native_worker_rpc::{
     WorkerError, run_stdio_worker,
 };
 
+use kokoro::{KokoroEngine, is_kokoro_model_dir};
 use zerotts::ZeroTtsEngine;
 
+enum OnnxEngine {
+    ZeroTts(Box<ZeroTtsEngine>),
+    Kokoro(KokoroEngine),
+}
+
 struct OnnxWorker {
-    engine: Option<ZeroTtsEngine>,
+    engine: Option<OnnxEngine>,
 }
 
 impl OnnxWorker {
@@ -26,8 +34,12 @@ impl NativeWorker for OnnxWorker {
     fn load(&mut self, params: &LoadParams) -> Result<(), WorkerError> {
         self.engine = None;
         let model_dir = Path::new(&params.model_dir);
-        let engine = ZeroTtsEngine::load(model_dir)?;
-        self.engine = Some(engine);
+        let loaded = if is_kokoro_model_dir(model_dir) {
+            OnnxEngine::Kokoro(KokoroEngine::load(model_dir)?)
+        } else {
+            OnnxEngine::ZeroTts(Box::new(ZeroTtsEngine::load(model_dir)?))
+        };
+        self.engine = Some(loaded);
         Ok(())
     }
 
@@ -36,15 +48,19 @@ impl NativeWorker for OnnxWorker {
         params: &SynthesisRequest,
         notifier: &mut NotificationSender<'_>,
     ) -> Result<SynthesisResult, WorkerError> {
-        let engine = self.engine.as_mut().ok_or(WorkerError::NotLoaded)?;
-        engine.synthesize(params, notifier)
+        match self.engine.as_mut() {
+            Some(OnnxEngine::ZeroTts(engine)) => engine.synthesize(params, notifier),
+            Some(OnnxEngine::Kokoro(engine)) => engine.synthesize(params, notifier),
+            None => Err(WorkerError::NotLoaded),
+        }
     }
 
     fn list_voices(&self) -> Result<Vec<VoiceInfo>, WorkerError> {
-        let Some(engine) = &self.engine else {
-            return Ok(Vec::new());
-        };
-        Ok(engine.list_voices())
+        match &self.engine {
+            Some(OnnxEngine::ZeroTts(engine)) => Ok(engine.list_voices()),
+            Some(OnnxEngine::Kokoro(engine)) => Ok(engine.list_voices()),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn unload(&mut self) {
