@@ -736,10 +736,12 @@ export function VoiceDesignPanel({ models, drivers, onSaved }: VoiceDesignPanelP
                   </div>
 
                   <Switch isSelected={cleanAudio} onChange={setCleanAudio}>
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <Label>{t("cloneCleanAudioLabel")}</Label>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      <Label>{t("cloneCleanAudioLabel")}</Label>
+                    </Switch.Content>
                   </Switch>
 
                   <Button
