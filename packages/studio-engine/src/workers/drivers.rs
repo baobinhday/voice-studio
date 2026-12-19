@@ -1,0 +1,385 @@
+//! Driver manifest registry, hybrid native routing, and isolated `uv` EnvProvisioner.
+
+use std::collections::{BTreeMap, HashMap};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+
+use crate::config::Settings;
+use crate::error::AppError;
+use crate::hardware::HardwareProfile;
+use crate::workers::runtimes::{
+    ModelFormat, detect_local_model_format, is_format_compatible_with_native_binary,
+    resolve_native_binary,
+};
+
+/// Capability flags declared inside `manifest.yaml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DriverCapabilities {
+    #[serde(default)]
+    pub voice_cloning: bool,
+    #[serde(default)]
+    pub voice_design: bool,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub emotions: Vec<String>,
+}
+
+/// Parsed driver/adapter `manifest.yaml` schema matching `voice_studio_sdk.AdapterManifest`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdapterManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    pub task: String,
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+    #[serde(default)]
+    pub native_binary: Option<String>,
+    #[serde(default = "default_python")]
+    pub python: String,
+    #[serde(default)]
+    pub capabilities: DriverCapabilities,
+    #[serde(default)]
+    pub hardware: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub hf_match: BTreeMap<String, serde_yaml::Value>,
+}
+
+fn default_version() -> String {
+    "1.0.0".to_string()
+}
+
+fn default_runtime() -> String {
+    "python".to_string()
+}
+
+fn default_python() -> String {
+    "3.12".to_string()
+}
+
+/// Resolved built-in driver or user adapter plugin on disk.
+#[derive(Debug, Clone)]
+pub struct DriverSpec {
+    pub manifest: AdapterManifest,
+    pub root_dir: PathBuf,
+    pub adapter_path: Option<PathBuf>,
+    pub is_builtin: bool,
+}
+
+/// Scan built-in `drivers_dir` and user `adapters_dir` for valid `manifest.yaml` definitions.
+#[must_use]
+pub fn load_driver_registry(settings: &Settings) -> HashMap<String, DriverSpec> {
+    let mut registry = HashMap::new();
+    let adapters_dir = settings.adapters_dir();
+    let sources = [(settings.drivers_dir.as_path(), true), (adapters_dir.as_path(), false)];
+
+    for (root, is_builtin) in sources {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for folder in dirs {
+            let manifest_file = folder.join("manifest.yaml");
+            let Ok(raw) = fs::read_to_string(&manifest_file) else {
+                continue;
+            };
+            let Ok(manifest) = serde_yaml::from_str::<AdapterManifest>(&raw) else {
+                continue;
+            };
+            let adapter_file = folder.join("adapter.py");
+            let has_adapter = adapter_file.is_file();
+            if manifest.runtime != "native" && !has_adapter {
+                continue;
+            }
+            registry.insert(
+                manifest.id.clone(),
+                DriverSpec {
+                    manifest,
+                    root_dir: folder,
+                    adapter_path: has_adapter.then_some(adapter_file),
+                    is_builtin,
+                },
+            );
+        }
+    }
+    registry
+}
+
+/// Return a compiled native worker binary path when `driver` supports native execution for `model_dir`.
+///
+/// For `runtime == "hybrid"`, requires an existing `model_dir` whose detected weight format
+/// matches `native_binary`, ensuring missing/unknown dirs stay on the Python fallback path.
+#[must_use]
+pub fn resolve_native_binary_for_driver(
+    driver: &DriverSpec,
+    model_dir: Option<&Path>,
+    settings: &Settings,
+) -> Option<PathBuf> {
+    if !matches!(driver.manifest.runtime.as_str(), "native" | "hybrid") {
+        return None;
+    }
+    let binary_name = driver.manifest.native_binary.as_deref()?.trim();
+    if binary_name.is_empty() {
+        return None;
+    }
+    let binary_path = resolve_native_binary(binary_name, settings)?;
+    match model_dir {
+        Some(dir) => {
+            let fmt = detect_local_model_format(dir);
+            if fmt != ModelFormat::Unknown && !is_format_compatible_with_native_binary(binary_name, fmt) {
+                return None;
+            }
+            if fmt == ModelFormat::Unknown && driver.manifest.runtime == "hybrid" {
+                return None;
+            }
+        }
+        None if driver.manifest.runtime == "hybrid" => return None,
+        None => {}
+    }
+    Some(binary_path)
+}
+
+/// Evaluate host compatibility, supported accelerators, and venv install readiness for a driver.
+#[must_use]
+pub fn evaluate_driver_host_status(
+    manifest: &AdapterManifest,
+    hardware: &HardwareProfile,
+    envs_dir: &Path,
+) -> (bool, bool, Vec<String>) {
+    let supported_accelerators = if manifest.hardware.is_empty() {
+        hardware.accelerators.clone()
+    } else {
+        let os_low = hardware.os.to_ascii_lowercase();
+        let arch_low = hardware.arch.to_ascii_lowercase();
+        let candidates = if os_low == "darwin" && matches!(arch_low.as_str(), "arm64" | "aarch64") {
+            manifest
+                .hardware
+                .get("darwin_arm64")
+                .or_else(|| manifest.hardware.get("darwin"))
+        } else if os_low == "darwin" {
+            manifest
+                .hardware
+                .get("darwin_x86_64")
+                .or_else(|| manifest.hardware.get("darwin"))
+        } else if os_low == "windows" {
+            manifest
+                .hardware
+                .get("win32")
+                .or_else(|| manifest.hardware.get("windows"))
+        } else {
+            manifest.hardware.get(&os_low)
+        };
+        let allowed: Vec<String> = candidates
+            .into_iter()
+            .flatten()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        hardware
+            .accelerators
+            .iter()
+            .filter(|acc| allowed.contains(&acc.to_ascii_lowercase()))
+            .cloned()
+            .collect()
+    };
+    let compatible = !supported_accelerators.is_empty();
+
+    let env_dir = envs_dir.join(&manifest.id);
+    let env_ready = [".provisioned", ".installed-version"].iter().any(|marker| {
+        fs::read_to_string(env_dir.join(marker))
+            .is_ok_and(|content| content.trim() == manifest.version)
+    });
+    (env_ready, compatible, supported_accelerators)
+}
+
+fn venv_python_path(venv_dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python")
+    }
+}
+
+fn resolve_uv_binary() -> Result<PathBuf, AppError> {
+    if let Ok(explicit) = env::var("VOICE_STUDIO_UV_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let uv_name = if cfg!(windows) { "uv.exe" } else { "uv" };
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let cand = dir.join(uv_name);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [".local/bin", ".cargo/bin"] {
+            let cand = home.join(rel).join(uv_name);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err(AppError::Internal(
+        "uv binary not found; install uv or set VOICE_STUDIO_UV_BIN".to_string(),
+    ))
+}
+
+async fn run_cmd(program: &Path, args: &[String]) -> Result<(), AppError> {
+    let output = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| AppError::Internal(format!("failed to execute {}: {e}", program.display())))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail = if stderr.len() > 1000 {
+            &stderr[stderr.len() - 1000..]
+        } else {
+            &stderr
+        };
+        return Err(AppError::Internal(format!(
+            "Command failed ({}): {}",
+            program.display(),
+            tail.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Manages isolated `uv` Python virtual environments for Tier-2 Python driver fallback.
+#[derive(Default)]
+pub struct EnvProvisioner {
+    locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+}
+
+impl EnvProvisioner {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    async fn lock_for(&self, env_id: &str) -> std::sync::Arc<Mutex<()>> {
+        let mut guard = self.locks.lock().await;
+        guard
+            .entry(env_id.to_string())
+            .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Return `true` if a compatible native binary exists or the isolated venv matches manifest version.
+    #[must_use]
+    pub fn is_env_ready(
+        &self,
+        driver: &DriverSpec,
+        model_dir: Option<&Path>,
+        settings: &Settings,
+    ) -> bool {
+        if resolve_native_binary_for_driver(driver, model_dir, settings).is_some() {
+            return true;
+        }
+        let venv_dir = settings.envs_dir().join(&driver.manifest.id);
+        let python_exe = venv_python_path(&venv_dir);
+        python_exe.is_file()
+            && fs::read_to_string(venv_dir.join(".provisioned"))
+                .is_ok_and(|content| content.trim() == driver.manifest.version)
+    }
+
+    /// Return native binary (skipping `uv venv`) or create/update the driver's isolated `uv` venv.
+    pub async fn ensure_env(
+        &self,
+        driver: &DriverSpec,
+        hardware: &HardwareProfile,
+        model_dir: Option<&Path>,
+        settings: &Settings,
+    ) -> Result<PathBuf, AppError> {
+        if let Some(native_bin) = resolve_native_binary_for_driver(driver, model_dir, settings) {
+            return Ok(native_bin);
+        }
+
+        let lock = self.lock_for(&driver.manifest.id).await;
+        let _guard = lock.lock().await;
+
+        let venv_dir = settings.envs_dir().join(&driver.manifest.id);
+        let python_exe = venv_python_path(&venv_dir);
+        let marker = venv_dir.join(".provisioned");
+        if python_exe.is_file()
+            && fs::read_to_string(&marker)
+                .is_ok_and(|content| content.trim() == driver.manifest.version)
+        {
+            return Ok(python_exe);
+        }
+
+        if venv_dir.exists() {
+            let _ = fs::remove_dir_all(&venv_dir);
+        }
+
+        let uv_bin = resolve_uv_binary()?;
+        run_cmd(
+            &uv_bin,
+            &[
+                "venv".to_string(),
+                venv_dir.to_string_lossy().into_owned(),
+                "--python".to_string(),
+                driver.manifest.python.clone(),
+            ],
+        )
+        .await?;
+
+        let mut packages: Vec<String> = driver
+            .manifest
+            .dependencies
+            .get("common")
+            .cloned()
+            .unwrap_or_default();
+        for acc in &hardware.accelerators {
+            if let Some(extra) = driver.manifest.dependencies.get(acc) {
+                packages.extend(extra.iter().cloned());
+                break;
+            }
+        }
+
+        let mut install_args = vec![
+            "pip".to_string(),
+            "install".to_string(),
+            "--python".to_string(),
+            python_exe.to_string_lossy().into_owned(),
+            "--upgrade".to_string(),
+        ];
+        if hardware.os != "darwin" {
+            if hardware.accelerators.iter().any(|a| a == "cuda") {
+                install_args.push("--extra-index-url".to_string());
+                install_args.push("https://download.pytorch.org/whl/cu124".to_string());
+            } else if hardware.accelerators.iter().any(|a| a == "rocm") {
+                install_args.push("--extra-index-url".to_string());
+                install_args.push("https://download.pytorch.org/whl/rocm6.2".to_string());
+            }
+        }
+        install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
+        install_args.extend(packages);
+
+        run_cmd(&uv_bin, &install_args).await?;
+        fs::write(&marker, &driver.manifest.version)?;
+        Ok(python_exe)
+    }
+}

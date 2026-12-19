@@ -11,7 +11,7 @@ use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
 use crate::queue::PriorityJobQueue;
 use crate::security::SecurityState;
-use crate::workers::ModelPool;
+use crate::workers::{EnvProvisioner, ModelPool};
 
 /// Shared state injected into all Axum HTTP route handlers.
 pub struct AppState {
@@ -23,5 +23,6 @@ pub struct AppState {
     pub event_bus: EventBus,
     pub queue: PriorityJobQueue,
     pub pool: ModelPool,
+    pub provisioner: EnvProvisioner,
     pub shutdown: Arc<Notify>,
 }

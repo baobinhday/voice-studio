@@ -1,6 +1,7 @@
 //! Smart Dual/Single-Slot LRU Model Pool with real RSS telemetry and pinned STT survival.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,9 +10,31 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use crate::error::AppError;
 use crate::events::EventBus;
 use crate::hardware::memory_snapshot;
 use crate::workers::process::WorkerProcess;
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Parameters for acquiring (or reusing) a warm worker inside [`ModelPool`].
+pub struct AcquireRequest {
+    pub model_id: String,
+    pub hf_repo_id: String,
+    pub task_type: String,
+    pub driver_id: String,
+    pub model_dir: String,
+    pub device: String,
+    pub python_exe: Option<PathBuf>,
+    pub adapter_path: Option<PathBuf>,
+    pub native_binary: Option<PathBuf>,
+    pub runtime_kind: String,
+    pub pinned: bool,
+    pub config: Value,
+    pub exclusive: bool,
+    pub estimated_ram_bytes: u64,
+    pub env: HashMap<String, String>,
+}
 
 /// Dual slot (`tts` + `stt` simultaneously) or Single slot (`shared` under < 16 GB RAM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -109,6 +132,236 @@ impl ModelPool {
 
     pub async fn set_idle_unload_sec(&self, seconds: u64) {
         self.inner.lock().await.idle_unload_sec = seconds;
+    }
+
+    /// Return live worker handle if `model_id` is currently warm in any slot.
+    pub async fn get_loaded_worker(&self, model_id: &str) -> Option<Arc<WorkerProcess>> {
+        let worker = {
+            let inner = self.inner.lock().await;
+            inner
+                .slots
+                .values()
+                .find(|s| s.model_id == model_id)
+                .map(|s| s.worker.clone())
+        }?;
+        worker.is_alive().await.then_some(worker)
+    }
+
+    /// Acquire a warm worker for `req`, spawning and loading it on a cache miss.
+    pub async fn acquire(&self, req: AcquireRequest) -> Result<Arc<WorkerProcess>, AppError> {
+        let evict_others = req.exclusive || req.task_type == "music";
+        let slot_key = {
+            let mode = self.inner.lock().await.slot_mode;
+            if mode == SlotMode::Single {
+                "shared".to_string()
+            } else {
+                req.task_type.clone()
+            }
+        };
+
+        let existing_match = {
+            let mut inner = self.inner.lock().await;
+            if let Some(slot) = inner.slots.get_mut(&slot_key)
+                && slot.model_id == req.model_id
+            {
+                slot.last_used_at = Instant::now();
+                if req.pinned {
+                    slot.pinned = true;
+                }
+                Some(slot.worker.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(worker) = existing_match
+            && worker.is_alive().await
+        {
+            if evict_others {
+                let others: Vec<LoadedSlot> = {
+                    let mut inner = self.inner.lock().await;
+                    let drop_keys: Vec<String> = inner
+                        .slots
+                        .keys()
+                        .filter(|k| *k != &slot_key)
+                        .cloned()
+                        .collect();
+                    drop_keys
+                        .into_iter()
+                        .filter_map(|k| inner.slots.remove(&k))
+                        .collect()
+                };
+                if !others.is_empty() {
+                    for s in others {
+                        evict_slot(s).await;
+                    }
+                    self.publish_status().await;
+                }
+            }
+            return Ok(worker);
+        }
+
+        // Evict existing slot occupant + pressure victims before spawning.
+        let victims = {
+            let mut inner = self.inner.lock().await;
+            let mut to_evict = Vec::new();
+            if let Some(old) = inner.slots.remove(&slot_key) {
+                to_evict.push(old);
+            }
+            if evict_others {
+                to_evict.extend(inner.slots.drain().map(|(_, s)| s));
+            } else if req.task_type != "music"
+                && let Some(music) = inner.slots.remove("music")
+            {
+                to_evict.push(music);
+            }
+            to_evict
+        };
+        let mut evicted_any = !victims.is_empty();
+        for victim in victims {
+            evict_slot(victim).await;
+        }
+
+        if !evict_others && req.estimated_ram_bytes > 0 {
+            let required = if matches!(req.task_type.as_str(), "stem" | "svc") {
+                (req.estimated_ram_bytes + 2 * GIB).max(8 * GIB)
+            } else {
+                req.estimated_ram_bytes + GIB
+            };
+            if self.evict_for_ram_pressure(&slot_key, required, 82.0).await {
+                evicted_any = true;
+            }
+        }
+
+        let effective_runtime = if req.native_binary.is_some() {
+            "native".to_string()
+        } else {
+            req.runtime_kind
+        };
+
+        let worker = if let Some(bin) = req.native_binary {
+            Arc::new(WorkerProcess::native(bin, req.env))
+        } else if let (Some(py), Some(adapter)) = (req.python_exe, req.adapter_path) {
+            Arc::new(WorkerProcess::python(py, adapter, req.env))
+        } else {
+            return Err(AppError::Internal(
+                "No native binary or Python adapter available for driver".to_string(),
+            ));
+        };
+
+        worker.start().await?;
+        let load_res = worker
+            .call(
+                "load",
+                json!({
+                    "model_dir": req.model_dir,
+                    "device": req.device,
+                    "config": req.config,
+                }),
+                Duration::from_secs(300),
+                None,
+            )
+            .await;
+
+        if let Err(err) = load_res {
+            worker.terminate().await;
+            if evicted_any {
+                self.publish_status().await;
+            }
+            return Err(err);
+        }
+
+        let now = Instant::now();
+        let replaced = self.inner.lock().await.slots.insert(
+            slot_key,
+            LoadedSlot {
+                model_id: req.model_id,
+                hf_repo_id: req.hf_repo_id,
+                task_type: req.task_type,
+                driver_id: req.driver_id,
+                worker: worker.clone(),
+                runtime_kind: effective_runtime,
+                pinned: req.pinned,
+                loaded_at: now,
+                last_used_at: now,
+                chunks_processed: 0,
+            },
+        );
+        if let Some(old) = replaced {
+            evict_slot(old).await;
+        }
+        self.publish_status().await;
+        Ok(worker)
+    }
+
+    async fn evict_for_ram_pressure(
+        &self,
+        keep_key: &str,
+        required_headroom: u64,
+        ram_percent_limit: f64,
+    ) -> bool {
+        let mut evicted_any = false;
+        let mut reclaimed = 0_u64;
+        loop {
+            let mem = memory_snapshot();
+            let projected_avail = mem.available_bytes.saturating_add(reclaimed);
+            let under_pct = mem.percent >= ram_percent_limit;
+            let under_headroom = required_headroom > 0 && projected_avail < required_headroom;
+            if !under_pct && !under_headroom {
+                break;
+            }
+            let victim = {
+                let mut inner = self.inner.lock().await;
+                let pick = inner
+                    .slots
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != keep_key)
+                    .min_by_key(|(_, s)| (s.pinned, s.last_used_at))
+                    .map(|(k, _)| k.clone());
+                pick.and_then(|k| inner.slots.remove(&k))
+            };
+            let Some(slot) = victim else {
+                break;
+            };
+            let rss = slot.worker.rss_bytes().await.max(1);
+            reclaimed = reclaimed.saturating_add(rss);
+            evict_slot(slot).await;
+            evicted_any = true;
+        }
+        evicted_any
+    }
+
+    /// Track a completed chunk and report whether the worker should be recycled.
+    pub async fn record_chunk_and_should_recycle(
+        &self,
+        model_id: &str,
+        max_chunks: u64,
+        ram_percent_limit: f64,
+        max_worker_rss_bytes: Option<u64>,
+    ) -> bool {
+        let info = {
+            let mut inner = self.inner.lock().await;
+            inner.slots.values_mut().find(|s| s.model_id == model_id).map(|s| {
+                s.chunks_processed += 1;
+                s.last_used_at = Instant::now();
+                (s.chunks_processed, s.runtime_kind.clone(), s.worker.clone())
+            })
+        };
+        let Some((chunks, runtime, worker)) = info else {
+            return false;
+        };
+        if let Some(ceiling) = max_worker_rss_bytes
+            && worker.rss_bytes().await >= ceiling
+        {
+            return true;
+        }
+        if runtime != "native" && chunks >= max_chunks {
+            return true;
+        }
+        if chunks >= 5 {
+            return memory_snapshot().percent >= ram_percent_limit;
+        }
+        false
     }
 
     /// Return snapshot matching Python `ModelPool.status()`.

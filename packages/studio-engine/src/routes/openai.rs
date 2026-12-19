@@ -1,0 +1,295 @@
+//! OpenAI-compatible audio endpoints (`/v1/models`, `/v1/audio/voices`, `/v1/audio/speech`, `/v1/audio/transcriptions`).
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Multipart, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::DateTime;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline, run_tts_pipeline};
+use crate::media::{
+    TranscriptSegment, convert_wav_to_format, format_segments_as_srt, format_segments_as_vtt,
+};
+use crate::state::AppState;
+
+/// Register OpenAI-compatible `/v1/*` routes.
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/v1/models", get(list_models))
+        .route("/v1/audio/voices", get(list_voices))
+        .route("/v1/audio/speech", post(audio_speech))
+        .route("/v1/audio/transcriptions", post(audio_transcriptions))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct VoicesQuery {
+    model: Option<String>,
+    #[serde(rename = "type", default = "default_voice_type")]
+    voice_type: String,
+}
+
+fn default_voice_type() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiSpeechRequest {
+    model: Option<String>,
+    input: String,
+    voice: Option<String>,
+    #[serde(default = "default_format")]
+    response_format: String,
+    #[serde(default = "default_speed")]
+    speed: f32,
+}
+
+fn default_format() -> String {
+    "mp3".to_string()
+}
+
+const fn default_speed() -> f32 {
+    1.0
+}
+
+fn mime_for_format(fmt: &str) -> &'static str {
+    match fmt {
+        "mp3" => "audio/mpeg",
+        "opus" => "audio/opus",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
+    let rows = state.db.list_models().await?;
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(|m| {
+            let created = DateTime::parse_from_rfc3339(&m.created_at)
+                .map(|dt| dt.timestamp())
+                .unwrap_or(0);
+            json!({
+                "id": m.hf_repo_id,
+                "object": "model",
+                "created": created,
+                "owned_by": "voice-studio",
+                "task_type": m.task_type,
+                "driver_id": m.driver_id,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "object": "list", "data": data })))
+}
+
+async fn list_voices(
+    Query(query): Query<VoicesQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, AppError> {
+    let model_id_filter = if let Some(ref model_ref) = query.model {
+        let trimmed = model_ref.trim();
+        if trimmed.is_empty() {
+            None
+        } else if let Some(m) = state.db.get_model(trimmed).await? {
+            Some(m.id)
+        } else if let Some(m) = state.db.get_model_by_repo(trimmed).await? {
+            Some(m.id)
+        } else {
+            Some(trimmed.to_string())
+        }
+    } else {
+        None
+    };
+
+    let rows = state
+        .db
+        .list_voice_profiles(Some(&query.voice_type), model_id_filter.as_deref())
+        .await?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "voice_type": p.voice_type,
+                "name": p.name,
+                "language": p.language,
+                "description": p.description,
+                "source_model_id": p.source_model_id,
+                "preset_voice_id": p.preset_voice_id,
+                "favorite": p.favorite,
+                "is_default": p.is_default,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "object": "list",
+        "voices": items,
+        "data": items,
+    })))
+}
+
+async fn audio_speech(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<OpenAiSpeechRequest>,
+) -> Result<Response, AppError> {
+    let fmt = payload.response_format.trim().to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm") {
+        return Err(AppError::BadRequest(format!(
+            "unsupported response_format: {fmt}"
+        )));
+    }
+    let res = run_tts_pipeline(
+        state.clone(),
+        TtsPipelineRequest {
+            model_id_or_repo: payload.model,
+            text: payload.input,
+            voice_id_or_name: payload.voice,
+            speed: payload.speed.clamp(0.5, 2.0),
+            language: None,
+            extra_params: json!({}),
+            priority: 1,
+            record_history: true,
+        },
+    )
+    .await?;
+
+    let wav_path_str = res
+        .get("audio_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::Internal("TTS pipeline did not return audio_path".into()))?;
+    let wav_path = Path::new(wav_path_str);
+
+    let bytes = if fmt == "wav" {
+        fs::read(wav_path)?
+    } else {
+        let outputs_dir = state.settings.read().await.outputs_dir();
+        let converted = outputs_dir.join(format!(
+            ".openai_{}.{}",
+            &Uuid::new_v4().simple().to_string()[..10],
+            fmt
+        ));
+        let conv_res = convert_wav_to_format(wav_path, &fmt, &converted).await;
+        let data = conv_res.and_then(|()| fs::read(&converted).map_err(AppError::from));
+        let _ = fs::remove_file(&converted);
+        data?
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime_for_format(&fmt))
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+async fn audio_transcriptions(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<Response, AppError> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut safe_name = "audio.wav".to_string();
+    let mut model: Option<String> = None;
+    let mut language: Option<String> = None;
+    let mut response_format = "json".to_string();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("invalid multipart form: {e}")))?
+    {
+        match field.name() {
+            Some("file") => {
+                if let Some(name) = field.file_name() {
+                    safe_name = Path::new(name)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("audio.wav")
+                        .to_string();
+                }
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("failed to read upload: {e}")))?;
+                file_bytes = Some(data.to_vec());
+            }
+            Some("model") => {
+                model = field.text().await.ok().filter(|s| !s.trim().is_empty());
+            }
+            Some("language") => {
+                language = field.text().await.ok().filter(|s| !s.trim().is_empty());
+            }
+            Some("response_format") => {
+                if let Ok(fmt) = field.text().await {
+                    response_format = fmt;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("missing 'file' field".into()))?;
+    let outputs_dir = state.settings.read().await.outputs_dir();
+    fs::create_dir_all(&outputs_dir)?;
+    let temp_audio = outputs_dir.join(format!(
+        "oa_stt_{}_{}",
+        &Uuid::new_v4().simple().to_string()[..12],
+        safe_name
+    ));
+    fs::write(&temp_audio, &bytes)?;
+
+    let res = run_stt_pipeline(
+        state,
+        SttPipelineRequest {
+            model_id_or_repo: model,
+            audio_path: temp_audio.clone(),
+            language,
+            task: "transcribe".to_string(),
+            priority: 0,
+        },
+    )
+    .await;
+    let _ = fs::remove_file(&temp_audio);
+    let raw = res?;
+
+    let fmt = response_format.trim().to_ascii_lowercase();
+    let text = raw.get("text").and_then(Value::as_str).unwrap_or("");
+    let segments: Vec<TranscriptSegment> = raw
+        .get("segments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| serde_json::from_value::<TranscriptSegment>(s.clone()).ok())
+        .collect();
+
+    let (content_type, body_text) = match fmt.as_str() {
+        "text" => ("text/plain; charset=utf-8", text.to_string()),
+        "srt" => ("text/plain; charset=utf-8", format_segments_as_srt(&segments)),
+        "vtt" => ("text/plain; charset=utf-8", format_segments_as_vtt(&segments)),
+        "verbose_json" => (
+            "application/json",
+            json!({
+                "text": text,
+                "language": raw.get("language").cloned().unwrap_or(Value::Null),
+                "segments": segments,
+            })
+            .to_string(),
+        ),
+        _ => ("application/json", json!({ "text": text }).to_string()),
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body_text))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}

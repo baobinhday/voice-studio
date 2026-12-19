@@ -23,6 +23,106 @@ pub struct ApiKeyRow {
     pub created_at: String,
 }
 
+/// Row from `models` table.
+#[derive(Debug, Clone)]
+pub struct ModelRow {
+    pub id: String,
+    pub hf_repo_id: String,
+    pub revision_sha: String,
+    pub task_type: String,
+    pub driver_id: String,
+    pub local_path: String,
+    pub size_bytes: i64,
+    pub trust_remote_code_approved: bool,
+    pub status: String,
+    pub metadata_json: String,
+    pub created_at: String,
+}
+
+/// Row from `voice_profiles` table.
+#[derive(Debug, Clone)]
+pub struct VoiceProfileRow {
+    pub id: String,
+    pub voice_type: String,
+    pub source_model_id: Option<String>,
+    pub preset_voice_id: Option<String>,
+    pub name: String,
+    pub language: String,
+    pub description: String,
+    pub default_model_id: Option<String>,
+    pub design_prompt: Option<String>,
+    pub tags_json: String,
+    pub gender: String,
+    pub age: String,
+    pub accent: String,
+    pub style: String,
+    pub favorite: bool,
+    pub is_default: bool,
+    pub is_customized: bool,
+    pub created_at: String,
+}
+
+/// Row from `voice_samples` table.
+#[derive(Debug, Clone)]
+pub struct VoiceSampleRow {
+    pub id: String,
+    pub voice_id: String,
+    pub audio_path: String,
+    pub transcript: String,
+    pub duration_sec: f64,
+}
+
+/// Row from `generations` table.
+#[derive(Debug, Clone)]
+pub struct GenerationRow {
+    pub id: String,
+    pub model_id: Option<String>,
+    pub voice_id: Option<String>,
+    pub text_input: String,
+    pub audio_path: String,
+    pub sample_rate: i64,
+    pub duration_sec: f64,
+    pub params_json: String,
+    pub created_at: String,
+}
+
+/// Input parameters for creating a `voice_profiles` row.
+#[derive(Debug, Clone)]
+pub struct NewVoiceProfile<'a> {
+    pub voice_type: &'a str,
+    pub source_model_id: Option<&'a str>,
+    pub preset_voice_id: Option<&'a str>,
+    pub name: &'a str,
+    pub language: &'a str,
+    pub description: &'a str,
+    pub default_model_id: Option<&'a str>,
+    pub design_prompt: Option<&'a str>,
+    pub tags_json: &'a str,
+    pub gender: &'a str,
+    pub age: &'a str,
+    pub accent: &'a str,
+    pub style: &'a str,
+    pub favorite: bool,
+    pub is_default: bool,
+}
+
+/// Optional fields updated on a `voice_profiles` row.
+#[derive(Debug, Clone, Default)]
+pub struct VoiceProfilePatch {
+    pub name: Option<String>,
+    pub language: Option<String>,
+    pub description: Option<String>,
+    pub default_model_id: Option<String>,
+    pub design_prompt: Option<String>,
+    pub tags_json: Option<String>,
+    pub gender: Option<String>,
+    pub age: Option<String>,
+    pub accent: Option<String>,
+    pub style: Option<String>,
+    pub favorite: Option<bool>,
+    pub is_default: Option<bool>,
+}
+
 const SCHEMA_STATEMENTS: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS models (
         id VARCHAR(36) PRIMARY KEY,
@@ -321,6 +421,501 @@ impl Database {
     pub async fn clear_generations(&self) -> Result<(), AppError> {
         sqlx::query("DELETE FROM generations").execute(&self.pool).await?;
         Ok(())
+    }
+
+    fn map_model_row(row: &sqlx::sqlite::SqliteRow) -> Result<ModelRow, AppError> {
+        Ok(ModelRow {
+            id: row.try_get("id")?,
+            hf_repo_id: row.try_get("hf_repo_id")?,
+            revision_sha: row.try_get("revision_sha")?,
+            task_type: row.try_get("task_type")?,
+            driver_id: row.try_get("driver_id")?,
+            local_path: row.try_get("local_path")?,
+            size_bytes: row.try_get("size_bytes")?,
+            trust_remote_code_approved: row.try_get("trust_remote_code_approved")?,
+            status: row.try_get("status")?,
+            metadata_json: row.try_get("metadata_json")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+
+    fn map_voice_row(row: &sqlx::sqlite::SqliteRow) -> Result<VoiceProfileRow, AppError> {
+        Ok(VoiceProfileRow {
+            id: row.try_get("id")?,
+            voice_type: row.try_get("voice_type")?,
+            source_model_id: row.try_get("source_model_id")?,
+            preset_voice_id: row.try_get("preset_voice_id")?,
+            name: row.try_get("name")?,
+            language: row.try_get("language")?,
+            description: row.try_get("description")?,
+            default_model_id: row.try_get("default_model_id")?,
+            design_prompt: row.try_get("design_prompt")?,
+            tags_json: row.try_get("tags_json")?,
+            gender: row.try_get("gender")?,
+            age: row.try_get("age")?,
+            accent: row.try_get("accent")?,
+            style: row.try_get("style")?,
+            favorite: row.try_get("favorite")?,
+            is_default: row.try_get("is_default")?,
+            is_customized: row.try_get("is_customized")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+
+    /// List all installed models newest first.
+    pub async fn list_models(&self) -> Result<Vec<ModelRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+             FROM models ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_model_row).collect()
+    }
+
+    /// Fetch a model record by primary key ID.
+    pub async fn get_model(&self, model_id: &str) -> Result<Option<ModelRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+             FROM models WHERE id = ?1",
+        )
+        .bind(model_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_model_row).transpose()
+    }
+
+    /// Fetch a model record by `hf_repo_id`.
+    pub async fn get_model_by_repo(&self, repo_id: &str) -> Result<Option<ModelRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+             FROM models WHERE hf_repo_id = ?1",
+        )
+        .bind(repo_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_model_row).transpose()
+    }
+
+    /// Fetch the most recently created model for `task_type`.
+    pub async fn get_latest_model_for_task(&self, task_type: &str) -> Result<Option<ModelRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+             FROM models WHERE task_type = ?1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(task_type)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_model_row).transpose()
+    }
+
+    /// Insert a model record (used by installers and tests).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_model(
+        &self,
+        hf_repo_id: &str,
+        revision_sha: &str,
+        task_type: &str,
+        driver_id: &str,
+        local_path: &str,
+        size_bytes: i64,
+        status: &str,
+    ) -> Result<ModelRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO models (id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                                 size_bytes, trust_remote_code_approved, status, metadata_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, '{}', ?9)",
+        )
+        .bind(&id)
+        .bind(hf_repo_id)
+        .bind(revision_sha)
+        .bind(task_type)
+        .bind(driver_id)
+        .bind(local_path)
+        .bind(size_bytes)
+        .bind(status)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(ModelRow {
+            id,
+            hf_repo_id: hf_repo_id.to_string(),
+            revision_sha: revision_sha.to_string(),
+            task_type: task_type.to_string(),
+            driver_id: driver_id.to_string(),
+            local_path: local_path.to_string(),
+            size_bytes,
+            trust_remote_code_approved: false,
+            status: status.to_string(),
+            metadata_json: "{}".to_string(),
+            created_at,
+        })
+    }
+
+    /// Delete a model record by ID, returning `true` when deleted.
+    pub async fn delete_model(&self, model_id: &str) -> Result<bool, AppError> {
+        let res = sqlx::query("DELETE FROM models WHERE id = ?1")
+            .bind(model_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// List voice profiles filtered optionally by `voice_type` (`all|cloned|preset`) and `source_model_id`.
+    pub async fn list_voice_profiles(
+        &self,
+        voice_type: Option<&str>,
+        source_model_id: Option<&str>,
+    ) -> Result<Vec<VoiceProfileRow>, AppError> {
+        let vt = voice_type.filter(|t| *t != "all" && !t.is_empty());
+        let rows = match (vt, source_model_id) {
+            (Some(t), Some(m)) => {
+                sqlx::query(
+                    "SELECT * FROM voice_profiles WHERE voice_type = ?1 AND source_model_id = ?2
+                     ORDER BY favorite DESC, is_default DESC, created_at DESC",
+                )
+                .bind(t)
+                .bind(m)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (Some(t), None) => {
+                sqlx::query(
+                    "SELECT * FROM voice_profiles WHERE voice_type = ?1
+                     ORDER BY favorite DESC, is_default DESC, created_at DESC",
+                )
+                .bind(t)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (None, Some(m)) => {
+                sqlx::query(
+                    "SELECT * FROM voice_profiles WHERE source_model_id = ?1
+                     ORDER BY favorite DESC, is_default DESC, created_at DESC",
+                )
+                .bind(m)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (None, None) => {
+                sqlx::query(
+                    "SELECT * FROM voice_profiles
+                     ORDER BY favorite DESC, is_default DESC, created_at DESC",
+                )
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        rows.iter().map(Self::map_voice_row).collect()
+    }
+
+    /// Fetch a voice profile by UUID.
+    pub async fn get_voice_profile(&self, voice_id: &str) -> Result<Option<VoiceProfileRow>, AppError> {
+        let row = sqlx::query("SELECT * FROM voice_profiles WHERE id = ?1")
+            .bind(voice_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(Self::map_voice_row).transpose()
+    }
+
+    /// Fetch a cloned voice profile by exact name.
+    pub async fn get_cloned_voice_by_name(&self, name: &str) -> Result<Option<VoiceProfileRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT * FROM voice_profiles WHERE voice_type = 'cloned' AND name = ?1 LIMIT 1",
+        )
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_voice_row).transpose()
+    }
+
+    /// Insert a new voice profile row.
+    pub async fn create_voice_profile(&self, input: NewVoiceProfile<'_>) -> Result<VoiceProfileRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO voice_profiles
+             (id, voice_type, source_model_id, preset_voice_id, name, language, description,
+              default_model_id, design_prompt, tags_json, gender, age, accent, style,
+              favorite, is_default, is_customized, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,0,?17)",
+        )
+        .bind(&id)
+        .bind(input.voice_type)
+        .bind(input.source_model_id)
+        .bind(input.preset_voice_id)
+        .bind(input.name)
+        .bind(input.language)
+        .bind(input.description)
+        .bind(input.default_model_id)
+        .bind(input.design_prompt)
+        .bind(input.tags_json)
+        .bind(input.gender)
+        .bind(input.age)
+        .bind(input.accent)
+        .bind(input.style)
+        .bind(input.favorite)
+        .bind(input.is_default)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await?;
+        self.get_voice_profile(&id)
+            .await?
+            .ok_or_else(|| AppError::Internal("failed to reload created voice profile".into()))
+    }
+
+    /// Update editable fields on an existing voice profile.
+    pub async fn update_voice_profile(
+        &self,
+        voice_id: &str,
+        patch: VoiceProfilePatch,
+    ) -> Result<Option<VoiceProfileRow>, AppError> {
+        let Some(existing) = self.get_voice_profile(voice_id).await? else {
+            return Ok(None);
+        };
+        let is_customized = if existing.voice_type == "preset" {
+            true
+        } else {
+            existing.is_customized
+        };
+        sqlx::query(
+            "UPDATE voice_profiles
+             SET name = ?2, language = ?3, description = ?4, default_model_id = ?5,
+                 design_prompt = ?6, tags_json = ?7, gender = ?8, age = ?9,
+                 accent = ?10, style = ?11, favorite = ?12, is_default = ?13, is_customized = ?14
+             WHERE id = ?1",
+        )
+        .bind(voice_id)
+        .bind(patch.name.unwrap_or(existing.name))
+        .bind(patch.language.unwrap_or(existing.language))
+        .bind(patch.description.unwrap_or(existing.description))
+        .bind(patch.default_model_id.or(existing.default_model_id))
+        .bind(patch.design_prompt.or(existing.design_prompt))
+        .bind(patch.tags_json.unwrap_or(existing.tags_json))
+        .bind(patch.gender.unwrap_or(existing.gender))
+        .bind(patch.age.unwrap_or(existing.age))
+        .bind(patch.accent.unwrap_or(existing.accent))
+        .bind(patch.style.unwrap_or(existing.style))
+        .bind(patch.favorite.unwrap_or(existing.favorite))
+        .bind(patch.is_default.unwrap_or(existing.is_default))
+        .bind(is_customized)
+        .execute(&self.pool)
+        .await?;
+        self.get_voice_profile(voice_id).await
+    }
+
+    /// Delete a voice profile by ID (cascades `voice_samples`).
+    pub async fn delete_voice_profile(&self, voice_id: &str) -> Result<bool, AppError> {
+        let res = sqlx::query("DELETE FROM voice_profiles WHERE id = ?1")
+            .bind(voice_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// List reference audio samples belonging to `voice_id`.
+    pub async fn list_voice_samples(&self, voice_id: &str) -> Result<Vec<VoiceSampleRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, voice_id, audio_path, transcript, duration_sec
+             FROM voice_samples WHERE voice_id = ?1",
+        )
+        .bind(voice_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(VoiceSampleRow {
+                id: row.try_get("id")?,
+                voice_id: row.try_get("voice_id")?,
+                audio_path: row.try_get("audio_path")?,
+                transcript: row.try_get("transcript")?,
+                duration_sec: row.try_get("duration_sec")?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Insert a voice sample record.
+    pub async fn insert_voice_sample(
+        &self,
+        voice_id: &str,
+        audio_path: &str,
+        transcript: &str,
+        duration_sec: f64,
+    ) -> Result<VoiceSampleRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO voice_samples (id, voice_id, audio_path, transcript, duration_sec)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&id)
+        .bind(voice_id)
+        .bind(audio_path)
+        .bind(transcript)
+        .bind(duration_sec)
+        .execute(&self.pool)
+        .await?;
+        Ok(VoiceSampleRow {
+            id,
+            voice_id: voice_id.to_string(),
+            audio_path: audio_path.to_string(),
+            transcript: transcript.to_string(),
+            duration_sec,
+        })
+    }
+
+    /// Update transcript text on a voice sample.
+    pub async fn update_voice_sample_transcript(
+        &self,
+        voice_id: &str,
+        sample_id: &str,
+        transcript: &str,
+    ) -> Result<Option<VoiceSampleRow>, AppError> {
+        let res = sqlx::query(
+            "UPDATE voice_samples SET transcript = ?3 WHERE id = ?1 AND voice_id = ?2",
+        )
+        .bind(sample_id)
+        .bind(voice_id)
+        .bind(transcript)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT id, voice_id, audio_path, transcript, duration_sec
+             FROM voice_samples WHERE id = ?1",
+        )
+        .bind(sample_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(VoiceSampleRow {
+            id: row.try_get("id")?,
+            voice_id: row.try_get("voice_id")?,
+            audio_path: row.try_get("audio_path")?,
+            transcript: row.try_get("transcript")?,
+            duration_sec: row.try_get("duration_sec")?,
+        }))
+    }
+
+    /// Delete a voice sample record, returning its `audio_path` if deleted.
+    pub async fn delete_voice_sample(
+        &self,
+        voice_id: &str,
+        sample_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        let row = sqlx::query(
+            "SELECT audio_path FROM voice_samples WHERE id = ?1 AND voice_id = ?2",
+        )
+        .bind(sample_id)
+        .bind(voice_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let audio_path: String = row.try_get("audio_path")?;
+        sqlx::query("DELETE FROM voice_samples WHERE id = ?1 AND voice_id = ?2")
+            .bind(sample_id)
+            .bind(voice_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some(audio_path))
+    }
+
+    /// Record a generated audio output in `generations`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_generation(
+        &self,
+        model_id: Option<&str>,
+        voice_id: Option<&str>,
+        text_input: &str,
+        audio_path: &str,
+        sample_rate: u32,
+        duration_sec: f64,
+        params_json: &str,
+    ) -> Result<GenerationRow, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO generations
+             (id, model_id, voice_id, text_input, audio_path, sample_rate, duration_sec, params_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )
+        .bind(&id)
+        .bind(model_id)
+        .bind(voice_id)
+        .bind(text_input)
+        .bind(audio_path)
+        .bind(i64::from(sample_rate))
+        .bind(duration_sec)
+        .bind(params_json)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(GenerationRow {
+            id,
+            model_id: model_id.map(str::to_string),
+            voice_id: voice_id.map(str::to_string),
+            text_input: text_input.to_string(),
+            audio_path: audio_path.to_string(),
+            sample_rate: i64::from(sample_rate),
+            duration_sec,
+            params_json: params_json.to_string(),
+            created_at,
+        })
+    }
+
+    /// List recent generations newest first.
+    pub async fn list_generations(&self, limit: i64) -> Result<Vec<GenerationRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, model_id, voice_id, text_input, audio_path, sample_rate, duration_sec, params_json, created_at
+             FROM generations ORDER BY created_at DESC LIMIT ?1",
+        )
+        .bind(limit.clamp(1, 200))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(GenerationRow {
+                id: row.try_get("id")?,
+                model_id: row.try_get("model_id")?,
+                voice_id: row.try_get("voice_id")?,
+                text_input: row.try_get("text_input")?,
+                audio_path: row.try_get("audio_path")?,
+                sample_rate: row.try_get("sample_rate")?,
+                duration_sec: row.try_get("duration_sec")?,
+                params_json: row.try_get("params_json")?,
+                created_at: row.try_get("created_at")?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Delete a generation record by ID, returning its `audio_path` if deleted.
+    pub async fn delete_generation(&self, gen_id: &str) -> Result<Option<String>, AppError> {
+        let row = sqlx::query("SELECT audio_path FROM generations WHERE id = ?1")
+            .bind(gen_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let audio_path: String = row.try_get("audio_path")?;
+        sqlx::query("DELETE FROM generations WHERE id = ?1")
+            .bind(gen_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some(audio_path))
     }
 
     /// List all user table names in `studio.db`.

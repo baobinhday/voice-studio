@@ -20,7 +20,7 @@ use studio_engine::hardware::detect_hardware;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
-use studio_engine::workers::{ModelPool, SlotMode, WorkerProcess, build_sanitized_env};
+use studio_engine::workers::{EnvProvisioner, ModelPool, SlotMode, WorkerProcess, build_sanitized_env};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tower::ServiceExt;
 
@@ -44,6 +44,7 @@ async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
         event_bus,
         queue,
         pool,
+        provisioner: EnvProvisioner::new(),
         shutdown: Arc::new(Notify::new()),
     });
     (tmp, state)

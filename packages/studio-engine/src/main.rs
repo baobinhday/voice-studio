@@ -14,7 +14,7 @@ use studio_engine::hardware::{detect_hardware, pid_exists};
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
-use studio_engine::workers::{ModelPool, SlotMode};
+use studio_engine::workers::{EnvProvisioner, ModelPool, SlotMode};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, RwLock};
 use tracing::{info, warn};
@@ -112,6 +112,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         event_bus,
         queue,
         pool,
+        provisioner: EnvProvisioner::new(),
         shutdown: shutdown.clone(),
     });
 

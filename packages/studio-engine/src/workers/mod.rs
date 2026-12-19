@@ -1,10 +1,15 @@
 //! Isolated native Rust and Python worker supervision, runtime lookup, and LRU ModelPool.
 
+pub mod drivers;
 pub mod pool;
 pub mod process;
 pub mod runtimes;
 
-pub use pool::{LoadedSlot, ModelPool, SlotMode};
+pub use drivers::{
+    AdapterManifest, DriverCapabilities, DriverSpec, EnvProvisioner, evaluate_driver_host_status,
+    load_driver_registry, resolve_native_binary_for_driver,
+};
+pub use pool::{AcquireRequest, LoadedSlot, ModelPool, SlotMode};
 pub use process::{NotificationCallback, WorkerProcess};
 pub use runtimes::{
     ModelFormat, build_sanitized_env, detect_local_model_format,
