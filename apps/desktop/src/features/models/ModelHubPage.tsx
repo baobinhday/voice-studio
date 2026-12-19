@@ -21,7 +21,6 @@ import {
 } from "@heroui/react";
 import {
   ArrowLeft,
-  AudioLines,
   CheckCircle2,
   ChevronDown,
   Cpu,
@@ -30,8 +29,6 @@ import {
   HardDrive,
   LayoutGrid,
   List,
-  Mic,
-  Music2,
   Pause,
   Play,
   Plug,
@@ -836,189 +833,217 @@ export function ModelHubPage() {
   const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 pb-6">
-      {/* Page Header & Installed Counters */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("modelsTitle")}</h1>
-          <p className="mt-1 text-sm text-muted">{t("modelsSubtitle")}</p>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <Chip size="sm" variant="soft" color="default">
-            {installedModels.length} {t("modelsInstalledCount")}
-          </Chip>
-          {activeCount > 0 && (
-            <Chip size="sm" variant="soft" color="success">
-              {activeCount} {t("modelsActiveCount")}
-            </Chip>
-          )}
-        </div>
-      </div>
-
-      {/* Hardware Profile Strip */}
-      {hardware && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-separator bg-surface px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2.5 text-sm">
-            <span className="inline-flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent-soft-foreground">
-              <Cpu className="h-4 w-4" />
-            </span>
+    <div className="mx-auto max-w-6xl pb-6">
+      <Card>
+        {/* Page Header, Counters & Hardware Profile Strip */}
+        <Card.Header className="space-y-4 border-b border-separator pb-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
-                <span>
-                  {hardware.device_label} ({hardware.os_label})
-                </span>
-                <span className="text-muted">·</span>
-                <span>{formatBytes(hardware.total_ram_bytes)} RAM</span>
-                {hardware.vram_bytes ? (
-                  <>
-                    <span className="text-muted">·</span>
-                    <span>{formatBytes(hardware.vram_bytes)} VRAM</span>
-                  </>
-                ) : null}
-              </div>
-              <p className="text-xs text-muted">{t("modelsHwCompatibleHint")}</p>
+              <h1 className="text-xl font-semibold tracking-tight">{t("modelsTitle")}</h1>
+              <p className="mt-1 text-sm text-muted">{t("modelsSubtitle")}</p>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {hardware.recommended_backends.map((backend) => (
-              <Chip key={backend} size="sm" variant="soft" color="accent">
-                {backend}
+            <div className="flex items-center gap-2 text-xs text-muted">
+              <Chip size="sm" variant="soft" color="default">
+                {installedModels.length} {t("modelsInstalledCount")}
               </Chip>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Unified Search & Direct HF Repo Bar */}
-      <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-64 flex-1">
-          <Input
-            aria-label={t("modelsSearchOrPastePlaceholder")}
-            variant="secondary"
-            value={searchInput}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSearchInput(val);
-              if (!val.trim() && submittedSearch !== null) {
-                setSubmittedSearch(null);
-              }
-            }}
-            placeholder={t("modelsSearchOrPastePlaceholder")}
-            className="w-full pr-9"
-          />
-          {searchInput && (
-            <button
-              type="button"
-              aria-label={t("clearText")}
-              onClick={() => {
-                setSearchInput("");
-                setSubmittedSearch(null);
-              }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-        <Button
-          type="submit"
-          variant="primary"
-          isDisabled={!trimmedInput}
-          isPending={searchQuery.isFetching || (isDirectRepo && inspectMutation.isPending)}
-        >
-          {isDirectRepo ? (
-            <>
-              <Download className="h-4 w-4" />
-              {t("modelsCheckAndInstallBtn")}
-            </>
-          ) : (
-            <>
-              <Search className="h-4 w-4" />
-              {t("modelsSearchBtn")}
-            </>
-          )}
-        </Button>
-      </form>
-
-      {/* Main 3-Tab Navigation: Discover, Installed & Runtime */}
-      <Tabs
-        selectedKey={activeTab}
-        onSelectionChange={(k) => setActiveTab(String(k) as "discover" | "installed" | "runtime")}
-      >
-        <Tabs.ListContainer>
-          <Tabs.List aria-label={t("modelsTitle")}>
-            <Tabs.Tab id="discover">
-              {t("modelsTabDiscover")}
-              <Tabs.Indicator />
-            </Tabs.Tab>
-            <Tabs.Tab id="installed">
-              {t("modelsTabInstalled")} ({installedModels.length})
-              <Tabs.Indicator />
-            </Tabs.Tab>
-            <Tabs.Tab id="runtime">
-              {t("modelsTabRuntime")} ({adaptersList.length})
-              <Tabs.Indicator />
-            </Tabs.Tab>
-          </Tabs.List>
-        </Tabs.ListContainer>
-
-        {/* Discover Tab */}
-        <Tabs.Panel id="discover" className="pt-4 space-y-4">
-          {/* Task & Language Filters + Smooth Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(["all", "tts", "stt", "music_suite"] as const).map((key) => {
-                  const label = key === "all" ? t("allTasks") : t(taskLabelKey(key));
-                  return (
-                    <Button
-                      key={key}
-                      size="sm"
-                      variant={taskFilter === key ? "primary" : "secondary"}
-                      onPress={() => setTaskFilter(key)}
-                    >
-                      {key === "tts" && <AudioLines className="h-3.5 w-3.5" />}
-                      {key === "stt" && <Mic className="h-3.5 w-3.5" />}
-                      {key === "music_suite" && <Music2 className="h-3.5 w-3.5" />}
-                      {label}
-                    </Button>
-                  );
-                })}
-              </div>
-
-              {submittedSearch === null && (
-                <Select
-                  variant="secondary"
-                  aria-label={t("modelsLangFilterLabel")}
-                  value={langFilter}
-                  onChange={(val) =>
-                    setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
-                  }
-                  className="w-48"
-                >
-                  <Select.Trigger>
-                    <Select.Value />
-                    <Select.Indicator />
-                  </Select.Trigger>
-                  <Select.Popover>
-                    <ListBox>
-                      <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
-                        {t("modelsAllLanguages")}
-                        <ListBox.ItemIndicator />
-                      </ListBox.Item>
-                      {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
-                        <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
-                          {opt.label}
-                          <ListBox.ItemIndicator />
-                        </ListBox.Item>
-                      ))}
-                    </ListBox>
-                  </Select.Popover>
-                </Select>
+              {activeCount > 0 && (
+                <Chip size="sm" variant="soft" color="success">
+                  {activeCount} {t("modelsActiveCount")}
+                </Chip>
               )}
             </div>
+          </div>
 
-            <div className="flex items-center gap-2.5">
+          {hardware && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/40 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                <span className="inline-flex size-8 items-center justify-center rounded-xl bg-accent-soft text-accent-soft-foreground">
+                  <Cpu className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                    <span>
+                      {hardware.device_label} ({hardware.os_label})
+                    </span>
+                    <span className="text-muted">·</span>
+                    <span>{formatBytes(hardware.total_ram_bytes)} RAM</span>
+                    {hardware.vram_bytes ? (
+                      <>
+                        <span className="text-muted">·</span>
+                        <span>{formatBytes(hardware.vram_bytes)} VRAM</span>
+                      </>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-muted">{t("modelsHwCompatibleHint")}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hardware.recommended_backends.map((backend) => (
+                  <Chip key={backend} size="sm" variant="soft" color="accent">
+                    {backend}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card.Header>
+
+        <Card.Content className="pt-4">
+          {/* Main 3-Tab Navigation: Discover, Installed & Runtime */}
+          <Tabs
+            selectedKey={activeTab}
+            onSelectionChange={(k) => setActiveTab(String(k) as "discover" | "installed" | "runtime")}
+          >
+            <Tabs.ListContainer>
+              <Tabs.List aria-label={t("modelsTitle")}>
+                <Tabs.Tab id="discover">
+                  {t("modelsTabDiscover")}
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+                <Tabs.Tab id="installed">
+                  {t("modelsTabInstalled")} ({installedModels.length})
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+                <Tabs.Tab id="runtime">
+                  {t("modelsTabRuntime")} ({adaptersList.length})
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+              </Tabs.List>
+            </Tabs.ListContainer>
+
+            {/* Discover Tab */}
+            <Tabs.Panel id="discover" className="space-y-4 pt-4">
+              {/* Search, Task & Language Filters + Smooth Toggle & View Switch */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <form
+                    onSubmit={handleSearchSubmit}
+                    className="flex min-w-[220px] max-w-md flex-1 items-center gap-1.5"
+                  >
+                    <div className="relative min-w-0 flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                      <Input
+                        fullWidth
+                        aria-label={t("modelsSearchOrPastePlaceholder")}
+                        variant="secondary"
+                        value={searchInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSearchInput(val);
+                          if (!val.trim() && submittedSearch !== null) {
+                            setSubmittedSearch(null);
+                          }
+                        }}
+                        placeholder={t("modelsSearchOrPastePlaceholder")}
+                        className={searchInput ? "pl-8 pr-8" : "pl-8"}
+                      />
+                      {searchInput && (
+                        <button
+                          type="button"
+                          aria-label={t("clearText")}
+                          onClick={() => {
+                            setSearchInput("");
+                            setSubmittedSearch(null);
+                          }}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted hover:text-foreground"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {trimmedInput &&
+                      (isDirectRepo ? (
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="primary"
+                          isPending={inspectMutation.isPending}
+                          className="shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {t("modelsCheckAndInstallBtn")}
+                        </Button>
+                      ) : (
+                        <Tooltip delay={150}>
+                          <Button
+                            isIconOnly
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            aria-label={t("modelsSearchBtn")}
+                            isPending={searchQuery.isFetching}
+                            className="shrink-0"
+                          >
+                            <Search className="h-3.5 w-3.5" />
+                          </Button>
+                          <Tooltip.Content placement="top">
+                            <p>{t("modelsSearchBtn")}</p>
+                          </Tooltip.Content>
+                        </Tooltip>
+                      ))}
+                  </form>
+
+                  <Select
+                    variant="secondary"
+                    aria-label={t("allTasks")}
+                    value={taskFilter}
+                    onChange={(val) =>
+                      setTaskFilter((val ? String(val) : "all") as "all" | CatalogTaskFilter)
+                    }
+                    className="w-40 shrink-0"
+                  >
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        {(["all", "tts", "stt", "music_suite"] as const).map((key) => {
+                          const label = key === "all" ? t("allTasks") : t(taskLabelKey(key));
+                          return (
+                            <ListBox.Item key={key} id={key} textValue={label}>
+                              {label}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          );
+                        })}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
+
+                  {submittedSearch === null && (
+                    <Select
+                      variant="secondary"
+                      aria-label={t("modelsLangFilterLabel")}
+                      value={langFilter}
+                      onChange={(val) =>
+                        setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
+                      }
+                      className="w-44 shrink-0"
+                    >
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
+                            {t("modelsAllLanguages")}
+                            <ListBox.ItemIndicator />
+                          </ListBox.Item>
+                          {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
+                            <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                              {opt.label}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2.5">
               <Tooltip delay={150}>
                 <Switch
                   aria-label={t("modelsSmoothOnlyToggle")}
@@ -1115,39 +1140,35 @@ export function ModelHubPage() {
                   <Spinner />
                 </div>
               ) : searchQuery.isError ? (
-                <Card>
-                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
-                    <Search className="h-6 w-6 text-danger" />
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-foreground">
-                        {t("toastSearchFailed")}
-                      </p>
-                      <p className="text-xs text-muted">
-                        {(searchQuery.error as Error)?.message || "Search failed"}
-                      </p>
-                    </div>
-                    <Button size="sm" variant="secondary" onPress={() => searchQuery.refetch()}>
-                      {t("toastRetryBtn")}
-                    </Button>
-                  </Card.Content>
-                </Card>
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-separator bg-surface-secondary/20 px-4 py-10 text-center">
+                  <Search className="h-6 w-6 text-danger" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-foreground">
+                      {t("toastSearchFailed")}
+                    </p>
+                    <p className="text-xs text-muted">
+                      {(searchQuery.error as Error)?.message || "Search failed"}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="secondary" onPress={() => searchQuery.refetch()}>
+                    {t("toastRetryBtn")}
+                  </Button>
+                </div>
               ) : searchItems.length === 0 ? (
-                <Card>
-                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
-                    <Search className="h-6 w-6 text-muted" />
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-foreground">
-                        {t("modelsEmptySearchTitle")}
-                      </p>
-                      <p className="text-xs text-muted">{t("modelsEmptySearchHint")}</p>
-                    </div>
-                    {smoothOnly && (
-                      <Button size="sm" variant="secondary" onPress={() => setSmoothOnly(false)}>
-                        {t("modelsShowHeavyBtn")}
-                      </Button>
-                    )}
-                  </Card.Content>
-                </Card>
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-separator bg-surface-secondary/20 px-4 py-10 text-center">
+                  <Search className="h-6 w-6 text-muted" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-foreground">
+                      {t("modelsEmptySearchTitle")}
+                    </p>
+                    <p className="text-xs text-muted">{t("modelsEmptySearchHint")}</p>
+                  </div>
+                  {smoothOnly && (
+                    <Button size="sm" variant="secondary" onPress={() => setSmoothOnly(false)}>
+                      {t("modelsShowHeavyBtn")}
+                    </Button>
+                  )}
+                </div>
               ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {searchItems.map((item) => {
@@ -1162,85 +1183,83 @@ export function ModelHubPage() {
                     const compat = item.compatibility ?? undefined;
                     const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
-                      <Card
+                      <div
                         key={item.repo_id}
-                        className="model-card flex flex-col justify-between"
+                        className="model-card flex flex-col justify-between gap-3.5 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65"
                       >
-                        <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
-                          <div className="space-y-2.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <h3 className="truncate text-sm font-semibold text-foreground">
-                                  {shortRepoName(item.repo_id)}
-                                </h3>
-                                <p className="truncate text-[11px] text-muted">
-                                  {repoOwner(item.repo_id)}
-                                </p>
-                              </div>
-                              {compat && (
-                                <Chip
-                                  size="sm"
-                                  variant="soft"
-                                  color={compatChipColor(compat.tier)}
-                                  className="shrink-0"
-                                >
-                                  {t(compatLabelKey(compat.tier))}
-                                </Chip>
-                              )}
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h3 className="truncate text-sm font-semibold text-foreground">
+                                {shortRepoName(item.repo_id)}
+                              </h3>
+                              <p className="truncate text-[11px] text-muted">
+                                {repoOwner(item.repo_id)}
+                              </p>
                             </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <Chip size="sm" variant="soft" color="default">
-                                {taskBadge}
+                            {compat && (
+                              <Chip
+                                size="sm"
+                                variant="soft"
+                                color={compatChipColor(compat.tier)}
+                                className="shrink-0"
+                              >
+                                {t(compatLabelKey(compat.tier))}
                               </Chip>
-                              {item.estimated_ram_bytes ? (
-                                <Chip size="sm" variant="soft" color="default">
-                                  RAM ~{formatBytes(item.estimated_ram_bytes)}
-                                </Chip>
-                              ) : null}
-                              <span className="ml-auto inline-flex items-center gap-1 text-muted">
-                                <Download className="h-3 w-3" />
-                                {formatCompactCount(item.downloads)}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              {compat && compatReasonKey(compat.reason_code) ? (
-                                <p className="min-w-0 flex-1 text-xs text-muted">
-                                  {t(compatReasonKey(compat.reason_code)!)}
-                                </p>
-                              ) : (
-                                <span />
-                              )}
-                              <ModelExternalLinks
-                                repoId={item.repo_id}
-                                githubUrl={catalogMatch?.github_url}
-                              />
-                            </div>
+                            )}
                           </div>
 
-                          <ModelCardFooter
-                            installedRecord={installedMatch}
-                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                            downloadState={dl}
-                            downloadBusy={downloadBusyRepo === dlRepo}
-                            activating={activatingId === installedMatch?.id}
-                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                            onInstall={() => openInstallModal({ repoId: item.repo_id })}
-                            onLoad={() =>
-                              installedMatch &&
-                              requestLoadModel(
-                                installedMatch,
-                                item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
-                              )
-                            }
-                            onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
-                            onPause={() => void handlePauseDownload(dlRepo)}
-                            onResume={() => void handleResumeDownload(dlRepo)}
-                            onCancel={() => void handleCancelDownload(dlRepo)}
-                          />
-                        </Card.Content>
-                      </Card>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <Chip size="sm" variant="soft" color="default">
+                              {taskBadge}
+                            </Chip>
+                            {item.estimated_ram_bytes ? (
+                              <Chip size="sm" variant="soft" color="default">
+                                RAM ~{formatBytes(item.estimated_ram_bytes)}
+                              </Chip>
+                            ) : null}
+                            <span className="ml-auto inline-flex items-center gap-1 text-muted">
+                              <Download className="h-3 w-3" />
+                              {formatCompactCount(item.downloads)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            {compat && compatReasonKey(compat.reason_code) ? (
+                              <p className="min-w-0 flex-1 text-xs text-muted">
+                                {t(compatReasonKey(compat.reason_code)!)}
+                              </p>
+                            ) : (
+                              <span />
+                            )}
+                            <ModelExternalLinks
+                              repoId={item.repo_id}
+                              githubUrl={catalogMatch?.github_url}
+                            />
+                          </div>
+                        </div>
+
+                        <ModelCardFooter
+                          installedRecord={installedMatch}
+                          isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                          downloadState={dl}
+                          downloadBusy={downloadBusyRepo === dlRepo}
+                          activating={activatingId === installedMatch?.id}
+                          loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+                          onInstall={() => openInstallModal({ repoId: item.repo_id })}
+                          onLoad={() =>
+                            installedMatch &&
+                            requestLoadModel(
+                              installedMatch,
+                              item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
+                            )
+                          }
+                          onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                          onPause={() => void handlePauseDownload(dlRepo)}
+                          onResume={() => void handleResumeDownload(dlRepo)}
+                          onCancel={() => void handleCancelDownload(dlRepo)}
+                        />
+                      </div>
                     );
                   })}
                 </div>
@@ -1258,88 +1277,89 @@ export function ModelHubPage() {
                     const compat = item.compatibility ?? undefined;
                     const taskBadge = t(taskLabelKey(item.task_type ?? "tts"));
                     return (
-                      <Card key={item.repo_id} className="model-card">
-                        <Card.Content className="flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:justify-between">
-                          <div className="min-w-0 flex-1 space-y-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="text-sm font-semibold text-foreground">
-                                {shortRepoName(item.repo_id)}
-                              </h3>
-                              <span className="truncate text-xs text-muted">{item.repo_id}</span>
-                              {compat && (
-                                <Chip
-                                  size="sm"
-                                  variant="soft"
-                                  color={compatChipColor(compat.tier)}
-                                  className="shrink-0"
-                                >
-                                  {t(compatLabelKey(compat.tier))}
-                                </Chip>
-                              )}
-                              <ModelExternalLinks
-                                repoId={item.repo_id}
-                                githubUrl={catalogMatch?.github_url}
-                              />
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <Chip size="sm" variant="soft" color="default">
-                                {taskBadge}
+                      <div
+                        key={item.repo_id}
+                        className="model-card flex flex-col gap-3.5 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65 md:flex-row md:items-center md:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-foreground">
+                              {shortRepoName(item.repo_id)}
+                            </h3>
+                            <span className="truncate text-xs text-muted">{item.repo_id}</span>
+                            {compat && (
+                              <Chip
+                                size="sm"
+                                variant="soft"
+                                color={compatChipColor(compat.tier)}
+                                className="shrink-0"
+                              >
+                                {t(compatLabelKey(compat.tier))}
                               </Chip>
-                              <Chip size="sm" variant="soft" color="default">
-                                <Cpu className="h-3 w-3" />
-                                {t("modelsDriverLabel")}: {item.recommended_driver}
-                              </Chip>
-                              {item.estimated_ram_bytes ? (
-                                <Chip size="sm" variant="soft" color="default">
-                                  RAM ~{formatBytes(item.estimated_ram_bytes)}
-                                </Chip>
-                              ) : null}
-                              <Chip size="sm" variant="soft" color="default">
-                                <Download className="h-3 w-3" />
-                                {formatCompactCount(item.downloads)}
-                              </Chip>
-                              {item.tags.slice(0, 6).map((tag) => (
-                                <Chip key={tag} size="sm" variant="soft" color="default">
-                                  {tag}
-                                </Chip>
-                              ))}
-                            </div>
-
-                            {compat && compatReasonKey(compat.reason_code) && (
-                              <p className="text-xs text-muted">
-                                {t(compatReasonKey(compat.reason_code)!)}
-                              </p>
                             )}
-                          </div>
-
-                          <div className="w-full shrink-0 md:w-48">
-                            <ModelCardFooter
-                              layout="list"
-                              installedRecord={installedMatch}
-                              isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                              downloadState={dl}
-                              downloadBusy={downloadBusyRepo === dlRepo}
-                              activating={activatingId === installedMatch?.id}
-                              loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                              onInstall={() => openInstallModal({ repoId: item.repo_id })}
-                              onLoad={() =>
-                                installedMatch &&
-                                requestLoadModel(
-                                  installedMatch,
-                                  item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
-                                )
-                              }
-                              onUnload={() =>
-                                installedMatch && unloadModel.mutate(installedMatch.id)
-                              }
-                              onPause={() => void handlePauseDownload(dlRepo)}
-                              onResume={() => void handleResumeDownload(dlRepo)}
-                              onCancel={() => void handleCancelDownload(dlRepo)}
+                            <ModelExternalLinks
+                              repoId={item.repo_id}
+                              githubUrl={catalogMatch?.github_url}
                             />
                           </div>
-                        </Card.Content>
-                      </Card>
+
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <Chip size="sm" variant="soft" color="default">
+                              {taskBadge}
+                            </Chip>
+                            <Chip size="sm" variant="soft" color="default">
+                              <Cpu className="h-3 w-3" />
+                              {t("modelsDriverLabel")}: {item.recommended_driver}
+                            </Chip>
+                            {item.estimated_ram_bytes ? (
+                              <Chip size="sm" variant="soft" color="default">
+                                RAM ~{formatBytes(item.estimated_ram_bytes)}
+                              </Chip>
+                            ) : null}
+                            <Chip size="sm" variant="soft" color="default">
+                              <Download className="h-3 w-3" />
+                              {formatCompactCount(item.downloads)}
+                            </Chip>
+                            {item.tags.slice(0, 6).map((tag) => (
+                              <Chip key={tag} size="sm" variant="soft" color="default">
+                                {tag}
+                              </Chip>
+                            ))}
+                          </div>
+
+                          {compat && compatReasonKey(compat.reason_code) && (
+                            <p className="text-xs text-muted">
+                              {t(compatReasonKey(compat.reason_code)!)}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="w-full shrink-0 md:w-48">
+                          <ModelCardFooter
+                            layout="list"
+                            installedRecord={installedMatch}
+                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                            downloadState={dl}
+                            downloadBusy={downloadBusyRepo === dlRepo}
+                            activating={activatingId === installedMatch?.id}
+                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+                            onInstall={() => openInstallModal({ repoId: item.repo_id })}
+                            onLoad={() =>
+                              installedMatch &&
+                              requestLoadModel(
+                                installedMatch,
+                                item.estimated_ram_bytes ?? catalogMatch?.estimated_ram_bytes,
+                              )
+                            }
+                            onUnload={() =>
+                              installedMatch && unloadModel.mutate(installedMatch.id)
+                            }
+                            onPause={() => void handlePauseDownload(dlRepo)}
+                            onResume={() => void handleResumeDownload(dlRepo)}
+                            onCancel={() => void handleCancelDownload(dlRepo)}
+                          />
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -1360,25 +1380,23 @@ export function ModelHubPage() {
                   <Spinner />
                 </div>
               ) : filteredCatalogItems.length === 0 ? (
-                <Card>
-                  <Card.Content className="flex flex-col items-center gap-3 py-10 text-center">
-                    <Globe className="h-6 w-6 text-muted" />
-                    <p className="text-sm font-medium text-foreground">
-                      {t("modelsCatalogEmptyTitle")}
-                    </p>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => {
-                        setLangFilter("all");
-                        setTaskFilter("all");
-                        setSmoothOnly(false);
-                      }}
-                    >
-                      {t("modelsResetFiltersBtn")}
-                    </Button>
-                  </Card.Content>
-                </Card>
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-separator bg-surface-secondary/20 px-4 py-10 text-center">
+                  <Globe className="h-6 w-6 text-muted" />
+                  <p className="text-sm font-medium text-foreground">
+                    {t("modelsCatalogEmptyTitle")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      setLangFilter("all");
+                      setTaskFilter("all");
+                      setSmoothOnly(false);
+                    }}
+                  >
+                    {t("modelsResetFiltersBtn")}
+                  </Button>
+                </div>
               ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {filteredCatalogItems.map((item) => {
@@ -1391,96 +1409,94 @@ export function ModelHubPage() {
                     const dlRepo = dl?.repo_id ?? item.repo_id;
                     const description = locale === "vi" ? item.summary_vi : item.summary_en;
                     return (
-                      <Card
+                      <div
                         key={item.repo_id}
-                        className="model-card flex flex-col justify-between"
+                        className="model-card flex flex-col justify-between gap-3.5 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65"
                       >
-                        <Card.Content className="flex flex-1 flex-col justify-between gap-3.5 p-4">
-                          <div className="space-y-2.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <h3 className="truncate text-sm font-semibold text-foreground">
-                                    {item.name}
-                                  </h3>
-                                  {item.featured && (
-                                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                                  )}
-                                </div>
-                                <p className="truncate text-[11px] text-muted">{item.repo_id}</p>
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <h3 className="truncate text-sm font-semibold text-foreground">
+                                  {item.name}
+                                </h3>
+                                {item.featured && (
+                                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                                )}
                               </div>
-                              <Chip
-                                size="sm"
-                                variant="soft"
-                                color={compatChipColor(item.compatibility.tier)}
-                                className="shrink-0"
-                              >
-                                {t(compatLabelKey(item.compatibility.tier))}
-                              </Chip>
+                              <p className="truncate text-[11px] text-muted">{item.repo_id}</p>
                             </div>
-
-                            <p className="line-clamp-2 text-xs leading-relaxed text-muted">
-                              {description}
-                            </p>
-
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Chip size="sm" variant="soft" color="default">
-                                {t(taskLabelKey(item.task_type))}
-                              </Chip>
-                              <Chip size="sm" variant="soft" color="default">
-                                {item.languages
-                                  .slice(0, 3)
-                                  .map((lang) => formatCatalogLang(lang, locale))
-                                  .join(" · ")}
-                              </Chip>
-                              {item.capabilities.map((cap) => {
-                                const key = capLabelKey(cap);
-                                return key ? (
-                                  <Chip key={cap} size="sm" variant="soft" color="accent">
-                                    {t(key)}
-                                  </Chip>
-                                ) : null;
-                              })}
-                              {item.requires_tasks && item.requires_tasks.length > 0 && (
-                                <Chip size="sm" variant="soft" color="warning">
-                                  {t("modelsRequiresLabel")}:{" "}
-                                  {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
-                                </Chip>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-                              <div className="flex items-center gap-2.5">
-                                <span className="inline-flex items-center gap-1">
-                                  <HardDrive className="h-3 w-3" />~
-                                  {formatBytes(item.estimated_disk_bytes)}
-                                </span>
-                                <span>·</span>
-                                <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
-                              </div>
-                              <ModelExternalLinks
-                                repoId={item.repo_id}
-                                githubUrl={item.github_url}
-                              />
-                            </div>
+                            <Chip
+                              size="sm"
+                              variant="soft"
+                              color={compatChipColor(item.compatibility.tier)}
+                              className="shrink-0"
+                            >
+                              {t(compatLabelKey(item.compatibility.tier))}
+                            </Chip>
                           </div>
 
-                          <ModelCardFooter
-                            installedRecord={installedMatch}
-                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                            downloadState={dl}
-                            downloadBusy={downloadBusyRepo === dlRepo}
-                            activating={activatingId === installedMatch?.id}
-                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                            onInstall={() => handleCatalogInstall(item, description)}
-                            onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
-                            onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
-                            onPause={() => void handlePauseDownload(dlRepo)}
-                            onResume={() => void handleResumeDownload(dlRepo)}
-                            onCancel={() => void handleCancelDownload(dlRepo)}
-                          />
-                        </Card.Content>
-                      </Card>
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted">
+                            {description}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip size="sm" variant="soft" color="default">
+                              {t(taskLabelKey(item.task_type))}
+                            </Chip>
+                            <Chip size="sm" variant="soft" color="default">
+                              {item.languages
+                                .slice(0, 3)
+                                .map((lang) => formatCatalogLang(lang, locale))
+                                .join(" · ")}
+                            </Chip>
+                            {item.capabilities.map((cap) => {
+                              const key = capLabelKey(cap);
+                              return key ? (
+                                <Chip key={cap} size="sm" variant="soft" color="accent">
+                                  {t(key)}
+                                </Chip>
+                              ) : null;
+                            })}
+                            {item.requires_tasks && item.requires_tasks.length > 0 && (
+                              <Chip size="sm" variant="soft" color="warning">
+                                {t("modelsRequiresLabel")}:{" "}
+                                {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
+                              </Chip>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                            <div className="flex items-center gap-2.5">
+                              <span className="inline-flex items-center gap-1">
+                                <HardDrive className="h-3 w-3" />~
+                                {formatBytes(item.estimated_disk_bytes)}
+                              </span>
+                              <span>·</span>
+                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                            </div>
+                            <ModelExternalLinks
+                              repoId={item.repo_id}
+                              githubUrl={item.github_url}
+                            />
+                          </div>
+                        </div>
+
+                        <ModelCardFooter
+                          installedRecord={installedMatch}
+                          isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                          downloadState={dl}
+                          downloadBusy={downloadBusyRepo === dlRepo}
+                          activating={activatingId === installedMatch?.id}
+                          loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+                          onInstall={() => handleCatalogInstall(item, description)}
+                          onLoad={() => installedMatch && loadModel.mutate(installedMatch.id)}
+                          onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+                          onPause={() => void handlePauseDownload(dlRepo)}
+                          onResume={() => void handleResumeDownload(dlRepo)}
+                          onCancel={() => void handleCancelDownload(dlRepo)}
+                        />
+                      </div>
                     );
                   })}
                 </div>
@@ -1497,104 +1513,105 @@ export function ModelHubPage() {
                     const description = locale === "vi" ? item.summary_vi : item.summary_en;
                     const reasonKey = compatReasonKey(item.compatibility.reason_code);
                     return (
-                      <Card key={item.repo_id} className="model-card">
-                        <Card.Content className="flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:justify-between">
-                          <div className="min-w-0 flex-1 space-y-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <h3 className="text-sm font-semibold text-foreground">
-                                  {item.name}
-                                </h3>
-                                {item.featured && (
-                                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                                )}
-                              </div>
-                              <span className="truncate text-xs text-muted">{item.repo_id}</span>
-                              <Chip
-                                size="sm"
-                                variant="soft"
-                                color={compatChipColor(item.compatibility.tier)}
-                                className="shrink-0"
-                              >
-                                {t(compatLabelKey(item.compatibility.tier))}
-                              </Chip>
-                              <ModelExternalLinks
-                                repoId={item.repo_id}
-                                githubUrl={item.github_url}
-                              />
-                            </div>
-
-                            <p className="text-xs leading-relaxed text-muted">{description}</p>
-
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Chip size="sm" variant="soft" color="default">
-                                {t(taskLabelKey(item.task_type))}
-                              </Chip>
-                              <Chip size="sm" variant="soft" color="default">
-                                {item.languages
-                                  .map((lang) => formatCatalogLang(lang, locale))
-                                  .join(" · ")}
-                              </Chip>
-                              <Chip size="sm" variant="soft" color="default">
-                                <Cpu className="h-3 w-3" />
-                                {t("modelsDriverLabel")}: {item.recommended_driver}
-                              </Chip>
-                              {item.capabilities.map((cap) => {
-                                const key = capLabelKey(cap);
-                                return key ? (
-                                  <Chip key={cap} size="sm" variant="soft" color="accent">
-                                    {t(key)}
-                                  </Chip>
-                                ) : null;
-                              })}
-                              {item.requires_tasks && item.requires_tasks.length > 0 && (
-                                <Chip size="sm" variant="soft" color="warning">
-                                  {t("modelsRequiresLabel")}:{" "}
-                                  {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
-                                </Chip>
+                      <div
+                        key={item.repo_id}
+                        className="model-card flex flex-col gap-3.5 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65 md:flex-row md:items-center md:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="text-sm font-semibold text-foreground">
+                                {item.name}
+                              </h3>
+                              {item.featured && (
+                                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
                               )}
                             </div>
-
-                            <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-muted">
-                              <span className="inline-flex items-center gap-1">
-                                <HardDrive className="h-3 w-3" />~
-                                {formatBytes(item.estimated_disk_bytes)}
-                              </span>
-                              <span>·</span>
-                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
-                              {reasonKey && (
-                                <>
-                                  <span>·</span>
-                                  <span>{t(reasonKey)}</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="w-full shrink-0 md:w-48">
-                            <ModelCardFooter
-                              layout="list"
-                              installedRecord={installedMatch}
-                              isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                              downloadState={dl}
-                              downloadBusy={downloadBusyRepo === dlRepo}
-                              activating={activatingId === installedMatch?.id}
-                              loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                              onInstall={() => handleCatalogInstall(item, description)}
-                              onLoad={() =>
-                                installedMatch &&
-                                requestLoadModel(installedMatch, item.estimated_ram_bytes)
-                              }
-                              onUnload={() =>
-                                installedMatch && unloadModel.mutate(installedMatch.id)
-                              }
-                              onPause={() => void handlePauseDownload(dlRepo)}
-                              onResume={() => void handleResumeDownload(dlRepo)}
-                              onCancel={() => void handleCancelDownload(dlRepo)}
+                            <span className="truncate text-xs text-muted">{item.repo_id}</span>
+                            <Chip
+                              size="sm"
+                              variant="soft"
+                              color={compatChipColor(item.compatibility.tier)}
+                              className="shrink-0"
+                            >
+                              {t(compatLabelKey(item.compatibility.tier))}
+                            </Chip>
+                            <ModelExternalLinks
+                              repoId={item.repo_id}
+                              githubUrl={item.github_url}
                             />
                           </div>
-                        </Card.Content>
-                      </Card>
+
+                          <p className="text-xs leading-relaxed text-muted">{description}</p>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip size="sm" variant="soft" color="default">
+                              {t(taskLabelKey(item.task_type))}
+                            </Chip>
+                            <Chip size="sm" variant="soft" color="default">
+                              {item.languages
+                                .map((lang) => formatCatalogLang(lang, locale))
+                                .join(" · ")}
+                            </Chip>
+                            <Chip size="sm" variant="soft" color="default">
+                              <Cpu className="h-3 w-3" />
+                              {t("modelsDriverLabel")}: {item.recommended_driver}
+                            </Chip>
+                            {item.capabilities.map((cap) => {
+                              const key = capLabelKey(cap);
+                              return key ? (
+                                <Chip key={cap} size="sm" variant="soft" color="accent">
+                                  {t(key)}
+                                </Chip>
+                              ) : null;
+                            })}
+                            {item.requires_tasks && item.requires_tasks.length > 0 && (
+                              <Chip size="sm" variant="soft" color="warning">
+                                {t("modelsRequiresLabel")}:{" "}
+                                {item.requires_tasks.map((rt) => t(taskLabelKey(rt))).join(", ")}
+                              </Chip>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-muted">
+                            <span className="inline-flex items-center gap-1">
+                              <HardDrive className="h-3 w-3" />~
+                              {formatBytes(item.estimated_disk_bytes)}
+                            </span>
+                            <span>·</span>
+                            <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                            {reasonKey && (
+                              <>
+                                <span>·</span>
+                                <span>{t(reasonKey)}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="w-full shrink-0 md:w-48">
+                          <ModelCardFooter
+                            layout="list"
+                            installedRecord={installedMatch}
+                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+                            downloadState={dl}
+                            downloadBusy={downloadBusyRepo === dlRepo}
+                            activating={activatingId === installedMatch?.id}
+                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+                            onInstall={() => handleCatalogInstall(item, description)}
+                            onLoad={() =>
+                              installedMatch &&
+                              requestLoadModel(installedMatch, item.estimated_ram_bytes)
+                            }
+                            onUnload={() =>
+                              installedMatch && unloadModel.mutate(installedMatch.id)
+                            }
+                            onPause={() => void handlePauseDownload(dlRepo)}
+                            onResume={() => void handleResumeDownload(dlRepo)}
+                            onCancel={() => void handleCancelDownload(dlRepo)}
+                          />
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -1604,13 +1621,11 @@ export function ModelHubPage() {
         </Tabs.Panel>
 
         {/* Installed Tab */}
-        <Tabs.Panel id="installed" className="pt-4 space-y-5">
+        <Tabs.Panel id="installed" className="space-y-5 pt-4">
           {downloads.length > 0 && (
-            <Card>
-              <Card.Header>
-                <Card.Title className="text-sm">{t("modelsDownloading")}</Card.Title>
-              </Card.Header>
-              <Card.Content className="space-y-3">
+            <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/25 p-4">
+              <h2 className="text-sm font-semibold text-foreground">{t("modelsDownloading")}</h2>
+              <div className="space-y-3">
                 {downloads.map((dl) => {
                   const pct = Math.round(dl.progress * 100);
                   const metrics = formatDownloadMetrics(dl);
@@ -1691,13 +1706,13 @@ export function ModelHubPage() {
                     </div>
                   );
                 })}
-              </Card.Content>
-            </Card>
+              </div>
+            </div>
           )}
 
-          <Card>
-            <Card.Header className="flex flex-wrap items-center justify-between gap-2">
-              <Card.Title>{t("installedModels")}</Card.Title>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-foreground">{t("installedModels")}</h2>
               <Button
                 size="sm"
                 variant="secondary"
@@ -1707,216 +1722,213 @@ export function ModelHubPage() {
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("modelsRescanCacheBtn")}
               </Button>
-            </Card.Header>
-            <Card.Content>
-              {installedModels.length > 0 ? (
-                <div className="space-y-2.5">
-                  {installedModels.map((m) => {
-                    const catalogMatch = catalogByRepo.get(m.hf_repo_id.toLowerCase());
-                    return (
-                      <div
-                        key={m.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator px-4 py-3 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/35"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium text-foreground">
-                              {shortRepoName(m.hf_repo_id)}
-                            </span>
-                            <Chip size="sm" variant="soft" color="default" className="uppercase">
-                              {t(taskLabelKey(m.task_type))}
-                            </Chip>
-                            <Chip size="sm" variant="soft" color="default">
-                              <Cpu className="h-3 w-3" />
-                              {m.driver_id}
-                            </Chip>
-                            {m.loaded && (
-                              <Chip size="sm" variant="soft" color="success">
-                                {t("loaded")}
-                              </Chip>
-                            )}
-                            {((m.dependents?.models?.length ?? 0) > 0 ||
-                              (m.dependents?.features?.length ?? 0) > 0) && (
-                              <Chip size="sm" variant="soft" color="warning">
-                                {t("modelsUsedByLabel")}:{" "}
-                                {[
-                                  ...(m.dependents?.features ?? []).map((fid) => {
-                                    const b = bundlesQuery.data?.bundles[fid];
-                                    return b ? (locale === "vi" ? b.name_vi : b.name_en) : fid;
-                                  }),
-                                  ...(m.dependents?.models ?? []).map((rid) => shortRepoName(rid)),
-                                ].join(", ")}
-                              </Chip>
-                            )}
-                            <ModelExternalLinks
-                              repoId={m.hf_repo_id}
-                              githubUrl={catalogMatch?.github_url}
-                            />
-                          </div>
-                          <div className="mt-0.5 text-xs text-muted">
-                            {m.hf_repo_id} · {formatBytes(m.size_bytes)}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {m.loaded ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              isPending={activatingId === m.id}
-                              onPress={() => unloadModel.mutate(m.id)}
-                            >
-                              <Square className="h-3.5 w-3.5" />
-                              {t("unloadModel")}
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
-                              onPress={() => requestLoadModel(m, catalogMatch?.estimated_ram_bytes)}
-                            >
-                              {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
-                              {activeModelLoads[m.id]?.stage === "provisioning"
-                                ? t("modelsProvisioningEnv")
-                                : activeModelLoads[m.id]
-                                  ? t("modelsLoadingWeights")
-                                  : t("loadModel")}
-                            </Button>
-                          )}
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="ghost"
-                            aria-label={t("deleteBtn")}
-                            onPress={() => handleRequestDeleteModel(m)}
-                            className="text-danger"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="py-4 text-sm text-muted">{t("noModels")}</p>
-              )}
-            </Card.Content>
-          </Card>
-        </Tabs.Panel>
-
-        {/* Runtime Engines Tab */}
-        <Tabs.Panel id="runtime" className="pt-4">
-          <Card>
-            <Card.Header className="flex-row items-start gap-2.5">
-              <Plug className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
-              <div>
-                <Card.Title>{t("adaptersTitle")}</Card.Title>
-                <Card.Description>{t("adaptersSubtitle")}</Card.Description>
-              </div>
-            </Card.Header>
-            <Card.Content className="space-y-4">
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {adaptersList.map((ad) => {
-                  const isCompatible = ad.compatible ?? true;
-                  const statusColor = !isCompatible
-                    ? "warning"
-                    : ad.env_ready
-                      ? "success"
-                      : "default";
-                  const statusLabel = !isCompatible
-                    ? t("adapterStatusOtherOs")
-                    : ad.env_ready
-                      ? t("adapterStatusReady")
-                      : t("adapterStatusAuto");
-                  const taskLabel = ad.task === "both" ? "TTS · STT" : ad.task.toUpperCase();
-                  const accels = ad.supported_accelerators ?? [];
-
+            </div>
+            {installedModels.length > 0 ? (
+              <div className="space-y-2.5">
+                {installedModels.map((m) => {
+                  const catalogMatch = catalogByRepo.get(m.hf_repo_id.toLowerCase());
                   return (
                     <div
-                      key={ad.id}
-                      className={`flex items-start justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/60 px-3 py-2.5 text-xs ${
-                        !isCompatible ? "opacity-60" : ""
-                      }`}
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 px-4 py-3 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
                     >
-                      <div className="min-w-0 space-y-1">
-                        <div className="truncate font-medium text-foreground">{ad.name}</div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                          <span>{taskLabel}</span>
-                          <span>·</span>
-                          <span>
-                            {ad.is_builtin ? t("adapterBuiltinBadge") : t("adapterCustomBadge")}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-foreground">
+                            {shortRepoName(m.hf_repo_id)}
                           </span>
-                          {isCompatible && accels.length > 0 && (
-                            <>
-                              <span>·</span>
-                              <span className="font-mono uppercase text-foreground/80">
-                                {accels.join("/")}
-                              </span>
-                            </>
+                          <Chip size="sm" variant="soft" color="default" className="uppercase">
+                            {t(taskLabelKey(m.task_type))}
+                          </Chip>
+                          <Chip size="sm" variant="soft" color="default">
+                            <Cpu className="h-3 w-3" />
+                            {m.driver_id}
+                          </Chip>
+                          {m.loaded && (
+                            <Chip size="sm" variant="soft" color="success">
+                              {t("loaded")}
+                            </Chip>
                           )}
+                          {((m.dependents?.models?.length ?? 0) > 0 ||
+                            (m.dependents?.features?.length ?? 0) > 0) && (
+                            <Chip size="sm" variant="soft" color="warning">
+                              {t("modelsUsedByLabel")}:{" "}
+                              {[
+                                ...(m.dependents?.features ?? []).map((fid) => {
+                                  const b = bundlesQuery.data?.bundles[fid];
+                                  return b ? (locale === "vi" ? b.name_vi : b.name_en) : fid;
+                                }),
+                                ...(m.dependents?.models ?? []).map((rid) => shortRepoName(rid)),
+                              ].join(", ")}
+                            </Chip>
+                          )}
+                          <ModelExternalLinks
+                            repoId={m.hf_repo_id}
+                            githubUrl={catalogMatch?.github_url}
+                          />
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          {m.hf_repo_id} · {formatBytes(m.size_bytes)}
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Chip size="sm" variant="soft" color={statusColor}>
-                          {statusLabel}
-                        </Chip>
-                        {!ad.is_builtin && (
+                      <div className="flex items-center gap-2">
+                        {m.loaded ? (
                           <Button
-                            isIconOnly
                             size="sm"
-                            variant="ghost"
-                            aria-label={t("deleteBtn")}
-                            onPress={() => deleteAdapterMutation.mutate(ad.id)}
-                            className="text-danger"
+                            variant="secondary"
+                            isPending={activatingId === m.id}
+                            onPress={() => unloadModel.mutate(m.id)}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Square className="h-3.5 w-3.5" />
+                            {t("unloadModel")}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
+                            onPress={() => requestLoadModel(m, catalogMatch?.estimated_ram_bytes)}
+                          >
+                            {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
+                            {activeModelLoads[m.id]?.stage === "provisioning"
+                              ? t("modelsProvisioningEnv")
+                              : activeModelLoads[m.id]
+                                ? t("modelsLoadingWeights")
+                                : t("loadModel")}
                           </Button>
                         )}
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t("deleteBtn")}
+                          onPress={() => handleRequestDeleteModel(m)}
+                          className="text-danger"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
                       </div>
                     </div>
                   );
                 })}
               </div>
+            ) : (
+              <p className="py-4 text-sm text-muted">{t("noModels")}</p>
+            )}
+          </div>
+        </Tabs.Panel>
 
-              <div className="space-y-3 border-t border-separator pt-4">
-                <p className="text-xs font-medium text-muted">
-                  {t("adapterCustomSectionTitle")}
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    fullWidth
-                    variant="secondary"
-                    aria-label={t("adapterPathPlaceholder")}
-                    value={adapterSourceDir}
-                    onChange={(e) => setAdapterSourceDir(e.target.value)}
-                    placeholder={t("adapterPathPlaceholder")}
-                    className="min-w-56 flex-1"
-                  />
-                  <Button
-                    variant="primary"
-                    isDisabled={!adapterSourceDir.trim() || !adapterApproved}
-                    isPending={importAdapterMutation.isPending}
-                    onPress={() => importAdapterMutation.mutate()}
-                  >
-                    {t("adapterImportBtn")}
-                  </Button>
+        {/* Runtime Engines Tab */}
+        <Tabs.Panel id="runtime" className="space-y-4 pt-4">
+          <div className="flex items-start gap-2.5">
+            <Plug className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">{t("adaptersTitle")}</h2>
+              <p className="mt-0.5 text-xs text-muted">{t("adaptersSubtitle")}</p>
+            </div>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {adaptersList.map((ad) => {
+              const isCompatible = ad.compatible ?? true;
+              const statusColor = !isCompatible
+                ? "warning"
+                : ad.env_ready
+                  ? "success"
+                  : "default";
+              const statusLabel = !isCompatible
+                ? t("adapterStatusOtherOs")
+                : ad.env_ready
+                  ? t("adapterStatusReady")
+                  : t("adapterStatusAuto");
+              const taskLabel = ad.task === "both" ? "TTS · STT" : ad.task.toUpperCase();
+              const accels = ad.supported_accelerators ?? [];
+
+              return (
+                <div
+                  key={ad.id}
+                  className={`flex items-start justify-between gap-2 rounded-xl border border-separator bg-surface-secondary/25 px-3 py-2.5 text-xs ${
+                    !isCompatible ? "opacity-60" : ""
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="truncate font-medium text-foreground">{ad.name}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                      <span>{taskLabel}</span>
+                      <span>·</span>
+                      <span>
+                        {ad.is_builtin ? t("adapterBuiltinBadge") : t("adapterCustomBadge")}
+                      </span>
+                      {isCompatible && accels.length > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono uppercase text-foreground/80">
+                            {accels.join("/")}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Chip size="sm" variant="soft" color={statusColor}>
+                      {statusLabel}
+                    </Chip>
+                    {!ad.is_builtin && (
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("deleteBtn")}
+                        onPress={() => deleteAdapterMutation.mutate(ad.id)}
+                        className="text-danger"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <Checkbox isSelected={adapterApproved} onChange={setAdapterApproved}>
-                  <Checkbox.Content>
-                    <Checkbox.Control>
-                      <Checkbox.Indicator />
-                    </Checkbox.Control>
-                    {t("adapterApprove")}
-                  </Checkbox.Content>
-                </Checkbox>
-              </div>
-            </Card.Content>
-          </Card>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 border-t border-separator pt-4">
+            <p className="text-xs font-medium text-muted">
+              {t("adapterCustomSectionTitle")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                fullWidth
+                variant="secondary"
+                aria-label={t("adapterPathPlaceholder")}
+                value={adapterSourceDir}
+                onChange={(e) => setAdapterSourceDir(e.target.value)}
+                placeholder={t("adapterPathPlaceholder")}
+                className="min-w-56 flex-1"
+              />
+              <Button
+                variant="primary"
+                isDisabled={!adapterSourceDir.trim() || !adapterApproved}
+                isPending={importAdapterMutation.isPending}
+                onPress={() => importAdapterMutation.mutate()}
+              >
+                {t("adapterImportBtn")}
+              </Button>
+            </div>
+            <Checkbox isSelected={adapterApproved} onChange={setAdapterApproved}>
+              <Checkbox.Content>
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                {t("adapterApprove")}
+              </Checkbox.Content>
+            </Checkbox>
+          </div>
         </Tabs.Panel>
       </Tabs>
+        </Card.Content>
+      </Card>
 
       {/* Click-to-Confirm Install Modal */}
       <Modal.Backdrop
