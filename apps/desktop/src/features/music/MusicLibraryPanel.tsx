@@ -17,6 +17,8 @@ import {
 } from "@heroui/react";
 import {
   Archive,
+  Check,
+  Copy,
   Disc3,
   Download,
   FileAudio,
@@ -114,11 +116,40 @@ export function MusicLibraryPanel({
   const [openLyricsIds, setOpenLyricsIds] = useState<Record<string, boolean>>({});
   const [openStemsIds, setOpenStemsIds] = useState<Record<string, boolean>>({});
   const [repaintTrackId, setRepaintTrackId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
   const [pendingAction, setPendingAction] = useState<{
     assessment: MemoryRiskAssessment;
     actionLabel: string;
     run: () => void;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopiedKey(null);
+        copyResetTimerRef.current = null;
+      }, 1500);
+      toast.success(t("toastCopied"));
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   const statusQuery = useQuery({
     queryKey: ["system-status"],
@@ -559,13 +590,35 @@ export function MusicLibraryPanel({
                         downloadName={`${track.title}.wav`}
                       />
 
-                      {/* Collapsible Style & Lyrics Drawer */}
+                      {/* Collapsible Separated Style & Lyrics Boxes */}
                       {lyricsOpen && hasDetails && (
-                        <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/60 p-3.5">
+                        <div className="space-y-2.5">
                           {track.style_tags && (
-                            <div className="space-y-1">
-                              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                                {t("musicStyleTagsLabel")}
+                            <div className="space-y-2 rounded-xl border border-separator bg-surface p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                                  {t("musicStyleTagsLabel")}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onPress={() =>
+                                    void handleCopyText(`${track.id}:style`, track.style_tags)
+                                  }
+                                  className="h-7 gap-1 px-2 text-xs text-muted hover:text-foreground"
+                                >
+                                  {copiedKey === `${track.id}:style` ? (
+                                    <>
+                                      <Check className="h-3.5 w-3.5 text-success" />
+                                      <span>{t("copiedBtn")}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="h-3.5 w-3.5" />
+                                      <span>{t("copyBtn")}</span>
+                                    </>
+                                  )}
+                                </Button>
                               </div>
                               <p className="text-xs leading-relaxed text-foreground">
                                 {track.style_tags}
@@ -573,9 +626,31 @@ export function MusicLibraryPanel({
                             </div>
                           )}
                           {track.lyrics && (
-                            <div className="space-y-1">
-                              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                                {t("musicLyricsLabel")}
+                            <div className="space-y-2 rounded-xl border border-separator bg-surface p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                                  {t("musicLyricsLabel")}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onPress={() =>
+                                    void handleCopyText(`${track.id}:lyrics`, track.lyrics)
+                                  }
+                                  className="h-7 gap-1 px-2 text-xs text-muted hover:text-foreground"
+                                >
+                                  {copiedKey === `${track.id}:lyrics` ? (
+                                    <>
+                                      <Check className="h-3.5 w-3.5 text-success" />
+                                      <span>{t("copiedBtn")}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="h-3.5 w-3.5" />
+                                      <span>{t("copyBtn")}</span>
+                                    </>
+                                  )}
+                                </Button>
                               </div>
                               <pre className="max-h-56 overflow-y-auto font-sans text-xs leading-relaxed whitespace-pre-wrap text-foreground">
                                 {track.lyrics}
