@@ -1,0 +1,22 @@
+[package]
+name = "vs-worker-whisper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vs-worker-whisper"
+path = "src/main.rs"
+
+[dependencies]
+native-worker-rpc = { path = "../../crates/native-worker-rpc" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs = "0.16"
+
+[lints]
+workspace = true

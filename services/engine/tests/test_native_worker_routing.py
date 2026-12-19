@@ -340,3 +340,34 @@ def test_inspector_classifies_whisper_ggml_as_safe_faster_whisper() -> None:
     sec = _build_security_report(["ggml-large-v3-turbo-q5_0.bin"], {})
     assert sec.badge == "verified_safe"
     assert sec.has_pickle_weights is False
+
+
+@pytest.mark.asyncio
+async def test_compiled_vs_worker_whisper_rpc_lifecycle(tmp_path: Path) -> None:
+    exe_name = "vs-worker-whisper.exe" if sys.platform == "win32" else "vs-worker-whisper"
+    repo_root = Path(__file__).resolve().parents[3]
+    bin_path = repo_root / "packages" / "native-worker" / "target" / "release" / exe_name
+    if not bin_path.is_file():
+        pytest.skip("vs-worker-whisper release binary not built")
+
+    empty_dir = tmp_path / "empty_whisper"
+    empty_dir.mkdir()
+    worker = WorkerProcess(
+        native_binary=bin_path,
+        env=build_sanitized_env(Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")),
+    )
+    await worker.start()
+    try:
+        assert worker.runtime_kind == "native"
+        assert worker.pid is not None
+        assert worker.rss_bytes() > 0
+        assert await worker.call("ping", {}) == {"status": "ok"}
+
+        with pytest.raises(RuntimeError, match=r"Worker RPC error \(load\).*GGML"):
+            await worker.call("load", {"model_dir": str(empty_dir), "device": "cpu"})
+
+        # Worker stays alive and responsive after a clean load error
+        assert await worker.call("ping", {}) == {"status": "ok"}
+    finally:
+        await worker.terminate()
+    assert not worker.is_alive
