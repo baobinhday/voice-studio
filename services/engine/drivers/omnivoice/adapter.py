@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import wave
@@ -25,6 +26,16 @@ def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
+def _clear_torch_cache() -> None:
+    with contextlib.suppress(ImportError, RuntimeError):
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+
+
 class Adapter(BaseTTSAdapter):
     """Adapter for k2-fsa/OmniVoice multilingual cloning and voice design."""
 
@@ -35,12 +46,14 @@ class Adapter(BaseTTSAdapter):
         import torch  # type: ignore[import-not-found]
         from omnivoice import OmniVoice  # type: ignore[import-not-found]
 
-        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        dev = device.lower()
+        dtype = torch.float16 if (dev.startswith("cuda") or dev == "mps") else torch.float32
         self._model = _call_filtered(
             OmniVoice.from_pretrained,
             model_dir,
             device_map=device,
             dtype=dtype,
+            low_cpu_mem_usage=True,
             load_asr=False,
         )
 
@@ -49,16 +62,23 @@ class Adapter(BaseTTSAdapter):
             raise RuntimeError("OmniVoice model is not loaded")
         import numpy as np
 
+        ctx: Any = contextlib.nullcontext()
+        with contextlib.suppress(ImportError):
+            import torch  # type: ignore[import-not-found]
+
+            ctx = torch.inference_mode()
+
         design_prompt = (req.extra_params or {}).get("voice_design_prompt")
-        wav_out = _call_filtered(
-            self._model.generate,
-            text=req.text,
-            ref_audio=req.voice_sample_path,
-            ref_text=req.reference_text,
-            instruct=design_prompt,
-            language=req.language,
-            speed=req.speed,
-        )
+        with ctx:
+            wav_out = _call_filtered(
+                self._model.generate,
+                text=req.text,
+                ref_audio=req.voice_sample_path,
+                ref_text=req.reference_text,
+                instruct=design_prompt,
+                language=req.language,
+                speed=req.speed,
+            )
         first = wav_out[0] if isinstance(wav_out, (list, tuple)) else wav_out
         if hasattr(first, "detach"):
             arr = first.detach().cpu().numpy().squeeze().astype(np.float32)
@@ -86,3 +106,4 @@ class Adapter(BaseTTSAdapter):
     def unload(self) -> None:
         self._model = None
         gc.collect()
+        _clear_torch_cache()

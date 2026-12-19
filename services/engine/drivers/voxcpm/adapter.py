@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import wave
@@ -25,6 +26,16 @@ def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
+def _clear_torch_cache() -> None:
+    with contextlib.suppress(ImportError, RuntimeError):
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+
+
 class Adapter(BaseTTSAdapter):
     """Adapter for OpenBMB VoxCPM2 48kHz multilingual cloning and voice design."""
 
@@ -38,6 +49,7 @@ class Adapter(BaseTTSAdapter):
             VoxCPM.from_pretrained,
             model_dir,
             load_denoiser=False,
+            low_cpu_mem_usage=True,
         )
 
     def synthesize(self, req: SynthesisRequest) -> SynthesisResult:
@@ -45,16 +57,23 @@ class Adapter(BaseTTSAdapter):
             raise RuntimeError("VoxCPM2 model is not loaded")
         import numpy as np
 
+        ctx: Any = contextlib.nullcontext()
+        with contextlib.suppress(ImportError):
+            import torch  # type: ignore[import-not-found]
+
+            ctx = torch.inference_mode()
+
         design_prompt = (req.extra_params or {}).get("voice_design_prompt")
         text_input = f"{design_prompt}: {req.text}" if design_prompt else req.text
-        wav = _call_filtered(
-            self._model.generate,
-            text=text_input,
-            prompt_wav_path=req.voice_sample_path,
-            prompt_text=req.reference_text,
-            cfg_value=2.0,
-            inference_timesteps=10,
-        )
+        with ctx:
+            wav = _call_filtered(
+                self._model.generate,
+                text=text_input,
+                prompt_wav_path=req.voice_sample_path,
+                prompt_text=req.reference_text,
+                cfg_value=2.0,
+                inference_timesteps=10,
+            )
         if hasattr(wav, "detach"):
             arr = wav.detach().cpu().numpy().squeeze().astype(np.float32)
         else:
@@ -82,3 +101,4 @@ class Adapter(BaseTTSAdapter):
     def unload(self) -> None:
         self._model = None
         gc.collect()
+        _clear_torch_cache()

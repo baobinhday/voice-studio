@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import shutil
 import wave
@@ -276,6 +277,83 @@ def _coerce_bool(value: Any, default: bool = True) -> bool:
     return bool(value)
 
 
+def _worker_accepts_notifications(worker: Any) -> bool:
+    call_fn = getattr(worker, "call", None)
+    if not callable(call_fn):
+        return False
+    try:
+        params = inspect.signature(call_fn).parameters
+    except (ValueError, TypeError):
+        return False
+    return "on_notification" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+async def _call_worker(
+    worker: Any,
+    method: str,
+    params: dict[str, Any],
+    *,
+    timeout: float = 300.0,
+    on_notification: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Invoke worker.call, forwarding on_notification when supported by the worker."""
+    if on_notification is not None and _worker_accepts_notifications(worker):
+        return await worker.call(method, params, timeout=timeout, on_notification=on_notification)
+    return await worker.call(method, params, timeout=timeout)
+
+
+def _make_notification_handler(
+    state: Any,
+    *,
+    job_id: str | None,
+    chunk_idx: int,
+    total_chunks: int,
+    report_progress: bool = True,
+    base_meta: dict[str, Any] | None = None,
+) -> Callable[[str, dict[str, Any]], None]:
+    """Forward JSON-RPC worker notifications to PriorityJobQueue and EventBus SSE."""
+
+    def _handle(method: str, params: dict[str, Any]) -> None:
+        if method == "notifications/progress":
+            if not (job_id and report_progress):
+                return
+            try:
+                sub = float(params.get("progress", 0.0))
+            except (TypeError, ValueError):
+                sub = 0.0
+            sub = max(0.0, min(0.99, sub))
+            overall = min(0.99, max(0.0, (chunk_idx + sub) / max(total_chunks, 1)))
+            meta: dict[str, Any] = dict(base_meta or {})
+            meta.update(
+                {
+                    "chunk": chunk_idx + 1,
+                    "total_chunks": total_chunks,
+                    "sub_progress": round(sub, 3),
+                }
+            )
+            if params.get("stage"):
+                meta["stage"] = str(params["stage"])
+            if params.get("message"):
+                meta["message"] = str(params["message"])
+            state.queue.update_progress(job_id, overall, meta)
+        elif method == "notifications/audio_chunk":
+            event_bus = getattr(state, "event_bus", None)
+            if event_bus is not None:
+                event_bus.publish(
+                    "worker.audio_chunk",
+                    {
+                        "job_id": job_id,
+                        "chunk": chunk_idx + 1,
+                        "total_chunks": total_chunks,
+                        **params,
+                    },
+                )
+
+    return _handle
+
+
 def _can_auto_anchor(driver: DriverSpec) -> bool:
     """Return True if the driver relies on zero-shot reference cloning when no preset is active."""
     return bool(driver.manifest.capabilities.voice_cloning) and (
@@ -395,7 +473,16 @@ async def synthesize_to_wav_unlocked(
 
                 chunk_path = state.settings.outputs_dir / f".chunk_{uuid4().hex[:10]}_{idx}.wav"
                 try:
-                    await worker.call(
+                    notif_handler = _make_notification_handler(
+                        state,
+                        job_id=job_id,
+                        chunk_idx=idx,
+                        total_chunks=total,
+                        report_progress=report_progress,
+                        base_meta={"recycling": False},
+                    )
+                    await _call_worker(
+                        worker,
                         "synthesize",
                         {
                             "text": seg.text,
@@ -409,6 +496,7 @@ async def synthesize_to_wav_unlocked(
                             "extra_params": chunk_extra_params,
                         },
                         timeout=300.0,
+                        on_notification=notif_handler,
                     )
                     if active_anchor is not None:
                         active_anchor.record_chunk(chunk_path, seg.text)
@@ -611,10 +699,24 @@ async def run_stt_pipeline(
                     chunk_input = prepared_wav
 
                 try:
-                    res = await worker.call(
+                    notif_handler = _make_notification_handler(
+                        state,
+                        job_id=job_holder.get("id"),
+                        chunk_idx=idx,
+                        total_chunks=total_chunks,
+                        base_meta={
+                            "stage": "transcribing",
+                            "processed_sec": round(start_sec, 1),
+                            "total_sec": round(total_duration, 1),
+                            "recycling": False,
+                        },
+                    )
+                    res = await _call_worker(
+                        worker,
                         "transcribe",
                         {"audio_path": str(chunk_input), "language": language, "task": task},
                         timeout=300.0,
+                        on_notification=notif_handler,
                     )
                 finally:
                     if chunk_wav is not None:

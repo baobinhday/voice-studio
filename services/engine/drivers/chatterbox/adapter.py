@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import wave
 from pathlib import Path
 from typing import Any
 
 from voice_studio_sdk import BaseTTSAdapter, SynthesisRequest, SynthesisResult
+
+
+def _clear_torch_cache() -> None:
+    with contextlib.suppress(ImportError, RuntimeError):
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
 
 class Adapter(BaseTTSAdapter):
@@ -26,10 +37,17 @@ class Adapter(BaseTTSAdapter):
             raise RuntimeError("Chatterbox model is not loaded")
         import numpy as np
 
-        wav_tensor = self._model.generate(
-            req.text,
-            audio_prompt_path=req.voice_sample_path,
-        )
+        ctx: Any = contextlib.nullcontext()
+        with contextlib.suppress(ImportError):
+            import torch  # type: ignore[import-not-found]
+
+            ctx = torch.inference_mode()
+
+        with ctx:
+            wav_tensor = self._model.generate(
+                req.text,
+                audio_prompt_path=req.voice_sample_path,
+            )
         arr = wav_tensor.detach().cpu().numpy().squeeze().astype(np.float32)
         arr = np.clip(arr, -1.0, 1.0)
         pcm16 = (arr * 32767.0).astype(np.int16)
@@ -50,3 +68,4 @@ class Adapter(BaseTTSAdapter):
     def unload(self) -> None:
         self._model = None
         gc.collect()
+        _clear_torch_cache()

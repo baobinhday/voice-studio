@@ -86,11 +86,16 @@ class ModelPool:
                 await self._reaper_task
         await self.unload_all()
 
+    def total_workers_rss_bytes(self) -> int:
+        """Return total resident memory (bytes) summed across all active worker subprocesses."""
+        return sum(slot.rss_bytes() for slot in self._slots.values())
+
     def status(self) -> dict[str, Any]:
         """Return current slot occupancy snapshot."""
         return {
             "slot_mode": self._slot_mode,
             "idle_unload_sec": self._idle_unload_sec,
+            "total_workers_rss_bytes": self.total_workers_rss_bytes(),
             "slots": {key: slot.to_dict() for key, slot in self._slots.items()},
         }
 
@@ -118,6 +123,46 @@ class ModelPool:
         if estimated_ram_bytes > 0:
             return int(vm.available) < (estimated_ram_bytes + 1 * 1024**3)
         return False
+
+    async def _evict_for_ram_pressure_unlocked(
+        self,
+        *,
+        keep_key: str | None,
+        required_headroom_bytes: int,
+        ram_percent_limit: float = 82.0,
+    ) -> bool:
+        """Evict unpinned LRU (heaviest RSS tie-break) slots until RAM headroom is restored."""
+        evicted_any = False
+        estimated_reclaimed = 0
+        while True:
+            vm = psutil.virtual_memory()
+            projected_avail = int(vm.available) + estimated_reclaimed
+            under_percent_pressure = float(vm.percent) >= ram_percent_limit
+            under_headroom_pressure = (
+                required_headroom_bytes > 0 and projected_avail < required_headroom_bytes
+            )
+            if not under_percent_pressure and not under_headroom_pressure:
+                break
+            if evicted_any and not under_headroom_pressure and estimated_reclaimed > 0:
+                # Re-check avoids wiping pinned slots when psutil is statically mocked in tests.
+                total = max(int(getattr(vm, "total", 0) or 0), 1)
+                if ((float(vm.percent) / 100.0) * total - estimated_reclaimed) / total * 100.0 < ram_percent_limit:
+                    break
+
+            candidates = [
+                (key, slot) for key, slot in self._slots.items() if key != keep_key
+            ]
+            if not candidates:
+                break
+            # Prefer evicting unpinned, least-recently-used, heaviest-RSS workers first.
+            victim_key, victim_slot = min(
+                candidates,
+                key=lambda item: (item[1].pinned, item[1].last_used_at, -item[1].rss_bytes()),
+            )
+            estimated_reclaimed += max(victim_slot.rss_bytes(), 1)
+            await self._evict_slot_unlocked(victim_key)
+            evicted_any = True
+        return evicted_any
 
     async def acquire(
         self,
@@ -166,9 +211,20 @@ class ModelPool:
                 for other_key in list(self._slots.keys()):
                     await self._evict_slot_unlocked(other_key)
                     evicted_any = True
-            elif "music" in self._slots and slot_key != "music":
-                await self._evict_slot_unlocked("music")
-                evicted_any = True
+            else:
+                if "music" in self._slots and slot_key != "music":
+                    await self._evict_slot_unlocked("music")
+                    evicted_any = True
+                required_headroom = (
+                    max(estimated_ram_bytes + 2 * 1024**3, 8 * 1024**3)
+                    if task_type in {"stem", "svc"}
+                    else (estimated_ram_bytes + 1 * 1024**3 if estimated_ram_bytes > 0 else 0)
+                )
+                if required_headroom > 0 and await self._evict_for_ram_pressure_unlocked(
+                    keep_key=slot_key,
+                    required_headroom_bytes=required_headroom,
+                ):
+                    evicted_any = True
 
             if native_binary is not None:
                 worker = WorkerProcess(
@@ -264,12 +320,15 @@ class ModelPool:
         *,
         max_chunks: int = 50,
         ram_percent_limit: float = 85.0,
+        max_worker_rss_bytes: int | None = None,
     ) -> bool:
         """Track completed chunks and signal recycling on count (Python only) or RAM pressure."""
         for slot in self._slots.values():
             if slot.model_id == model_id and slot.worker.is_alive:
                 slot.chunks_processed += 1
                 slot.last_used_at = time.monotonic()
+                if max_worker_rss_bytes is not None and slot.rss_bytes() >= max_worker_rss_bytes:
+                    return True
                 if slot.runtime_kind != "native" and slot.chunks_processed >= max_chunks:
                     return True
                 if slot.chunks_processed >= 5:
@@ -307,5 +366,17 @@ class ModelPool:
                 ]
                 for key in expired:
                     await self._evict_slot_unlocked(key)
-                if expired:
+                evicted_pressure = False
+                if mem_percent >= 85.0 and len(self._slots) > 1:
+                    unpinned = [
+                        (key, slot) for key, slot in self._slots.items() if not slot.pinned
+                    ]
+                    if unpinned:
+                        victim_key, _ = min(
+                            unpinned,
+                            key=lambda item: (item[1].last_used_at, -item[1].rss_bytes()),
+                        )
+                        await self._evict_slot_unlocked(victim_key)
+                        evicted_pressure = True
+                if expired or evicted_pressure:
                     self._publish_pool_status()

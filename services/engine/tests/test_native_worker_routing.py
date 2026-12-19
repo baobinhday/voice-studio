@@ -488,3 +488,172 @@ def test_vieneu_tts_hybrid_routing_only_for_gguf(
     (onnx_dir / "onnx_update").mkdir(parents=True)
     (onnx_dir / "onnx_update" / "model.onnx").write_bytes(b"onnx")
     assert resolve_native_binary_for_driver(vieneu_drv, onnx_dir, cfg) is None
+
+
+@pytest.mark.asyncio
+async def test_pool_rss_aware_lru_eviction_and_rss_recycle_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    pool = ModelPool(settings=cfg, event_bus=EventBus(), slot_mode="dual", idle_unload_sec=60)
+
+    class _SizedWorker:
+        def __init__(self, rss_mb: int) -> None:
+            self.is_alive = True
+            self._rss = rss_mb * 1024 * 1024
+
+        def rss_bytes(self) -> int:
+            return self._rss
+
+        async def call(self, _method: str, _params: dict[str, object], timeout: float = 15.0):
+            return {"unloaded": True}
+
+        async def terminate(self) -> None:
+            self.is_alive = False
+
+    gib = 1024**3
+    pool._slots["stt"] = LoadedSlot(
+        model_id="m_stt_pinned",
+        hf_repo_id="ggerganov/whisper.cpp",
+        task_type="stt",
+        driver_id="faster-whisper",
+        worker=_SizedWorker(512),  # type: ignore[arg-type]
+        runtime_kind="native",
+        pinned=True,
+        last_used_at=1.0,
+    )
+    pool._slots["tts"] = LoadedSlot(
+        model_id="m_tts_heavy",
+        hf_repo_id="openbmb/VoxCPM2",
+        task_type="tts",
+        driver_id="voxcpm",
+        worker=_SizedWorker(4096),  # type: ignore[arg-type]
+        runtime_kind="python",
+        pinned=False,
+        last_used_at=10.0,
+    )
+    assert pool.status()["total_workers_rss_bytes"] == (512 + 4096) * 1024 * 1024
+
+    # Under tight headroom, evict unpinned heavy TTS slot while preserving pinned STT slot.
+    monkeypatch.setattr(
+        "app.core.pool.psutil.virtual_memory",
+        lambda: SimpleNamespace(total=16 * gib, available=1 * gib, percent=88.0),
+    )
+    evicted = await pool._evict_for_ram_pressure_unlocked(
+        keep_key="stem",
+        required_headroom_bytes=4 * gib,
+    )
+    assert evicted is True
+    assert "tts" not in pool._slots
+    assert "stt" in pool._slots
+
+    # Worker RSS ceiling triggers recycle even before chunk count threshold.
+    assert (
+        pool.record_chunk_and_should_recycle(
+            "m_stt_pinned",
+            max_chunks=50,
+            max_worker_rss_bytes=256 * 1024 * 1024,
+        )
+        is True
+    )
+
+
+@pytest.mark.asyncio
+async def test_inference_forwards_worker_notifications_to_queue_and_event_bus() -> None:
+    from app.core.inference import _call_worker, _make_notification_handler
+
+    published: list[tuple[str, dict[str, object]]] = []
+    progress_updates: list[tuple[str, float, dict[str, object]]] = []
+
+    class _FakeBus:
+        def publish(self, event_type: str, data: dict[str, object]) -> None:
+            published.append((event_type, data))
+
+    class _FakeQueue:
+        def update_progress(self, job_id: str, progress: float, meta: dict[str, object]) -> None:
+            progress_updates.append((job_id, progress, meta))
+
+    fake_state = SimpleNamespace(event_bus=_FakeBus(), queue=_FakeQueue())
+    handler = _make_notification_handler(
+        fake_state,
+        job_id="job_1",
+        chunk_idx=1,
+        total_chunks=4,
+        base_meta={"stage": "generating"},
+    )
+
+    class _NotifyingWorker:
+        async def call(self, _method: str, _params: dict[str, object], timeout: float = 300.0, on_notification=None):
+            assert on_notification is not None
+            on_notification("notifications/progress", {"progress": 0.5, "stage": "decoding", "message": "step"})
+            on_notification("notifications/audio_chunk", {"seq": 0, "sample_rate": 24000, "is_final": False})
+            return {"ok": True}
+
+    class _LegacyWorker:
+        async def call(self, _method: str, _params: dict[str, object], timeout: float = 300.0):
+            return {"legacy": True}
+
+    assert await _call_worker(_NotifyingWorker(), "synthesize", {}, on_notification=handler) == {"ok": True}
+    assert await _call_worker(_LegacyWorker(), "synthesize", {}, on_notification=handler) == {"legacy": True}
+
+    assert len(progress_updates) == 1
+    job_id, overall, meta = progress_updates[0]
+    assert job_id == "job_1"
+    assert abs(overall - 0.375) < 1e-6
+    assert meta["stage"] == "decoding"
+    assert meta["chunk"] == 2
+    assert meta["total_chunks"] == 4
+
+    assert len(published) == 1
+    assert published[0][0] == "worker.audio_chunk"
+    assert published[0][1]["seq"] == 0
+    assert published[0][1]["job_id"] == "job_1"
+
+
+def test_tier2_adapters_use_low_cpu_mem_usage_and_dtype(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import types
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float16 = "fp16"  # type: ignore[attr-defined]
+    fake_torch.bfloat16 = "bf16"  # type: ignore[attr-defined]
+    fake_torch.float32 = "fp32"  # type: ignore[attr-defined]
+    fake_torch.cuda = SimpleNamespace(is_bf16_supported=lambda: True, is_available=lambda: False)  # type: ignore[attr-defined]
+    fake_torch.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False))  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    class _FakeQwen:
+        @staticmethod
+        def from_pretrained(model_dir: str, device_map: str, torch_dtype: object = None, low_cpu_mem_usage: bool = False):
+            calls.append(("qwen", {"device_map": device_map, "torch_dtype": torch_dtype, "low_cpu_mem_usage": low_cpu_mem_usage}))
+            return object()
+
+    class _FakeOmni:
+        @staticmethod
+        def from_pretrained(model_dir: str, device_map: str, dtype: object = None, low_cpu_mem_usage: bool = False, load_asr: bool = False):
+            calls.append(("omni", {"device_map": device_map, "dtype": dtype, "low_cpu_mem_usage": low_cpu_mem_usage, "load_asr": load_asr}))
+            return object()
+
+    qwen_mod = types.ModuleType("qwen_tts")
+    qwen_mod.Qwen3TTSModel = _FakeQwen  # type: ignore[attr-defined]
+    omni_mod = types.ModuleType("omnivoice")
+    omni_mod.OmniVoice = _FakeOmni  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "qwen_tts", qwen_mod)
+    monkeypatch.setitem(sys.modules, "omnivoice", omni_mod)
+
+    drivers_root = Path(__file__).resolve().parents[1] / "drivers"
+    for name in ("qwen3_tts", "omnivoice"):
+        spec = importlib.util.spec_from_file_location(f"drv_{name}", drivers_root / name / "adapter.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.Adapter().load("/tmp/m", "mps", {})
+
+    assert calls == [
+        ("qwen", {"device_map": "mps", "torch_dtype": "bf16", "low_cpu_mem_usage": True}),
+        ("omni", {"device_map": "mps", "dtype": "fp16", "low_cpu_mem_usage": True, "load_asr": False}),
+    ]

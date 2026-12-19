@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import wave
 from pathlib import Path
@@ -47,10 +48,17 @@ class Adapter(BaseTTSAdapter):
             or (req.extra_params or {}).get("kokoro_voice")
             or "af_heart"
         )
-        chunks = [
-            np.asarray(audio, dtype=np.float32)
-            for _gs, _ps, audio in self._pipeline(req.text, voice=voice, speed=req.speed)
-        ]
+        ctx: Any = contextlib.nullcontext()
+        with contextlib.suppress(ImportError):
+            import torch  # type: ignore[import-not-found]
+
+            ctx = torch.inference_mode()
+
+        with ctx:
+            chunks = [
+                np.asarray(audio, dtype=np.float32)
+                for _gs, _ps, audio in self._pipeline(req.text, voice=voice, speed=req.speed)
+            ]
         if not chunks:
             raise RuntimeError("Kokoro generated empty audio")
         merged = np.clip(np.concatenate(chunks), -1.0, 1.0)
@@ -72,3 +80,10 @@ class Adapter(BaseTTSAdapter):
     def unload(self) -> None:
         self._pipeline = None
         gc.collect()
+        with contextlib.suppress(ImportError, RuntimeError):
+            import torch  # type: ignore[import-not-found]
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
