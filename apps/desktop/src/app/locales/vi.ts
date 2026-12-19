@@ -735,7 +735,7 @@ export const viDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "Đã xong {done} file, {errors} file bị lỗi",
   dubQueueSavedFolderToast: "Đã lưu {count} file vào thư mục",
 
-  navMusic: "Tạo nhạc (Music)",
+  navMusic: "Tạo nhạc",
   modelsTaskMusic: "Tạo nhạc",
   modelsTaskStem: "Tách Stems",
   modelsTaskSvc: "Đổi giọng hát",
@@ -762,8 +762,8 @@ export const viDict: LocaleDict = {
     "Tôi tin tưởng và đồng ý chạy các bộ trọng số mã nguồn mở từ Hugging Face trên máy.",
   bundleInstallConfirmBtn: "Bắt đầu tải gói bắt buộc",
 
-  musicTitle: "Music Studio",
-  musicSubtitle: "Tạo nhạc kiểu Suno 100% local, tách Stems & đổi giọng hát",
+  musicTitle: "Tạo nhạc",
+  musicSubtitle: "Sáng tác nhạc trên máy, tách nhạc nền & đổi giọng hát",
   musicTabCreate: "Tạo",
   musicTabCover: "Cover",
   musicTabVoiceSwap: "Đổi giọng",
@@ -789,7 +789,7 @@ export const viDict: LocaleDict = {
     "Mô tả cảm xúc, thể loại, nhạc cụ, chất giọng... VD: Nhạc acoustic ballad buồn về đêm mưa Đà Lạt, giọng nam ấm",
   musicSongTitleLabel: "Tên bài hát (tùy chọn)",
   musicSongTitlePlaceholder: "Bài hát mới",
-  musicStyleTagsLabel: "Thể loại & Phong cách (Style Tags)",
+  musicStyleTagsLabel: "Phong cách",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, guitar, 92 BPM",
   musicLyricsLabel: "Lời bài hát (Lyrics)",
   musicLyricsPlaceholder: "[Verse]\nNhập lời bài hát ở đây...\n\n[Chorus]\n...",
@@ -821,7 +821,7 @@ export const viDict: LocaleDict = {
   musicSwappingBtn: "Đang tách & đổi giọng hát...",
   musicVoiceSwapDoneToast: "Đã đổi giọng hát xong",
 
-  musicWelcomeTitle: "Thiết lập Music Studio kiểu Suno trên máy",
+  musicWelcomeTitle: "Thiết lập tính năng Tạo nhạc trên máy",
   musicWelcomeBody:
     "Bạn có thể chỉ tải gói Cơ bản (ACE-Step 1.5, HeartMuLa hoặc MusicGen) để Tạo/Cover/Repaint, hoặc cài trọn bộ Music Pro (thêm Audio Separator Tách Stems & Amphion Vevo 1.5 Đổi giọng hát).",
   musicInstallCoreBtn: "Cài gói Cơ bản (1 model)",
@@ -878,9 +878,9 @@ export const viDict: LocaleDict = {
   toastRescanRepaired: "Đã cập nhật lại {count} đường dẫn mô hình",
   toastRescanSkipped: "Đã bỏ qua {count} thư mục cache không hỗ trợ hoặc thiếu trọng số",
 
-  musicAiLyricsToggle: "AI tự viết lời (5Hz-LM)",
+  musicAiLyricsToggle: "AI tự viết lời bài hát",
   musicAiLyricsHint:
-    "Mặc định tắt để tiết kiệm RAM (~6 GB). Bật khi muốn AI tự sáng tác lời chi tiết từ ý tưởng ngắn (+4 GB RAM).",
+    "Bật để AI tự sáng tác lời hoàn chỉnh từ một ý tưởng ngắn. Sẽ mất thêm một chút thời gian xử lý.",
 
   memGuardWarnTitle: "Cảnh báo bộ nhớ & cấu hình khiêm tốn",
   memGuardCritTitle: "Thiếu RAM/VRAM — nguy cơ giật lag hoặc treo máy",
@@ -915,9 +915,9 @@ export const viDict: LocaleDict = {
   musicVocalStyleDuet: "Song ca Nam–Nữ",
   musicVocalStyleChoir: "Hợp xướng (Choir)",
 
-  musicLyricAlignToggle: "Bám lời chuẩn xác (5Hz-LM)",
+  musicLyricAlignToggle: "Bám sát lời bài hát",
   musicLyricAlignHint:
-    "Tự bật cho bài dài trên 1 phút. Lập lịch bám từng đoạn lời tuần tự trước khi dựng nhạc (không tăng đỉnh RAM) để tránh nhảy/cắt đoạn.",
+    "Tự bật cho bài dài trên 1 phút. Giúp ca sĩ AI hát đầy đủ từng câu, từng đoạn mà không bị nhảy hay cắt bớt lời (thời gian tạo sẽ lâu hơn một chút).",
 
   voicesFilterAll: "Tất cả",
   voicesFilterCloned: "Giọng Clone",

@@ -722,7 +722,7 @@ export const enDict = {
   dubQueueFinishedWithErrorsToast: "Completed {done} files, {errors} failed",
   dubQueueSavedFolderToast: "Saved {count} files to folder",
 
-  navMusic: "Music Studio",
+  navMusic: "Music",
   modelsTaskMusic: "Music",
   modelsTaskStem: "Stems",
   modelsTaskSvc: "Voice Swap",
@@ -749,8 +749,8 @@ export const enDict = {
     "I trust and approve running these local Hugging Face & open-source model weights.",
   bundleInstallConfirmBtn: "Download Required Packages",
 
-  musicTitle: "Music Studio",
-  musicSubtitle: "Local Suno-style songs, stems & singing voice swap",
+  musicTitle: "Music",
+  musicSubtitle: "Compose songs locally, separate stems & swap vocals",
   musicTabCreate: "Create",
   musicTabCover: "Cover",
   musicTabVoiceSwap: "Voice Swap",
@@ -776,7 +776,7 @@ export const enDict = {
     "Describe mood, genre, instruments, vocal style... e.g. Acoustic V-Pop ballad about rainy night, warm male vocal",
   musicSongTitleLabel: "Song title (optional)",
   musicSongTitlePlaceholder: "My new track",
-  musicStyleTagsLabel: "Style tags",
+  musicStyleTagsLabel: "Style",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, guitar, 92 BPM",
   musicLyricsLabel: "Lyrics",
   musicLyricsPlaceholder: "[Verse]\nWrite your lyrics here...\n\n[Chorus]\n...",
@@ -808,7 +808,7 @@ export const enDict = {
   musicSwappingBtn: "Swapping singing voice...",
   musicVoiceSwapDoneToast: "Voice swap completed",
 
-  musicWelcomeTitle: "Set up your local Suno-style Music Studio",
+  musicWelcomeTitle: "Set up local Music creation",
   musicWelcomeBody:
     "Install only the Music Core (ACE-Step 1.5, HeartMuLa, or MusicGen) for Create/Cover/Repaint, or install the full 3-model Music Pro pack (with Audio Separator Stems & Amphion Vevo 1.5 Voice Swap).",
   musicInstallCoreBtn: "Install Music Core",
@@ -865,9 +865,9 @@ export const enDict = {
   toastRescanRepaired: "Repaired {count} cached model path(s)",
   toastRescanSkipped: "Skipped {count} unsupported or incomplete cache folder(s)",
 
-  musicAiLyricsToggle: "AI Auto-Lyrics (5Hz-LM)",
+  musicAiLyricsToggle: "AI auto-write lyrics",
   musicAiLyricsHint:
-    "Off by default to keep RAM low (~6 GB). Turn on to auto-plan full lyrics from a short idea (+4 GB RAM).",
+    "Turn on to let AI expand a short idea into full song lyrics. Takes a bit longer to generate.",
 
   memGuardWarnTitle: "Tight memory or hardware warning",
   memGuardCritTitle: "Insufficient RAM/VRAM — risk of system freeze",
@@ -901,9 +901,9 @@ export const enDict = {
   musicVocalStyleDuet: "Male & Female Duet",
   musicVocalStyleChoir: "Choir / Group",
 
-  musicLyricAlignToggle: "Strict lyric alignment (5Hz-LM)",
+  musicLyricAlignToggle: "Follow lyrics closely",
   musicLyricAlignHint:
-    "Auto-enabled for songs over 1m. Plans every verse & chorus sequentially before audio rendering (no extra peak RAM) to avoid skipping sections.",
+    "Auto-enabled for songs over 1 minute. Helps the singer cover every verse and chorus without skipping or cutting lines (takes slightly longer).",
 
   voicesFilterAll: "All",
   voicesFilterCloned: "Cloned",

@@ -717,7 +717,7 @@ export const koDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "{done}개 완료, {errors}개 실패",
   dubQueueSavedFolderToast: "{count}개 파일을 폴더에 저장했습니다",
 
-  navMusic: "음악 스튜디오",
+  navMusic: "음악",
   modelsTaskMusic: "음악 생성",
   modelsTaskStem: "스템 분리",
   modelsTaskSvc: "가창 음성 변환",
@@ -743,8 +743,8 @@ export const koDict: LocaleDict = {
   bundleApproveTrustNote: "로컬에서 오픈소스 모델 가중치를 실행하는 데 동의합니다.",
   bundleInstallConfirmBtn: "필수 패키지 다운로드",
 
-  musicTitle: "음악 스튜디오",
-  musicSubtitle: "로컬 Suno 스타일 작곡, 스템 분리 및 보컬 교체",
+  musicTitle: "음악",
+  musicSubtitle: "로컬 작곡, 스템 분리 및 보컬 교체",
   musicTabCreate: "생성",
   musicTabCover: "커버",
   musicTabVoiceSwap: "보컬 교체",
@@ -766,7 +766,7 @@ export const koDict: LocaleDict = {
   musicPromptPlaceholder: "장르, 분위기, 악기, 보컬 스타일을 설명하세요...",
   musicSongTitleLabel: "곡 제목 (선택)",
   musicSongTitlePlaceholder: "새 음악 트랙",
-  musicStyleTagsLabel: "스타일 태그",
+  musicStyleTagsLabel: "스타일",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, 92 BPM",
   musicLyricsLabel: "가사",
   musicLyricsPlaceholder: "[Verse]\n가사를 입력하세요...\n\n[Chorus]\n...",
@@ -797,7 +797,7 @@ export const koDict: LocaleDict = {
   musicSwappingBtn: "분리 및 보컬 변환 중...",
   musicVoiceSwapDoneToast: "보컬 교체가 완료되었습니다",
 
-  musicWelcomeTitle: "로컬 음악 스튜디오 설정",
+  musicWelcomeTitle: "로컬 음악 만들기 설정",
   musicWelcomeBody: "기본 음악 모델(ACE-Step 1.5)만 설치하거나 Music Pro 3종 세트를 한 번에 설치하세요.",
   musicInstallCoreBtn: "기본 팩 설치",
   musicInstallProBtn: "Music Pro 전체 설치 (3종)",
@@ -852,9 +852,9 @@ export const koDict: LocaleDict = {
   toastRescanRepaired: "캐시된 모델 경로 {count}개를 복구했습니다",
   toastRescanSkipped: "지원되지 않거나 가중치가 누락된 폴더 {count}개를 건너뛰었습니다",
 
-  musicAiLyricsToggle: "AI 자동 작사 (5Hz-LM)",
+  musicAiLyricsToggle: "AI 자동 작사",
   musicAiLyricsHint:
-    "메모리 절약(약 6 GB)을 위해 기본 꺼짐. 짧은 아이디어로 가사를 자동 구성할 때 켜세요(+4 GB RAM).",
+    "켜면 짧은 아이디어로 완성된 가사를 자동으로 써 줍니다. 생성 시간이 조금 더 걸립니다.",
 
   memGuardWarnTitle: "메모리 또는 하드웨어 여유 부족",
   memGuardCritTitle: "RAM/VRAM 부족 — 시스템 멈춤 위험",
@@ -889,9 +889,9 @@ export const koDict: LocaleDict = {
   musicVocalStyleDuet: "남녀 듀엣",
   musicVocalStyleChoir: "합창 / 콰이어",
 
-  musicLyricAlignToggle: "정밀 가사 정렬 (5Hz-LM)",
+  musicLyricAlignToggle: "가사 그대로 부르기",
   musicLyricAlignHint:
-    "1분 초과 곡에서 자동 활성화됩니다. 오디오 생성 전 각 절과 후렴을 순차 계획해(피크 RAM 증가 없음) 가사 누락을 방지합니다.",
+    "1분이 넘는 곡에서 자동으로 켜집니다. 각 절과 후렴을 빠뜨리거나 잘리지 않고 끝까지 부르도록 돕습니다 (시간이 조금 더 걸립니다).",
 
   voicesFilterAll: "전체",
   voicesFilterCloned: "복제 음성",

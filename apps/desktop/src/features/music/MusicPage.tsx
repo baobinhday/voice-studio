@@ -142,86 +142,90 @@ export function MusicPage() {
   }, [coverSourceTrackId, swapSourceTrackId, tracks]);
 
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
-      style={{ "--music-composer-w": `${composerWidth}px` } as CSSProperties}
-    >
-      <MusicComposerPanel
-        activeTab={composerTab}
-        onTabChange={setComposerTab}
-        musicModels={musicModels}
-        stemModels={stemModels}
-        svcModels={svcModels}
-        selectedMusicModelId={selectedMusicModelId}
-        onSelectMusicModelId={setSelectedMusicModelId}
-        tracks={tracks}
-        savedVoices={savedVoices}
-        coverSourceTrackId={coverSourceTrackId}
-        onChangeCoverSourceTrackId={setCoverSourceTrackId}
-        swapSourceTrackId={swapSourceTrackId}
-        onChangeSwapSourceTrackId={setSwapSourceTrackId}
-        bundles={bundles}
-        onRequestBundleInstall={(featureId, title) => setBundleModal({ featureId, title })}
-      />
-
+    <div className="min-h-0 flex-1 overflow-y-auto">
       <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize composer panel"
-        aria-valuenow={composerWidth}
-        aria-valuemin={MIN_COMPOSER_WIDTH}
-        aria-valuemax={MAX_COMPOSER_WIDTH}
-        tabIndex={0}
-        onPointerDown={handleResizePointerDown}
-        onDoubleClick={() => setComposerWidth(DEFAULT_COMPOSER_WIDTH)}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            setComposerWidth((w) => clampComposerWidth(w - 16));
-          } else if (e.key === "ArrowRight") {
-            e.preventDefault();
-            setComposerWidth((w) => clampComposerWidth(w + 16));
-          } else if (e.key === "Home") {
-            e.preventDefault();
-            setComposerWidth(MIN_COMPOSER_WIDTH);
-          } else if (e.key === "End") {
-            e.preventDefault();
-            setComposerWidth(MAX_COMPOSER_WIDTH);
-          }
-        }}
-        className="group z-10 -ml-[3px] hidden w-1.5 shrink-0 cursor-col-resize select-none items-center justify-center focus:outline-none lg:flex"
+        className="flex min-h-full flex-col lg:flex-row"
+        style={{ "--music-composer-w": `${composerWidth}px` } as CSSProperties}
       >
-        <span
-          className={`h-full w-0.5 transition-colors ${
-            isResizing ? "bg-accent" : "bg-transparent group-hover:bg-accent/60 group-focus-visible:bg-accent"
-          }`}
+        <MusicComposerPanel
+          activeTab={composerTab}
+          onTabChange={setComposerTab}
+          musicModels={musicModels}
+          stemModels={stemModels}
+          svcModels={svcModels}
+          selectedMusicModelId={selectedMusicModelId}
+          onSelectMusicModelId={setSelectedMusicModelId}
+          tracks={tracks}
+          savedVoices={savedVoices}
+          coverSourceTrackId={coverSourceTrackId}
+          onChangeCoverSourceTrackId={setCoverSourceTrackId}
+          swapSourceTrackId={swapSourceTrackId}
+          onChangeSwapSourceTrackId={setSwapSourceTrackId}
+          bundles={bundles}
+          onRequestBundleInstall={(featureId, title) => setBundleModal({ featureId, title })}
+        />
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize composer panel"
+          aria-valuenow={composerWidth}
+          aria-valuemin={MIN_COMPOSER_WIDTH}
+          aria-valuemax={MAX_COMPOSER_WIDTH}
+          tabIndex={0}
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={() => setComposerWidth(DEFAULT_COMPOSER_WIDTH)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              setComposerWidth((w) => clampComposerWidth(w - 16));
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              setComposerWidth((w) => clampComposerWidth(w + 16));
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              setComposerWidth(MIN_COMPOSER_WIDTH);
+            } else if (e.key === "End") {
+              e.preventDefault();
+              setComposerWidth(MAX_COMPOSER_WIDTH);
+            }
+          }}
+          className="group z-10 -ml-[3px] hidden w-1.5 shrink-0 cursor-col-resize select-none items-center justify-center focus:outline-none lg:flex"
+        >
+          <span
+            className={`h-full w-0.5 transition-colors ${
+              isResizing
+                ? "bg-accent"
+                : "bg-transparent group-hover:bg-accent/60 group-focus-visible:bg-accent"
+            }`}
+          />
+        </div>
+
+        <MusicLibraryPanel
+          tracks={tracks}
+          isLoading={tracksQuery.isLoading}
+          musicModels={musicModels}
+          stemModels={stemModels}
+          bundles={bundles}
+          onSelectForCover={(trackId) => {
+            setCoverSourceTrackId(trackId);
+            setComposerTab("cover");
+          }}
+          onSelectForVoiceSwap={(trackId) => {
+            setSwapSourceTrackId(trackId);
+            setComposerTab("voice_swap");
+          }}
+          onRequestBundleInstall={(featureId, title) => setBundleModal({ featureId, title })}
+        />
+
+        <BundleInstallModal
+          isOpen={bundleModal !== null}
+          onClose={() => setBundleModal(null)}
+          featureId={bundleModal?.featureId ?? null}
+          title={bundleModal?.title}
+          bundleReadiness={bundles}
         />
       </div>
-
-      <MusicLibraryPanel
-        tracks={tracks}
-        isLoading={tracksQuery.isLoading}
-        musicModels={musicModels}
-        stemModels={stemModels}
-        bundles={bundles}
-        onSelectForCover={(trackId) => {
-          setCoverSourceTrackId(trackId);
-          setComposerTab("cover");
-        }}
-        onSelectForVoiceSwap={(trackId) => {
-          setSwapSourceTrackId(trackId);
-          setComposerTab("voice_swap");
-        }}
-        onRequestBundleInstall={(featureId, title) => setBundleModal({ featureId, title })}
-      />
-
-      <BundleInstallModal
-        isOpen={bundleModal !== null}
-        onClose={() => setBundleModal(null)}
-        featureId={bundleModal?.featureId ?? null}
-        title={bundleModal?.title}
-        bundleReadiness={bundles}
-      />
     </div>
   );
 }

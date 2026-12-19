@@ -726,7 +726,7 @@ export const esDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "{done} completados, {errors} con errores",
   dubQueueSavedFolderToast: "{count} archivos guardados en la carpeta",
 
-  navMusic: "Estudio Musical",
+  navMusic: "Música",
   modelsTaskMusic: "Música",
   modelsTaskStem: "Pistas (Stems)",
   modelsTaskSvc: "Cambio de voz cantada",
@@ -752,8 +752,8 @@ export const esDict: LocaleDict = {
   bundleApproveTrustNote: "Confío y apruebo ejecutar estos modelos de código abierto localmente.",
   bundleInstallConfirmBtn: "Descargar paquetes requeridos",
 
-  musicTitle: "Estudio Musical",
-  musicSubtitle: "Canciones locales estilo Suno, stems y cambio de voz cantada",
+  musicTitle: "Música",
+  musicSubtitle: "Crea canciones en local, separa pistas y cambia voces",
   musicTabCreate: "Crear",
   musicTabCover: "Cover",
   musicTabVoiceSwap: "Voz",
@@ -775,7 +775,7 @@ export const esDict: LocaleDict = {
   musicPromptPlaceholder: "Describe estilo, ambiente, instrumentos y tipo de voz...",
   musicSongTitleLabel: "Título (opcional)",
   musicSongTitlePlaceholder: "Nueva canción",
-  musicStyleTagsLabel: "Etiquetas de estilo",
+  musicStyleTagsLabel: "Estilo",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, 92 BPM",
   musicLyricsLabel: "Letra",
   musicLyricsPlaceholder: "[Verse]\nEscribe la letra...\n\n[Chorus]\n...",
@@ -806,7 +806,7 @@ export const esDict: LocaleDict = {
   musicSwappingBtn: "Cambiando voz cantada...",
   musicVoiceSwapDoneToast: "Cambio de voz completado",
 
-  musicWelcomeTitle: "Configura tu Estudio Musical local",
+  musicWelcomeTitle: "Configura la creación de Música local",
   musicWelcomeBody: "Instala solo Music Core (ACE-Step 1.5) o el paquete completo Music Pro (3 modelos).",
   musicInstallCoreBtn: "Instalar Music Core",
   musicInstallProBtn: "Instalar Music Pro completo",
@@ -861,9 +861,9 @@ export const esDict: LocaleDict = {
   toastRescanRepaired: "Se repararon {count} ruta(s) de modelos en caché",
   toastRescanSkipped: "Se omitieron {count} carpeta(s) incompatibles o sin pesos",
 
-  musicAiLyricsToggle: "Letras IA (5Hz-LM)",
+  musicAiLyricsToggle: "Escribir letra con IA",
   musicAiLyricsHint:
-    "Desactivado por defecto para ahorrar RAM (~6 GB). Actívalo para generar letras completas (+4 GB RAM).",
+    "Actívalo para que la IA escriba una letra completa a partir de una idea breve. Tardará un poco más.",
 
   memGuardWarnTitle: "Aviso de memoria o hardware ajustado",
   memGuardCritTitle: "RAM/VRAM insuficiente — riesgo de bloqueo del sistema",
@@ -898,9 +898,9 @@ export const esDict: LocaleDict = {
   musicVocalStyleDuet: "Dúo hombre y mujer",
   musicVocalStyleChoir: "Coro / Grupo",
 
-  musicLyricAlignToggle: "Alineación estricta de letra (5Hz-LM)",
+  musicLyricAlignToggle: "Seguir la letra con precisión",
   musicLyricAlignHint:
-    "Activado por defecto en temas > 1m. Planifica cada estrofa y estribillo secuencialmente (sin más RAM pico) para evitar saltos.",
+    "Se activa solo en canciones de más de 1 minuto. Ayuda a cantar cada estrofa y estribillo completos sin saltarse ni cortar líneas (tarda un poco más).",
 
   voicesFilterAll: "Todas",
   voicesFilterCloned: "Clonadas",

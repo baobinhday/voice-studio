@@ -219,7 +219,7 @@ export function MusicLibraryPanel({
   });
 
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto p-6">
+    <section className="min-w-0 flex-1 p-6">
       <div className="mx-auto max-w-4xl space-y-5">
         {/* Top Onboarding / Music Pro Readiness Banner when incomplete */}
         {!anyMusicReady && (

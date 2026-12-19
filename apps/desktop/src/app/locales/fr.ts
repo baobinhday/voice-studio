@@ -726,7 +726,7 @@ export const frDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "{done} terminés, {errors} en échec",
   dubQueueSavedFolderToast: "{count} fichiers enregistrés dans le dossier",
 
-  navMusic: "Studio Musical",
+  navMusic: "Musique",
   modelsTaskMusic: "Musique",
   modelsTaskStem: "Stems",
   modelsTaskSvc: "Voix chantée",
@@ -752,8 +752,8 @@ export const frDict: LocaleDict = {
   bundleApproveTrustNote: "J'approuve l'exécution locale de ces poids open-source.",
   bundleInstallConfirmBtn: "Télécharger les paquets requis",
 
-  musicTitle: "Studio Musical",
-  musicSubtitle: "Création musicale locale style Suno, stems et échange de voix",
+  musicTitle: "Musique",
+  musicSubtitle: "Créez des chansons en local, séparez les pistes et changez les voix",
   musicTabCreate: "Créer",
   musicTabCover: "Cover",
   musicTabVoiceSwap: "Voix",
@@ -775,7 +775,7 @@ export const frDict: LocaleDict = {
   musicPromptPlaceholder: "Décrivez style, ambiance, instruments et voix...",
   musicSongTitleLabel: "Titre (optionnel)",
   musicSongTitlePlaceholder: "Nouveau morceau",
-  musicStyleTagsLabel: "Tags de style",
+  musicStyleTagsLabel: "Style",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, 92 BPM",
   musicLyricsLabel: "Paroles",
   musicLyricsPlaceholder: "[Verse]\nÉcrivez les paroles...\n\n[Chorus]\n...",
@@ -806,7 +806,7 @@ export const frDict: LocaleDict = {
   musicSwappingBtn: "Conversion en cours...",
   musicVoiceSwapDoneToast: "Échange vocal terminé",
 
-  musicWelcomeTitle: "Configurer votre Studio Musical local",
+  musicWelcomeTitle: "Configurer la création musicale locale",
   musicWelcomeBody: "Installez uniquement le cœur musical (ACE-Step 1.5) ou le pack complet Music Pro (3 paquets).",
   musicInstallCoreBtn: "Installer Music Core",
   musicInstallProBtn: "Installer Music Pro complet",
@@ -861,9 +861,9 @@ export const frDict: LocaleDict = {
   toastRescanRepaired: "{count} chemin(s) de modèle en cache réparé(s)",
   toastRescanSkipped: "{count} dossier(s) incompatible(s) ou incomplet(s) ignoré(s)",
 
-  musicAiLyricsToggle: "Paroles IA (5Hz-LM)",
+  musicAiLyricsToggle: "Écriture des paroles par IA",
   musicAiLyricsHint:
-    "Désactivé par défaut pour économiser la RAM (~6 Go). Activez-le pour rédiger les paroles (+4 Go RAM).",
+    "Activez pour que l'IA rédige des paroles complètes à partir d'une courte idée. La création sera un peu plus longue.",
 
   memGuardWarnTitle: "Avertissement mémoire ou matériel limité",
   memGuardCritTitle: "RAM/VRAM insuffisante — risque de blocage du système",
@@ -898,9 +898,9 @@ export const frDict: LocaleDict = {
   musicVocalStyleDuet: "Duo homme & femme",
   musicVocalStyleChoir: "Chœur / Groupe",
 
-  musicLyricAlignToggle: "Alignement strict des paroles (5Hz-LM)",
+  musicLyricAlignToggle: "Suivre fidèlement les paroles",
   musicLyricAlignHint:
-    "Activé automatiquement au-delà d'1 min. Planifie chaque couplet et refrain séquentiellement (sans pic RAM) pour éviter les coupures.",
+    "Activé automatiquement au-delà d'1 minute. Aide la voix à chanter chaque couplet et refrain sans sauter ni couper de phrases (un peu plus long).",
 
   voicesFilterAll: "Toutes",
   voicesFilterCloned: "Clonées",

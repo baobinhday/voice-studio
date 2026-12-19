@@ -717,7 +717,7 @@ export const zhDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "已完成 {done} 个文件，{errors} 个失败",
   dubQueueSavedFolderToast: "已将 {count} 个文件保存到文件夹",
 
-  navMusic: "音乐工作室",
+  navMusic: "音乐",
   modelsTaskMusic: "音乐生成",
   modelsTaskStem: "音轨分离",
   modelsTaskSvc: "歌声转换",
@@ -743,8 +743,8 @@ export const zhDict: LocaleDict = {
   bundleApproveTrustNote: "我信任并同意在本地运行这些开源模型权重。",
   bundleInstallConfirmBtn: "下载所需模型包",
 
-  musicTitle: "音乐工作室",
-  musicSubtitle: "本地 Suno 风格作曲、分轨与歌声转换",
+  musicTitle: "音乐",
+  musicSubtitle: "本地创作歌曲、人声分轨与歌声转换",
   musicTabCreate: "创作",
   musicTabCover: "翻唱",
   musicTabVoiceSwap: "换声",
@@ -766,7 +766,7 @@ export const zhDict: LocaleDict = {
   musicPromptPlaceholder: "描述曲风、情绪、乐器和人声特点...",
   musicSongTitleLabel: "歌曲标题（可选）",
   musicSongTitlePlaceholder: "新作品",
-  musicStyleTagsLabel: "风格标签",
+  musicStyleTagsLabel: "风格",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, 92 BPM",
   musicLyricsLabel: "歌词",
   musicLyricsPlaceholder: "[Verse]\n输入歌词...\n\n[Chorus]\n...",
@@ -797,7 +797,7 @@ export const zhDict: LocaleDict = {
   musicSwappingBtn: "正在分离并转换歌声...",
   musicVoiceSwapDoneToast: "歌声替换完成",
 
-  musicWelcomeTitle: "设置本地 Suno 风格音乐工作室",
+  musicWelcomeTitle: "设置本地音乐创作",
   musicWelcomeBody: "可仅安装基础音乐模型 (ACE-Step 1.5)，或一键安装完整 Music Pro 3 件套。",
   musicInstallCoreBtn: "安装基础版",
   musicInstallProBtn: "安装完整 Music Pro（3 个包）",
@@ -852,9 +852,9 @@ export const zhDict: LocaleDict = {
   toastRescanRepaired: "已修复 {count} 个缓存模型路径",
   toastRescanSkipped: "已跳过 {count} 个不支持或缺少权重的缓存目录",
 
-  musicAiLyricsToggle: "AI 自动写词 (5Hz-LM)",
+  musicAiLyricsToggle: "AI 自动写词",
   musicAiLyricsHint:
-    "默认关闭以节省内存（约 6 GB）。开启后可根据简短想法自动规划完整歌词（额外占用约 4 GB 内存）。",
+    "开启后，AI 会根据简短想法自动创作完整歌词，生成时间会稍长一些。",
 
   memGuardWarnTitle: "内存或硬件配置偏紧提醒",
   memGuardCritTitle: "RAM/VRAM 不足 — 存在卡顿或死机风险",
@@ -888,9 +888,9 @@ export const zhDict: LocaleDict = {
   musicVocalStyleDuet: "男女对唱",
   musicVocalStyleChoir: "合唱 / 齐唱",
 
-  musicLyricAlignToggle: "精确歌词对齐（5Hz-LM）",
+  musicLyricAlignToggle: "紧跟歌词演唱",
   musicLyricAlignHint:
-    "超过 1 分钟的歌曲自动开启。生成前按顺序为每段主歌/副歌规划声码（不增加峰值内存），避免跳段或漏唱。",
+    "超过 1 分钟的歌曲会自动开启。帮助 AI 完整唱出每一段主歌和副歌，避免跳段或漏唱（耗时略长）。",
 
   voicesFilterAll: "全部",
   voicesFilterCloned: "克隆声音",

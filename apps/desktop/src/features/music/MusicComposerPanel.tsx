@@ -382,7 +382,7 @@ export function MusicComposerPanel({
   };
 
   return (
-    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-separator bg-surface lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
+    <aside className="flex w-full shrink-0 flex-col border-b border-separator bg-surface lg:w-[var(--music-composer-w,440px)] lg:border-r lg:border-b-0">
       <div className="border-b border-separator px-5 py-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -397,7 +397,7 @@ export function MusicComposerPanel({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-5">
+      <div className="p-5 space-y-5">
         <Tabs
           selectedKey={activeTab}
           onSelectionChange={(k) => onTabChange(String(k) as ComposerTab)}

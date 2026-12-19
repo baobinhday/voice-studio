@@ -717,7 +717,7 @@ export const jaDict: LocaleDict = {
   dubQueueFinishedWithErrorsToast: "{done} 件完了、{errors} 件エラー",
   dubQueueSavedFolderToast: "{count} 件のファイルをフォルダに保存しました",
 
-  navMusic: "音楽スタジオ",
+  navMusic: "音楽",
   modelsTaskMusic: "音楽生成",
   modelsTaskStem: "ステム分離",
   modelsTaskSvc: "歌声変換",
@@ -743,8 +743,8 @@ export const jaDict: LocaleDict = {
   bundleApproveTrustNote: "これらのオープンソースモデルのローカル実行を承認します。",
   bundleInstallConfirmBtn: "必須パッケージをダウンロード",
 
-  musicTitle: "音楽スタジオ",
-  musicSubtitle: "ローカル Suno 風楽曲生成・ステム分離・歌声変換",
+  musicTitle: "音楽",
+  musicSubtitle: "ローカル作曲・ステム分離・歌声変換",
   musicTabCreate: "作成",
   musicTabCover: "カバー",
   musicTabVoiceSwap: "歌声置換",
@@ -766,7 +766,7 @@ export const jaDict: LocaleDict = {
   musicPromptPlaceholder: "ジャンル、雰囲気、楽器、ボーカルの特徴を入力...",
   musicSongTitleLabel: "曲名（任意）",
   musicSongTitlePlaceholder: "新しい楽曲",
-  musicStyleTagsLabel: "スタイルタグ",
+  musicStyleTagsLabel: "スタイル",
   musicStyleTagsPlaceholder: "Acoustic ballad, warm vocals, piano, 92 BPM",
   musicLyricsLabel: "歌詞",
   musicLyricsPlaceholder: "[Verse]\n歌詞を入力...\n\n[Chorus]\n...",
@@ -797,7 +797,7 @@ export const jaDict: LocaleDict = {
   musicSwappingBtn: "分離・変換中...",
   musicVoiceSwapDoneToast: "歌声変換が完了しました",
 
-  musicWelcomeTitle: "ローカル音楽スタジオをセットアップ",
+  musicWelcomeTitle: "ローカル音楽作成をセットアップ",
   musicWelcomeBody: "基本パッケージ（ACE-Step 1.5）のみ、またはフル 3 点セット（Music Pro）を導入できます。",
   musicInstallCoreBtn: "基本パックを導入",
   musicInstallProBtn: "Music Pro 全セットを導入",
@@ -852,9 +852,9 @@ export const jaDict: LocaleDict = {
   toastRescanRepaired: "{count} 件のキャッシュモデルパスを修復しました",
   toastRescanSkipped: "非対応または重み不足のフォルダ {count} 件をスキップしました",
 
-  musicAiLyricsToggle: "AI 自動作詞 (5Hz-LM)",
+  musicAiLyricsToggle: "AI 自動作詞",
   musicAiLyricsHint:
-    "省メモリ（約 6 GB）のため標準オフ。短いアイデアから歌詞を自動構成したい時にオン（+4 GB RAM）。",
+    "オンにすると短いアイデアから歌詞を自動作成します。生成時間が少し長くなります。",
 
   memGuardWarnTitle: "メモリ・ハードウェア容量の警告",
   memGuardCritTitle: "RAM/VRAM 不足 — フリーズや強制終了の恐れがあります",
@@ -889,9 +889,9 @@ export const jaDict: LocaleDict = {
   musicVocalStyleDuet: "男女デュエット",
   musicVocalStyleChoir: "合唱 / クワイア",
 
-  musicLyricAlignToggle: "歌詞の厳密アライメント (5Hz-LM)",
+  musicLyricAlignToggle: "歌詞どおりに歌う",
   musicLyricAlignHint:
-    "1分超の曲で自動オン。音声生成前に各セクションを順次プランニング（ピークRAM増加なし）し、歌詞のスキップを防ぎます。",
+    "1分を超える曲では自動でオンになります。すべてのフレーズやサビを飛ばさず最後まで歌いやすくします（生成に少し時間がかかります）。",
 
   voicesFilterAll: "すべて",
   voicesFilterCloned: "クローン",
