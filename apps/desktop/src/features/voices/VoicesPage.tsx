@@ -5,20 +5,24 @@ import {
   Card,
   Checkbox,
   Chip,
+  Dropdown,
   Input,
   Label,
   ListBox,
   Select,
+  Separator,
   Spinner,
   Switch,
   Tabs,
   TextArea,
+  Tooltip,
   toast,
 } from "@heroui/react";
 import {
   ArrowRight,
   Check,
   Mic,
+  MoreVertical,
   Pause,
   Pencil,
   Play,
@@ -31,7 +35,6 @@ import {
   Star,
   Trash2,
   Upload,
-  Volume2,
   X,
 } from "lucide-react";
 
@@ -52,6 +55,7 @@ import {
   getGenderLabelKey,
   getStyleLabelKey,
   toUnifiedPresetVoice,
+  toUnifiedSavedVoice,
   type UnifiedVoiceOption,
 } from "../../components/voice/voiceProfileUtils";
 import {
@@ -159,7 +163,7 @@ function SampleRow({
   const isDirty = draftTranscript.trim() !== sample.transcript.trim();
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-separator bg-surface-secondary/60 p-3 text-xs">
+    <div className="space-y-2.5 rounded-xl border border-separator bg-surface p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-medium text-foreground">{sample.filename}</span>
@@ -285,6 +289,8 @@ export function VoicesPage() {
   const timerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const cardUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetVoiceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -1126,462 +1132,615 @@ export function VoicesPage() {
         </Card>
       )}
 
-      {/* Voice Library Filter Bar */}
-      {voices.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "all", label: `${t("voicesFilterAll")} (${voices.length})` },
-                { id: "cloned", label: `${t("voicesFilterCloned")} (${clonedCount})` },
-                { id: "preset", label: `${t("voicesFilterPreset")} (${presetCount})` },
-              ] as const
-            ).map((opt) => (
-              <Button
-                key={opt.id}
-                size="sm"
-                variant={libraryTypeFilter === opt.id ? "primary" : "secondary"}
-                onPress={() => {
-                  setLibraryTypeFilter(opt.id);
-                  if (opt.id === "cloned") setLibraryModelFilter("all");
-                }}
-              >
-                {opt.label}
-              </Button>
-            ))}
-          </div>
+      {/* Unified Card Surface: Filter Bar + Voice Library */}
+      {(voices.length > 0 || !creatorOpen) && (
+        <Card>
+          <input
+            ref={cardUploadInputRef}
+            type="file"
+            accept="audio/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const targetId = uploadTargetVoiceIdRef.current;
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              uploadTargetVoiceIdRef.current = null;
+              if (targetId && file) {
+                void handleCardFileUpload(targetId, file);
+              }
+            }}
+          />
 
-          <div className="flex flex-wrap items-center gap-2">
-            {libraryTypeFilter !== "cloned" && ttsModels.length > 0 && (
-              <Select
-                className="w-52"
-                variant="secondary"
-                aria-label={t("selectModel")}
-                value={libraryModelFilter}
-                onChange={(val) => setLibraryModelFilter(val ? String(val) : "all")}
-              >
-                <Select.Trigger>
-                  <Select.Value />
-                  <Select.Indicator />
-                </Select.Trigger>
-                <Select.Popover>
-                  <ListBox>
-                    <ListBox.Item id="all" textValue={t("voicesFilterModelAll")}>
-                      {t("voicesFilterModelAll")}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
-                    {ttsModels.map((m) => {
-                      const label = m.hf_repo_id.split("/").pop() || m.hf_repo_id;
-                      return (
-                        <ListBox.Item key={m.id} id={m.id} textValue={label}>
-                          {label}
+          {voices.length > 0 && (
+            <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2.5 border-b border-separator pb-4">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: `${t("voicesFilterAll")} (${voices.length})` },
+                    { id: "cloned", label: `${t("voicesFilterCloned")} (${clonedCount})` },
+                    { id: "preset", label: `${t("voicesFilterPreset")} (${presetCount})` },
+                  ] as const
+                ).map((opt) => (
+                  <Button
+                    key={opt.id}
+                    size="sm"
+                    variant={libraryTypeFilter === opt.id ? "primary" : "secondary"}
+                    onPress={() => {
+                      setLibraryTypeFilter(opt.id);
+                      if (opt.id === "cloned") setLibraryModelFilter("all");
+                    }}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {libraryTypeFilter !== "cloned" && ttsModels.length > 0 && (
+                  <Select
+                    className="w-52"
+                    variant="secondary"
+                    aria-label={t("selectModel")}
+                    value={libraryModelFilter}
+                    onChange={(val) => setLibraryModelFilter(val ? String(val) : "all")}
+                  >
+                    <Select.Trigger>
+                      <Select.Value />
+                      <Select.Indicator />
+                    </Select.Trigger>
+                    <Select.Popover>
+                      <ListBox>
+                        <ListBox.Item id="all" textValue={t("voicesFilterModelAll")}>
+                          {t("voicesFilterModelAll")}
                           <ListBox.ItemIndicator />
                         </ListBox.Item>
-                      );
-                    })}
-                  </ListBox>
-                </Select.Popover>
-              </Select>
-            )}
+                        {ttsModels.map((m) => {
+                          const label = m.hf_repo_id.split("/").pop() || m.hf_repo_id;
+                          return (
+                            <ListBox.Item key={m.id} id={m.id} textValue={label}>
+                              {label}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          );
+                        })}
+                      </ListBox>
+                    </Select.Popover>
+                  </Select>
+                )}
 
-            {voices.length > 4 && (
-              <div className="relative w-52">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-                <Input
-                  fullWidth
-                  variant="secondary"
-                  value={librarySearch}
-                  onChange={(e) => setLibrarySearch(e.target.value)}
-                  placeholder={t("voicesSearchPlaceholder")}
-                  className="pl-8"
-                />
+                {voices.length > 4 && (
+                  <div className="relative w-52">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                    <Input
+                      fullWidth
+                      variant="secondary"
+                      value={librarySearch}
+                      onChange={(e) => setLibrarySearch(e.target.value)}
+                      placeholder={t("voicesSearchPlaceholder")}
+                      className="pl-8"
+                    />
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
-      )}
+            </Card.Header>
+          )}
 
-      {/* Voice Library Cards */}
-      {filteredVoices.length > 0 ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {filteredVoices.map((voice) => {
-            if (voice.type === "preset") {
-              const ownerModelId = voice.source_model_id || voice.model_id || "";
-              const rawPresetId = voice.preset_voice_id || voice.id;
-              const presetOption = toUnifiedPresetVoice({
-                id: rawPresetId,
-                name: voice.name,
-                description: voice.description,
-                language: voice.language,
-                gender: voice.gender,
-                age: voice.age,
-                accent: voice.accent,
-                style: voice.style,
-                is_default: Boolean(voice.is_default),
-                preview_audio_url: voice.preview_audio_url ?? null,
-                preview_cached: Boolean(voice.preview_cached),
-                favorite: Boolean(voice.favorite),
-                is_customized: Boolean(voice.is_customized),
-              });
-              const previewKey = buildVoicePreviewKey(ownerModelId, presetOption);
-              const isPlaying = playingKey === previewKey;
-              const isLoadingPreview = loadingKey === previewKey;
-              const modelLabel = voice.hf_repo_id?.split("/").pop() || voice.hf_repo_id || "";
-              const presetBadges: string[] = [];
-              const gKey = getGenderLabelKey(voice.gender || "");
-              if (gKey) presetBadges.push(t(gKey));
-              const aKey = getAgeLabelKey(voice.age || "");
-              if (aKey) presetBadges.push(t(aKey));
-              const acKey = getAccentLabelKey(voice.accent || "");
-              if (acKey) presetBadges.push(t(acKey));
-              const sKey = getStyleLabelKey(voice.style || "");
-              if (sKey) presetBadges.push(t(sKey));
+          <Card.Content className={voices.length > 0 ? "pt-4" : "py-10 text-center text-sm text-muted"}>
+            {filteredVoices.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-sm text-muted">
+                {voices.length === 0 ? t("noVoices") : t("voicesNoMatches")}
+              </div>
+            ) : (
+              <div className="grid gap-3 lg:grid-cols-2">
+                {filteredVoices.map((voice) => {
+                  if (voice.type === "preset") {
+                    const ownerModelId = voice.source_model_id || voice.model_id || "";
+                    const rawPresetId = voice.preset_voice_id || voice.id;
+                    const presetOption = toUnifiedPresetVoice({
+                      id: rawPresetId,
+                      name: voice.name,
+                      description: voice.description,
+                      language: voice.language,
+                      gender: voice.gender,
+                      age: voice.age,
+                      accent: voice.accent,
+                      style: voice.style,
+                      is_default: Boolean(voice.is_default),
+                      preview_audio_url: voice.preview_audio_url ?? null,
+                      preview_cached: Boolean(voice.preview_cached),
+                      favorite: Boolean(voice.favorite),
+                      is_customized: Boolean(voice.is_customized),
+                    });
+                    const previewKey = buildVoicePreviewKey(ownerModelId, presetOption);
+                    const isPlaying = playingKey === previewKey;
+                    const isLoadingPreview = loadingKey === previewKey;
+                    const modelLabel = voice.hf_repo_id?.split("/").pop() || voice.hf_repo_id || "";
+                    const presetBadges: string[] = [];
+                    const gKey = getGenderLabelKey(voice.gender || "");
+                    if (gKey) presetBadges.push(t(gKey));
+                    const aKey = getAgeLabelKey(voice.age || "");
+                    if (aKey) presetBadges.push(t(aKey));
+                    const acKey = getAccentLabelKey(voice.accent || "");
+                    if (acKey) presetBadges.push(t(acKey));
+                    const sKey = getStyleLabelKey(voice.style || "");
+                    if (sKey) presetBadges.push(t(sKey));
 
-              return (
-                <Card key={voice.id} className="justify-between">
-                  <Card.Header className="gap-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-3">
-                        <VoiceAvatar
-                          name={voice.name}
-                          initials={presetOption.initials}
-                          gender={voice.gender || ""}
-                          kind="preset"
-                          size="md"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Card.Title className="truncate">{voice.name}</Card.Title>
-                            <Chip size="sm" variant="soft" color="default" className="uppercase">
-                              {voice.language}
-                            </Chip>
-                            <Chip size="sm" variant="soft" color="accent">
-                              {t("voiceBadgePreset")}
-                            </Chip>
-                            {modelLabel && (
-                              <Chip size="sm" variant="soft" color="default">
-                                {modelLabel}
+                    return (
+                      <div
+                        key={voice.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 p-4 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 flex-1 items-start gap-3">
+                            <VoiceAvatar
+                              name={voice.name}
+                              initials={presetOption.initials}
+                              gender={voice.gender || ""}
+                              kind="preset"
+                              size="md"
+                              isPlaying={isPlaying}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <h3 className="truncate text-sm font-semibold text-foreground">
+                                  {voice.name}
+                                </h3>
+                                {voice.favorite && (
+                                  <Star
+                                    className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                                    aria-label={t("voicePickerFavoritesFilter")}
+                                  />
+                                )}
+                                <Chip size="sm" variant="soft" color="default" className="uppercase">
+                                  {voice.language}
+                                </Chip>
+                                <Chip size="sm" variant="soft" color="accent">
+                                  {t("voiceBadgePreset")}
+                                </Chip>
+                                {modelLabel && (
+                                  <Chip size="sm" variant="soft" color="default">
+                                    {modelLabel}
+                                  </Chip>
+                                )}
+                              </div>
+                              {voice.description && (
+                                <p className="mt-1 text-xs leading-relaxed text-muted">
+                                  {voice.description}
+                                </p>
+                              )}
+                              {presetBadges.length > 0 && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  {presetBadges.map((label) => (
+                                    <Chip key={label} size="sm" variant="soft" color="default">
+                                      {label}
+                                    </Chip>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {ownerModelId && (
+                              <Tooltip delay={150}>
+                                <Button
+                                  isIconOnly
+                                  size="sm"
+                                  variant={isPlaying ? "primary" : "secondary"}
+                                  isPending={isLoadingPreview}
+                                  aria-label={t("clonePreviewBtn")}
+                                  className="rounded-full"
+                                  onPress={() =>
+                                    togglePreview({
+                                      option: presetOption,
+                                      modelId: ownerModelId,
+                                      onCached: () =>
+                                        queryClient.invalidateQueries({ queryKey: ["voices"] }),
+                                    })
+                                  }
+                                >
+                                  {isLoadingPreview ? (
+                                    <Spinner color="current" size="sm" />
+                                  ) : isPlaying ? (
+                                    <Pause className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                                  )}
+                                </Button>
+                                <Tooltip.Content>{t("clonePreviewBtn")}</Tooltip.Content>
+                              </Tooltip>
+                            )}
+
+                            <Dropdown>
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="ghost"
+                                aria-label={voice.name}
+                                className="text-muted hover:text-foreground"
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </Button>
+                              <Dropdown.Popover placement="bottom end" className="min-w-[216px]">
+                                <Dropdown.Menu
+                                  aria-label={voice.name}
+                                  onAction={(key) => {
+                                    switch (String(key)) {
+                                      case "use_studio":
+                                        useVoiceInStudio(
+                                          `preset:${rawPresetId}`,
+                                          ownerModelId || null,
+                                        );
+                                        break;
+                                      case "favorite":
+                                        toggleFavoriteMut.mutate({
+                                          id: voice.id,
+                                          favorite: !voice.favorite,
+                                        });
+                                        break;
+                                      case "edit":
+                                        if (ownerModelId) {
+                                          setEditingPreset({
+                                            modelId: ownerModelId,
+                                            option: presetOption,
+                                          });
+                                        }
+                                        break;
+                                      default:
+                                        break;
+                                    }
+                                  }}
+                                >
+                                  <Dropdown.Item id="use_studio" textValue={t("useInStudioBtn")}>
+                                    <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                                    <Label>{t("useInStudioBtn")}</Label>
+                                  </Dropdown.Item>
+                                  <Dropdown.Item
+                                    id="favorite"
+                                    textValue={
+                                      voice.favorite
+                                        ? t("voiceFavoriteRemove")
+                                        : t("voiceFavoriteAdd")
+                                    }
+                                  >
+                                    <Star
+                                      className={`h-3.5 w-3.5 shrink-0 ${
+                                        voice.favorite ? "fill-amber-500 text-amber-500" : ""
+                                      }`}
+                                    />
+                                    <Label>
+                                      {voice.favorite
+                                        ? t("voiceFavoriteRemove")
+                                        : t("voiceFavoriteAdd")}
+                                    </Label>
+                                  </Dropdown.Item>
+                                  {ownerModelId && (
+                                    <Dropdown.Item id="edit" textValue={t("voiceEditBtn")}>
+                                      <Pencil className="h-3.5 w-3.5 shrink-0" />
+                                      <Label>{t("voiceEditBtn")}</Label>
+                                    </Dropdown.Item>
+                                  )}
+                                </Dropdown.Menu>
+                              </Dropdown.Popover>
+                            </Dropdown>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const isPreviewOpen = previewVoiceId === voice.id;
+                  const hasActiveSample =
+                    voice.samples.length > 0 || Boolean(voice.design_prompt);
+                  const isDesignedVoice =
+                    Boolean(voice.tags?.includes("designed")) || Boolean(voice.design_prompt);
+                  const savedOption = toUnifiedSavedVoice(voice);
+                  const attrChips = parseVoiceAttributeTags(voice.tags);
+                  const isRecordingThis = micTargetVoiceId === voice.id;
+
+                  return (
+                    <div
+                      key={voice.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 p-4 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <VoiceAvatar
+                            name={voice.name}
+                            initials={savedOption.initials}
+                            gender={savedOption.gender}
+                            kind={savedOption.kind}
+                            size="md"
+                            isPlaying={isPreviewOpen}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="truncate text-sm font-semibold text-foreground">
+                                {voice.name}
+                              </h3>
+                              {voice.favorite && (
+                                <Star
+                                  className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                                  aria-label={t("voicePickerFavoritesFilter")}
+                                />
+                              )}
+                              <Chip size="sm" variant="soft" color="default" className="uppercase">
+                                {voice.language}
                               </Chip>
+                              <Chip
+                                size="sm"
+                                variant="soft"
+                                color={isDesignedVoice ? "accent" : "default"}
+                              >
+                                {isDesignedVoice ? t("voiceBadgeDesign") : t("voiceBadgeClone")}
+                              </Chip>
+                            </div>
+                            {voice.description && (
+                              <p className="mt-1 text-xs leading-relaxed text-muted">
+                                {voice.description}
+                              </p>
+                            )}
+                            {attrChips.length > 0 && (
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                {attrChips.map((item) => (
+                                  <Chip key={item.tag} size="sm" variant="soft" color="default">
+                                    {t(item.labelKey)}
+                                  </Chip>
+                                ))}
+                              </div>
+                            )}
+                            {voice.design_prompt && (
+                              <p className="mt-1 text-xs italic text-accent">
+                                {voice.design_prompt}
+                              </p>
+                            )}
+                            {isRecordingThis && (
+                              <div className="mt-2">
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onPress={() => toggleMicRecording(voice.id)}
+                                >
+                                  <Square className="h-3 w-3" />
+                                  {t("stopRecordBtn")} ({formatTimer(recordElapsedSec)})
+                                </Button>
+                              </div>
                             )}
                           </div>
-                          {voice.description && (
-                            <Card.Description className="mt-1">
-                              {voice.description}
-                            </Card.Description>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {hasActiveSample && (
+                            <Tooltip delay={150}>
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant={isPreviewOpen ? "primary" : "secondary"}
+                                aria-label={t("clonePreviewBtn")}
+                                className="rounded-full"
+                                onPress={() => {
+                                  if (isPreviewOpen) {
+                                    setPreviewVoiceId(null);
+                                  } else {
+                                    setPreviewVoiceId(voice.id);
+                                    if (!previewText.trim()) {
+                                      setPreviewText(t("clonePreviewPlaceholder"));
+                                    }
+                                  }
+                                }}
+                              >
+                                <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                              </Button>
+                              <Tooltip.Content>{t("clonePreviewBtn")}</Tooltip.Content>
+                            </Tooltip>
                           )}
-                          {presetBadges.length > 0 && (
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                              {presetBadges.map((label) => (
-                                <Chip key={label} size="sm" variant="soft" color="default">
-                                  {label}
-                                </Chip>
-                              ))}
-                            </div>
-                          )}
+
+                          <Dropdown>
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              aria-label={voice.name}
+                              className="text-muted hover:text-foreground"
+                            >
+                              <MoreVertical className="h-4 w-4" />
+                            </Button>
+                            <Dropdown.Popover placement="bottom end" className="min-w-[216px]">
+                              <Dropdown.Menu
+                                aria-label={voice.name}
+                                onAction={(key) => {
+                                  switch (String(key)) {
+                                    case "use_studio":
+                                      useVoiceInStudio(voice.id);
+                                      break;
+                                    case "favorite":
+                                      toggleFavoriteMut.mutate({
+                                        id: voice.id,
+                                        favorite: !voice.favorite,
+                                      });
+                                      break;
+                                    case "add_sample":
+                                      uploadTargetVoiceIdRef.current = voice.id;
+                                      cardUploadInputRef.current?.click();
+                                      break;
+                                    case "record_mic":
+                                      void toggleMicRecording(voice.id);
+                                      break;
+                                    case "delete":
+                                      deleteMutation.mutate(voice.id);
+                                      break;
+                                    default:
+                                      break;
+                                  }
+                                }}
+                              >
+                                <Dropdown.Item id="use_studio" textValue={t("useInStudioBtn")}>
+                                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("useInStudioBtn")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item
+                                  id="favorite"
+                                  textValue={
+                                    voice.favorite
+                                      ? t("voiceFavoriteRemove")
+                                      : t("voiceFavoriteAdd")
+                                  }
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 shrink-0 ${
+                                      voice.favorite ? "fill-amber-500 text-amber-500" : ""
+                                    }`}
+                                  />
+                                  <Label>
+                                    {voice.favorite
+                                      ? t("voiceFavoriteRemove")
+                                      : t("voiceFavoriteAdd")}
+                                  </Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item id="add_sample" textValue={t("addSampleBtn")}>
+                                  <Upload className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("addSampleBtn")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item
+                                  id="record_mic"
+                                  textValue={
+                                    isRecordingThis ? t("stopRecordBtn") : t("recordMicBtn")
+                                  }
+                                >
+                                  {isRecordingThis ? (
+                                    <Square className="h-3.5 w-3.5 shrink-0 text-danger" />
+                                  ) : (
+                                    <Mic className="h-3.5 w-3.5 shrink-0" />
+                                  )}
+                                  <Label>
+                                    {isRecordingThis ? t("stopRecordBtn") : t("recordMicBtn")}
+                                  </Label>
+                                </Dropdown.Item>
+                                <Separator />
+                                <Dropdown.Item
+                                  id="delete"
+                                  variant="danger"
+                                  textValue={t("deleteBtn")}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("deleteBtn")}</Label>
+                                </Dropdown.Item>
+                              </Dropdown.Menu>
+                            </Dropdown.Popover>
+                          </Dropdown>
                         </div>
                       </div>
 
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="ghost"
-                        aria-label={
-                          voice.favorite ? t("voiceFavoriteRemove") : t("voiceFavoriteAdd")
-                        }
-                        onPress={() =>
-                          toggleFavoriteMut.mutate({
-                            id: voice.id,
-                            favorite: !voice.favorite,
-                          })
-                        }
-                        className={voice.favorite ? "text-amber-500" : "text-muted"}
-                      >
-                        <Star className={`h-4 w-4 ${voice.favorite ? "fill-current" : ""}`} />
-                      </Button>
-                    </div>
+                      {/* Inline Clone Test Drawer */}
+                      {isPreviewOpen && (
+                        <div className="space-y-3 rounded-xl border border-accent/30 bg-surface p-3.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground">
+                              {t("clonePreviewSectionTitle")}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {ttsModels.length > 0 && (
+                                <Select
+                                  className="w-44"
+                                  variant="primary"
+                                  aria-label={t("selectModel")}
+                                  value={activePreviewModelId || null}
+                                  onChange={(val) => {
+                                    if (val) setPreviewModelId(String(val));
+                                  }}
+                                >
+                                  <Select.Trigger>
+                                    <Select.Value />
+                                    <Select.Indicator />
+                                  </Select.Trigger>
+                                  <Select.Popover>
+                                    <ListBox>
+                                      {ttsModels.map((m) => (
+                                        <ListBox.Item
+                                          key={m.id}
+                                          id={m.id}
+                                          textValue={m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                                        >
+                                          {m.hf_repo_id.split("/").pop() || m.hf_repo_id}
+                                          <ListBox.ItemIndicator />
+                                        </ListBox.Item>
+                                      ))}
+                                    </ListBox>
+                                  </Select.Popover>
+                                </Select>
+                              )}
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="ghost"
+                                aria-label={t("close")}
+                                onPress={() => setPreviewVoiceId(null)}
+                                className="h-7 w-7 text-muted hover:text-foreground"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onPress={() =>
-                          useVoiceInStudio(`preset:${rawPresetId}`, ownerModelId || null)
-                        }
-                      >
-                        {t("useInStudioBtn")}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              fullWidth
+                              variant="primary"
+                              value={previewText}
+                              onChange={(e) => setPreviewText(e.target.value)}
+                              placeholder={t("clonePreviewPlaceholder")}
+                            />
+                            <Button
+                              variant="primary"
+                              className="shrink-0"
+                              isDisabled={!activePreviewModelId}
+                              isPending={previewMut.isPending}
+                              onPress={() => previewMut.mutate(voice.id)}
+                            >
+                              {previewMut.isPending ? t("clonePreviewGenerating") : t("play")}
+                            </Button>
+                          </div>
 
-                      {ownerModelId && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant={isPlaying ? "tertiary" : "secondary"}
-                            isPending={isLoadingPreview}
-                            onPress={() =>
-                              togglePreview({
-                                option: presetOption,
-                                modelId: ownerModelId,
-                                onCached: () =>
-                                  queryClient.invalidateQueries({ queryKey: ["voices"] }),
-                              })
-                            }
-                          >
-                            {isPlaying ? (
-                              <Pause className="h-3.5 w-3.5" />
-                            ) : (
-                              <Play className="h-3.5 w-3.5" />
-                            )}
-                            {t("clonePreviewBtn")}
-                          </Button>
-
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onPress={() =>
-                              setEditingPreset({ modelId: ownerModelId, option: presetOption })
-                            }
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            {t("voiceEditBtn")}
-                          </Button>
-                        </>
+                          {previewResult && previewResult.voiceId === voice.id && (
+                            <AudioPlayerBar
+                              variant="docked"
+                              src={previewResult.src}
+                              subtitle={`${voice.name} · ${previewResult.durationSec.toFixed(1)}s`}
+                              autoPlay
+                              downloadName={previewResult.filename}
+                            />
+                          )}
+                        </div>
                       )}
-                    </div>
-                  </Card.Header>
-                </Card>
-              );
-            }
 
-            const isPreviewOpen = previewVoiceId === voice.id;
-            const hasActiveSample = voice.samples.length > 0 || Boolean(voice.design_prompt);
-            const isDesignedVoice =
-              Boolean(voice.tags?.includes("designed")) || Boolean(voice.design_prompt);
-            const attrChips = parseVoiceAttributeTags(voice.tags);
-            return (
-              <Card key={voice.id} className="justify-between">
-                <Card.Header className="gap-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Card.Title className="truncate">{voice.name}</Card.Title>
-                        <Chip size="sm" variant="soft" color="default" className="uppercase">
-                          {voice.language}
-                        </Chip>
-                        <Chip
-                          size="sm"
-                          variant="soft"
-                          color={isDesignedVoice ? "accent" : "default"}
-                        >
-                          {isDesignedVoice ? t("voiceBadgeDesign") : t("voiceBadgeClone")}
-                        </Chip>
-                      </div>
-                      {voice.description && (
-                        <Card.Description className="mt-1">{voice.description}</Card.Description>
-                      )}
-                      {attrChips.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          {attrChips.map((item) => (
-                            <Chip key={item.tag} size="sm" variant="soft" color="default">
-                              {t(item.labelKey)}
-                            </Chip>
+                      {voice.samples.length > 0 && (
+                        <div className="space-y-2.5 border-t border-separator pt-3">
+                          {voice.samples.map((sample) => (
+                            <SampleRow
+                              key={sample.id}
+                              voiceId={voice.id}
+                              sample={sample}
+                              baseUrl={baseUrl}
+                              onChanged={() =>
+                                queryClient.invalidateQueries({ queryKey: ["voices"] })
+                              }
+                              onError={(msg) =>
+                                toast.danger(t("toastErrorTitle"), {
+                                  description: msg,
+                                  timeout: 6000,
+                                })
+                              }
+                            />
                           ))}
                         </div>
                       )}
-                      {voice.design_prompt && (
-                        <p className="mt-1 text-xs italic text-accent">{voice.design_prompt}</p>
-                      )}
                     </div>
-
-                    <div className="flex items-center gap-1">
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="ghost"
-                        aria-label={
-                          voice.favorite ? t("voiceFavoriteRemove") : t("voiceFavoriteAdd")
-                        }
-                        onPress={() =>
-                          toggleFavoriteMut.mutate({
-                            id: voice.id,
-                            favorite: !voice.favorite,
-                          })
-                        }
-                        className={voice.favorite ? "text-amber-500" : "text-muted"}
-                      >
-                        <Star className={`h-4 w-4 ${voice.favorite ? "fill-current" : ""}`} />
-                      </Button>
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="ghost"
-                        aria-label={t("deleteBtn")}
-                        onPress={() => deleteMutation.mutate(voice.id)}
-                        className="text-danger"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Primary & Quick Sample Actions */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onPress={() => useVoiceInStudio(voice.id)}
-                    >
-                      {t("useInStudioBtn")}
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Button>
-
-                    {hasActiveSample && (
-                      <Button
-                        size="sm"
-                        variant={isPreviewOpen ? "tertiary" : "secondary"}
-                        onPress={() => {
-                          if (isPreviewOpen) {
-                            setPreviewVoiceId(null);
-                          } else {
-                            setPreviewVoiceId(voice.id);
-                            if (!previewText.trim()) setPreviewText(t("clonePreviewPlaceholder"));
-                          }
-                        }}
-                      >
-                        <Volume2 className="h-3.5 w-3.5" />
-                        {t("clonePreviewBtn")}
-                      </Button>
-                    )}
-
-                    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-separator bg-surface-secondary px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-tertiary">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>{t("addSampleBtn")}</span>
-                      <input
-                        type="file"
-                        accept="audio/*,video/*"
-                        className="hidden"
-                        onChange={(e) => handleCardFileUpload(voice.id, e.target.files?.[0])}
-                      />
-                    </label>
-
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant={micTargetVoiceId === voice.id ? "danger" : "secondary"}
-                      aria-label={
-                        micTargetVoiceId === voice.id ? t("stopRecordBtn") : t("recordMicBtn")
-                      }
-                      onPress={() => toggleMicRecording(voice.id)}
-                    >
-                      {micTargetVoiceId === voice.id ? (
-                        <Square className="h-3.5 w-3.5" />
-                      ) : (
-                        <Mic className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
-                  </div>
-                </Card.Header>
-
-                <Card.Content className="space-y-3">
-                  {/* Inline Clone Test Drawer */}
-                  {isPreviewOpen && (
-                    <div className="space-y-3 rounded-xl border border-accent/30 bg-accent/5 p-3.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-foreground">
-                          {t("clonePreviewSectionTitle")}
-                        </span>
-                        {ttsModels.length > 0 && (
-                          <Select
-                            className="w-44"
-                            variant="primary"
-                            aria-label={t("selectModel")}
-                            value={activePreviewModelId || null}
-                            onChange={(val) => {
-                              if (val) setPreviewModelId(String(val));
-                            }}
-                          >
-                            <Select.Trigger>
-                              <Select.Value />
-                              <Select.Indicator />
-                            </Select.Trigger>
-                            <Select.Popover>
-                              <ListBox>
-                                {ttsModels.map((m) => (
-                                  <ListBox.Item
-                                    key={m.id}
-                                    id={m.id}
-                                    textValue={m.hf_repo_id.split("/").pop() || m.hf_repo_id}
-                                  >
-                                    {m.hf_repo_id.split("/").pop() || m.hf_repo_id}
-                                    <ListBox.ItemIndicator />
-                                  </ListBox.Item>
-                                ))}
-                              </ListBox>
-                            </Select.Popover>
-                          </Select>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <Input
-                          fullWidth
-                          variant="primary"
-                          value={previewText}
-                          onChange={(e) => setPreviewText(e.target.value)}
-                          placeholder={t("clonePreviewPlaceholder")}
-                        />
-                        <Button
-                          variant="primary"
-                          className="shrink-0"
-                          isDisabled={!activePreviewModelId}
-                          isPending={previewMut.isPending}
-                          onPress={() => previewMut.mutate(voice.id)}
-                        >
-                          {previewMut.isPending ? t("clonePreviewGenerating") : t("play")}
-                        </Button>
-                      </div>
-
-                      {previewResult && previewResult.voiceId === voice.id && (
-                        <AudioPlayerBar
-                          variant="docked"
-                          src={previewResult.src}
-                          subtitle={`${voice.name} · ${previewResult.durationSec.toFixed(1)}s`}
-                          autoPlay
-                          downloadName={previewResult.filename}
-                        />
-                      )}
-                    </div>
-                  )}
-
-                  {voice.samples.length > 0 && (
-                    <div className="space-y-2.5 border-t border-separator pt-3">
-                      {voice.samples.map((sample) => (
-                        <SampleRow
-                          key={sample.id}
-                          voiceId={voice.id}
-                          sample={sample}
-                          baseUrl={baseUrl}
-                          onChanged={() => queryClient.invalidateQueries({ queryKey: ["voices"] })}
-                          onError={(msg) =>
-                            toast.danger(t("toastErrorTitle"), { description: msg, timeout: 6000 })
-                          }
-                        />
-                      ))}
-                    </div>
-                  )}
-                </Card.Content>
-              </Card>
-            );
-          })}
-        </div>
-      ) : (
-        !creatorOpen && (
-          <Card>
-            <Card.Content className="py-10 text-center text-sm text-muted">
-              {voices.length === 0 ? t("noVoices") : t("voicesNoMatches")}
-            </Card.Content>
-          </Card>
-        )
+                  );
+                })}
+              </div>
+            )}
+          </Card.Content>
+        </Card>
       )}
         </Tabs.Panel>
 
