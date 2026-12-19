@@ -899,4 +899,8 @@ export const zhDict: LocaleDict = {
   voicesFilterModelAll: "全部 TTS 模型",
   voicesSearchPlaceholder: "搜索声音...",
   voicesNoMatches: "没有符合当前筛选条件的声音。",
+
+  musicLyricsAndStyleBtn: "歌词与风格",
+  musicTrackActionsMenu: "歌曲操作",
+  musicExportMp3Btn: "导出 MP3",
 };

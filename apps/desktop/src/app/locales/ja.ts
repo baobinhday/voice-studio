@@ -900,4 +900,8 @@ export const jaDict: LocaleDict = {
   voicesFilterModelAll: "すべての TTS モデル",
   voicesSearchPlaceholder: "ボイスを検索...",
   voicesNoMatches: "条件に一致するボイスがありません。",
+
+  musicLyricsAndStyleBtn: "歌詞・スタイル",
+  musicTrackActionsMenu: "トラック操作",
+  musicExportMp3Btn: "MP3 出力",
 };

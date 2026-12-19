@@ -900,4 +900,8 @@ export const koDict: LocaleDict = {
   voicesFilterModelAll: "모든 TTS 모델",
   voicesSearchPlaceholder: "음성 검색...",
   voicesNoMatches: "현재 필터와 일치하는 음성이 없습니다.",
+
+  musicLyricsAndStyleBtn: "가사 및 스타일",
+  musicTrackActionsMenu: "트랙 작업",
+  musicExportMp3Btn: "MP3 내보내기",
 };

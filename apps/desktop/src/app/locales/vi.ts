@@ -926,4 +926,8 @@ export const viDict: LocaleDict = {
   voicesFilterModelAll: "Tất cả TTS model",
   voicesSearchPlaceholder: "Tìm giọng đọc...",
   voicesNoMatches: "Không có giọng nào khớp bộ lọc hiện tại.",
+
+  musicLyricsAndStyleBtn: "Lời & Phong cách",
+  musicTrackActionsMenu: "Tùy chọn bài hát",
+  musicExportMp3Btn: "Tải MP3",
 };

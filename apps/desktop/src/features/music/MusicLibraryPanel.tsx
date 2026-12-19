@@ -4,10 +4,12 @@ import {
   Button,
   Card,
   Chip,
+  Dropdown,
   Input,
   Label,
   ListBox,
   Select,
+  Separator,
   Spinner,
   TextArea,
   Tooltip,
@@ -15,10 +17,11 @@ import {
 } from "@heroui/react";
 import {
   Archive,
-  ChevronDown,
   Disc3,
   Download,
   FileAudio,
+  FileText,
+  MoreVertical,
   Music2,
   Package,
   Paintbrush,
@@ -28,6 +31,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { useT } from "../../app/i18n";
@@ -218,6 +222,45 @@ export function MusicLibraryPanel({
     onError: handleMusicError,
   });
 
+  const handleTrackAction = (track: MusicTrackItem, actionKey: string) => {
+    const isRepaintOpen = repaintTrackId === track.id;
+    const stemsOpen = Boolean(openStemsIds[track.id]);
+    switch (actionKey) {
+      case "repaint":
+        if (!anyMusicReady && !bundles.music_repaint?.ready) {
+          onRequestBundleInstall("music_repaint", t("musicRepaintBtn"));
+          return;
+        }
+        setRepaintTrackId(isRepaintOpen ? null : track.id);
+        break;
+      case "cover":
+        onSelectForCover(track.id);
+        break;
+      case "voice_swap":
+        onSelectForVoiceSwap(track.id);
+        break;
+      case "stems":
+        setOpenStemsIds((prev) => ({ ...prev, [track.id]: !stemsOpen }));
+        break;
+      case "export_mp3":
+        exportMut.mutate({ track, format: "mp3" });
+        break;
+      case "send_timeline":
+        sendAudioToTimeline({
+          label: track.title,
+          audio_path: track.audio_path,
+          audio_url: track.audio_url,
+          duration_sec: track.duration_sec,
+        });
+        break;
+      case "delete":
+        deleteMut.mutate(track.id);
+        break;
+      default:
+        break;
+    }
+  };
+
   return (
     <section className="min-w-0 flex-1 p-6">
       <div className="mx-auto max-w-4xl space-y-5">
@@ -254,412 +297,429 @@ export function MusicLibraryPanel({
           </Card>
         )}
 
-        {/* Filter & Standalone Stem Upload Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="relative min-w-[180px] max-w-xs flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-              <Input
-                fullWidth
-                aria-label={t("musicSearchPlaceholder")}
+        {/* Unified Card Surface: Filter Bar + Track Library */}
+        <Card>
+          <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2.5 border-b border-separator pb-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="relative min-w-[180px] max-w-xs flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <Input
+                  fullWidth
+                  aria-label={t("musicSearchPlaceholder")}
+                  variant="secondary"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t("musicSearchPlaceholder")}
+                  className="pl-8"
+                />
+              </div>
+
+              <Select
                 variant="secondary"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t("musicSearchPlaceholder")}
-                className="pl-8"
-              />
+                aria-label={t("allTasks")}
+                value={modeFilter}
+                onChange={(val) =>
+                  setModeFilter((val ? String(val) : "all") as "all" | MusicTrackItem["mode"])
+                }
+                className="w-40 shrink-0"
+              >
+                <Select.Trigger>
+                  <Select.Value />
+                  <Select.Indicator />
+                </Select.Trigger>
+                <Select.Popover>
+                  <ListBox>
+                    {[
+                      { id: "all", label: t("allTasks") },
+                      { id: "create", label: t("musicTabCreate") },
+                      { id: "cover", label: t("musicTabCover") },
+                      { id: "repaint", label: t("musicRepaintBtn") },
+                      { id: "voice_swap", label: t("musicTabVoiceSwap") },
+                      { id: "stems", label: t("musicStemsBtn") },
+                    ].map((opt) => (
+                      <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                        {opt.label}
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                    ))}
+                  </ListBox>
+                </Select.Popover>
+              </Select>
             </div>
 
-            <Select
-              variant="secondary"
-              aria-label={t("allTasks")}
-              value={modeFilter}
-              onChange={(val) =>
-                setModeFilter((val ? String(val) : "all") as "all" | MusicTrackItem["mode"])
-              }
-              className="w-40 shrink-0"
-            >
-              <Select.Trigger>
-                <Select.Value />
-                <Select.Indicator />
-              </Select.Trigger>
-              <Select.Popover>
-                <ListBox>
-                  {[
-                    { id: "all", label: t("allTasks") },
-                    { id: "create", label: t("musicTabCreate") },
-                    { id: "cover", label: t("musicTabCover") },
-                    { id: "repaint", label: t("musicRepaintBtn") },
-                    { id: "voice_swap", label: t("musicTabVoiceSwap") },
-                    { id: "stems", label: t("musicStemsBtn") },
-                  ].map((opt) => (
-                    <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
-                      {opt.label}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
-                  ))}
-                </ListBox>
-              </Select.Popover>
-            </Select>
-          </div>
+            <div className="shrink-0">
+              <input
+                ref={standaloneStemInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  if (!stemsReady) {
+                    onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
+                    return;
+                  }
+                  runWithMemoryGuard(stemAssessment, t("musicSeparateUploadBtn"), () =>
+                    stemsMut.mutate({ file, stems: 2 }),
+                  );
+                }}
+              />
+              <Button
+                variant="secondary"
+                isPending={stemsMut.isPending}
+                onPress={() => {
+                  if (!stemsReady) {
+                    onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
+                    return;
+                  }
+                  standaloneStemInputRef.current?.click();
+                }}
+                className="shrink-0"
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                {t("musicSeparateUploadBtn")}
+              </Button>
+            </div>
+          </Card.Header>
 
-          <div className="shrink-0">
-            <input
-              ref={standaloneStemInputRef}
-              type="file"
-              accept="audio/*"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                if (!stemsReady) {
-                  onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
-                  return;
-                }
-                runWithMemoryGuard(stemAssessment, t("musicSeparateUploadBtn"), () =>
-                  stemsMut.mutate({ file, stems: 2 }),
-                );
-              }}
-            />
-            <Button
-              variant="secondary"
-              isPending={stemsMut.isPending}
-              onPress={() => {
-                if (!stemsReady) {
-                  onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
-                  return;
-                }
-                standaloneStemInputRef.current?.click();
-              }}
-              className="shrink-0"
-            >
-              <Scissors className="h-3.5 w-3.5" />
-              {t("musicSeparateUploadBtn")}
-            </Button>
-          </div>
-        </div>
+          <Card.Content className="pt-4">
+            {isLoading ? (
+              <div className="flex items-center justify-center py-12">
+                <Spinner />
+              </div>
+            ) : filteredTracks.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
+                <Music2 className="h-8 w-8 text-muted" />
+                <p className="text-sm font-medium text-foreground">{t("musicLibraryEmptyTitle")}</p>
+                <p className="max-w-md text-xs text-muted">{t("musicLibraryEmptyBody")}</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredTracks.map((track) => {
+                  const [c1, c2] = hashPalette(String(track.seed ?? track.id));
+                  const stemEntries = Object.values(track.stems ?? {}).filter(
+                    (s) => s.available && s.audio_url,
+                  );
+                  const lyricsOpen = Boolean(openLyricsIds[track.id]);
+                  const stemsOpen = Boolean(openStemsIds[track.id]);
+                  const isRepaintOpen = repaintTrackId === track.id;
+                  const hasDetails = Boolean(track.lyrics || track.style_tags);
 
-        {/* Song Library */}
-        {isLoading ? (
-          <div className="flex items-center justify-center py-12">
-            <Spinner />
-          </div>
-        ) : filteredTracks.length === 0 ? (
-          <Card>
-            <Card.Content className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
-              <Music2 className="h-8 w-8 text-muted" />
-              <p className="text-sm font-medium text-foreground">{t("musicLibraryEmptyTitle")}</p>
-              <p className="max-w-md text-xs text-muted">{t("musicLibraryEmptyBody")}</p>
-            </Card.Content>
-          </Card>
-        ) : (
-          <div className="space-y-4">
-            {filteredTracks.map((track) => {
-              const [c1, c2] = hashPalette(String(track.seed ?? track.id));
-              const stemEntries = Object.values(track.stems ?? {}).filter((s) => s.available && s.audio_url);
-              const lyricsOpen = Boolean(openLyricsIds[track.id]);
-              const stemsOpen = Boolean(openStemsIds[track.id]);
-              const isRepaintOpen = repaintTrackId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className="space-y-3 rounded-xl border border-separator bg-surface-secondary/20 p-4 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
+                    >
+                      {/* Header: Cover Art + Title + Clean Meta + Lyrics Icon + Actions Dropdown */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <div
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
+                            style={{ background: `linear-gradient(135deg, ${c1}, ${c2})` }}
+                            aria-hidden="true"
+                          >
+                            <Music2 className="h-5 w-5" />
+                          </div>
 
-              return (
-                <Card key={track.id} className="overflow-hidden">
-                  <Card.Content className="space-y-3.5 p-4">
-                    {/* Header: Cover Art + Title + Badges + Actions */}
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <div
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
-                          style={{ background: `linear-gradient(135deg, ${c1}, ${c2})` }}
-                          aria-hidden="true"
-                        >
-                          <Music2 className="h-5 w-5" />
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="truncate text-sm font-semibold text-foreground">
-                              {track.title}
-                            </h3>
-                            <Chip size="sm" variant="soft" color="accent">
-                              {track.mode === "voice_swap"
-                                ? t("musicTabVoiceSwap")
-                                : track.mode === "cover"
-                                  ? t("musicTabCover")
-                                  : track.mode === "repaint"
-                                    ? t("musicRepaintBtn")
-                                    : track.mode === "stems"
-                                      ? t("musicStemsBtn")
-                                      : t("musicTabCreate")}
-                            </Chip>
-                            {track.instrumental && (
-                              <Chip size="sm" variant="soft" color="default">
-                                {t("musicInstrumentalToggle")}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="truncate text-sm font-semibold text-foreground">
+                                {track.title}
+                              </h3>
+                              <Chip size="sm" variant="soft" color="accent">
+                                {track.mode === "voice_swap"
+                                  ? t("musicTabVoiceSwap")
+                                  : track.mode === "cover"
+                                    ? t("musicTabCover")
+                                    : track.mode === "repaint"
+                                      ? t("musicRepaintBtn")
+                                      : track.mode === "stems"
+                                        ? t("musicStemsBtn")
+                                        : t("musicTabCreate")}
                               </Chip>
-                            )}
-                          </div>
+                              {track.instrumental && (
+                                <Chip size="sm" variant="soft" color="default">
+                                  {t("musicInstrumentalToggle")}
+                                </Chip>
+                              )}
+                            </div>
 
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                            <span className="font-mono tabular-nums">
-                              {formatDuration(track.duration_sec)}
-                            </span>
-                            {track.bpm && (
-                              <>
-                                <span>·</span>
-                                <span>{track.bpm} BPM</span>
-                              </>
-                            )}
-                            {track.musical_key && (
-                              <>
-                                <span>·</span>
-                                <span>{track.musical_key}</span>
-                              </>
-                            )}
-                            {track.style_tags && (
-                              <>
-                                <span>·</span>
-                                <span className="truncate">{track.style_tags}</span>
-                              </>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                              <span className="font-mono tabular-nums">
+                                {formatDuration(track.duration_sec)}
+                              </span>
+                              {track.bpm && (
+                                <>
+                                  <span>·</span>
+                                  <span>{track.bpm} BPM</span>
+                                </>
+                              )}
+                              {track.musical_key && (
+                                <>
+                                  <span>·</span>
+                                  <span>{track.musical_key}</span>
+                                </>
+                              )}
+                            </div>
                           </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {hasDetails && (
+                            <Tooltip delay={150}>
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant={lyricsOpen ? "tertiary" : "ghost"}
+                                aria-label={t("musicLyricsAndStyleBtn")}
+                                onPress={() =>
+                                  setOpenLyricsIds((prev) => ({
+                                    ...prev,
+                                    [track.id]: !lyricsOpen,
+                                  }))
+                                }
+                                className={
+                                  lyricsOpen ? "text-accent" : "text-muted hover:text-foreground"
+                                }
+                              >
+                                <FileText className="h-4 w-4" />
+                              </Button>
+                              <Tooltip.Content>{t("musicLyricsAndStyleBtn")}</Tooltip.Content>
+                            </Tooltip>
+                          )}
+
+                          <Dropdown>
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              aria-label={t("musicTrackActionsMenu")}
+                              className="text-muted hover:text-foreground"
+                            >
+                              <MoreVertical className="h-4 w-4" />
+                            </Button>
+                            <Dropdown.Popover placement="bottom end" className="min-w-[208px]">
+                              <Dropdown.Menu
+                                aria-label={t("musicTrackActionsMenu")}
+                                onAction={(key) => handleTrackAction(track, String(key))}
+                              >
+                                <Dropdown.Item id="repaint" textValue={t("musicRepaintBtn")}>
+                                  <Paintbrush className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("musicRepaintBtn")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item id="cover" textValue={t("musicTabCover")}>
+                                  <Repeat className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("musicTabCover")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item id="voice_swap" textValue={t("musicTabVoiceSwap")}>
+                                  <Disc3 className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("musicTabVoiceSwap")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item
+                                  id="stems"
+                                  textValue={`${t("musicStemsBtn")}${stemEntries.length > 0 ? ` (${stemEntries.length})` : ""}`}
+                                >
+                                  <Scissors className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>
+                                    {t("musicStemsBtn")}
+                                    {stemEntries.length > 0 ? ` (${stemEntries.length})` : ""}
+                                  </Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item id="export_mp3" textValue={t("musicExportMp3Btn")}>
+                                  <FileAudio className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("musicExportMp3Btn")}</Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item
+                                  id="send_timeline"
+                                  textValue={t("musicSendToTimelineBtn")}
+                                >
+                                  <Sliders className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("musicSendToTimelineBtn")}</Label>
+                                </Dropdown.Item>
+                                <Separator />
+                                <Dropdown.Item
+                                  id="delete"
+                                  variant="danger"
+                                  textValue={t("deleteBtn")}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("deleteBtn")}</Label>
+                                </Dropdown.Item>
+                              </Dropdown.Menu>
+                            </Dropdown.Popover>
+                          </Dropdown>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1">
-                        <Tooltip delay={150}>
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="ghost"
-                            aria-label={t("deleteBtn")}
-                            onPress={() => deleteMut.mutate(track.id)}
-                            className="text-danger"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                          <Tooltip.Content>{t("deleteBtn")}</Tooltip.Content>
-                        </Tooltip>
-                      </div>
-                    </div>
-
-                    {/* Built-in Player */}
-                    <AudioPlayerBar
-                      src={`${baseUrl}${track.audio_url}`}
-                      downloadName={`${track.title}.wav`}
-                    />
-
-                    {/* Action Toolbar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant={isRepaintOpen ? "primary" : "secondary"}
-                          onPress={() => {
-                            if (!anyMusicReady && !bundles.music_repaint?.ready) {
-                              onRequestBundleInstall("music_repaint", t("musicRepaintBtn"));
-                              return;
-                            }
-                            setRepaintTrackId(isRepaintOpen ? null : track.id);
-                          }}
-                        >
-                          <Paintbrush className="h-3.5 w-3.5" />
-                          {t("musicRepaintBtn")}
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => onSelectForCover(track.id)}
-                        >
-                          <Repeat className="h-3.5 w-3.5" />
-                          {t("musicTabCover")}
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => onSelectForVoiceSwap(track.id)}
-                        >
-                          <Disc3 className="h-3.5 w-3.5" />
-                          {t("musicTabVoiceSwap")}
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant={stemsOpen ? "primary" : "secondary"}
-                          onPress={() =>
-                            setOpenStemsIds((prev) => ({ ...prev, [track.id]: !stemsOpen }))
-                          }
-                        >
-                          <Scissors className="h-3.5 w-3.5" />
-                          {t("musicStemsBtn")}
-                          {stemEntries.length > 0 && ` (${stemEntries.length})`}
-                        </Button>
-
-                        {track.lyrics && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onPress={() =>
-                              setOpenLyricsIds((prev) => ({ ...prev, [track.id]: !lyricsOpen }))
-                            }
-                          >
-                            <ChevronDown
-                              className={`h-3.5 w-3.5 transition-transform ${lyricsOpen ? "rotate-180" : ""}`}
-                            />
-                            {t("musicLyricsLabel")}
-                          </Button>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          isPending={exportMut.isPending}
-                          onPress={() => exportMut.mutate({ track, format: "mp3" })}
-                        >
-                          <FileAudio className="h-3.5 w-3.5" />
-                          MP3
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onPress={() =>
-                            sendAudioToTimeline({
-                              label: track.title,
-                              audio_path: track.audio_path,
-                              audio_url: track.audio_url,
-                              duration_sec: track.duration_sec,
-                            })
-                          }
-                        >
-                          <Sliders className="h-3.5 w-3.5" />
-                          {t("musicSendToTimelineBtn")}
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* Collapsible Lyrics */}
-                    {lyricsOpen && track.lyrics && (
-                      <pre className="max-h-56 overflow-y-auto rounded-xl border border-separator bg-surface-secondary/60 p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                        {track.lyrics}
-                      </pre>
-                    )}
-
-                    {/* Inline Section Repaint Waveform Editor */}
-                    {isRepaintOpen && (
-                      <InlineRepaintPanel
-                        track={track}
-                        baseUrl={baseUrl}
-                        musicModels={musicModels}
-                        bundles={bundles}
-                        systemStatus={statusQuery.data}
-                        onClose={() => setRepaintTrackId(null)}
-                        onRequestBundleInstall={onRequestBundleInstall}
-                        onRequestConfirm={(assessment, actionLabel, run) =>
-                          setPendingAction({ assessment, actionLabel, run })
-                        }
+                      {/* Built-in Player */}
+                      <AudioPlayerBar
+                        src={`${baseUrl}${track.audio_url}`}
+                        downloadName={`${track.title}.wav`}
                       />
-                    )}
 
-                    {/* Inline Stems Extractor & Players */}
-                    {stemsOpen && (
-                      <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/50 p-3.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-foreground">
-                            {t("musicStemsSectionTitle")}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              isPending={stemsMut.isPending}
-                              onPress={() => {
-                                if (!stemsReady) {
-                                  onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
-                                  return;
-                                }
-                                runWithMemoryGuard(stemAssessment, t("musicSplit2StemsBtn"), () =>
-                                  stemsMut.mutate({ trackId: track.id, stems: 2 }),
-                                );
-                              }}
-                            >
-                              {t("musicSplit2StemsBtn")}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              isPending={stemsMut.isPending}
-                              onPress={() => {
-                                if (!stemsReady) {
-                                  onRequestBundleInstall("music_stems", t("musicStemsMissingTitle"));
-                                  return;
-                                }
-                                runWithMemoryGuard(stemAssessment, t("musicSplit4StemsBtn"), () =>
-                                  stemsMut.mutate({ trackId: track.id, stems: 4 }),
-                                );
-                              }}
-                            >
-                              {t("musicSplit4StemsBtn")}
-                            </Button>
-                            {stemEntries.length > 0 && (
+                      {/* Collapsible Style & Lyrics Drawer */}
+                      {lyricsOpen && hasDetails && (
+                        <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/60 p-3.5">
+                          {track.style_tags && (
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                                {t("musicStyleTagsLabel")}
+                              </div>
+                              <p className="text-xs leading-relaxed text-foreground">
+                                {track.style_tags}
+                              </p>
+                            </div>
+                          )}
+                          {track.lyrics && (
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                                {t("musicLyricsLabel")}
+                              </div>
+                              <pre className="max-h-56 overflow-y-auto font-sans text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                                {track.lyrics}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Inline Section Repaint Waveform Editor */}
+                      {isRepaintOpen && (
+                        <InlineRepaintPanel
+                          track={track}
+                          baseUrl={baseUrl}
+                          musicModels={musicModels}
+                          bundles={bundles}
+                          systemStatus={statusQuery.data}
+                          onClose={() => setRepaintTrackId(null)}
+                          onRequestBundleInstall={onRequestBundleInstall}
+                          onRequestConfirm={(assessment, actionLabel, run) =>
+                            setPendingAction({ assessment, actionLabel, run })
+                          }
+                        />
+                      )}
+
+                      {/* Inline Stems Extractor & Players */}
+                      {stemsOpen && (
+                        <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/50 p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-foreground">
+                              {t("musicStemsSectionTitle")}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Button
                                 size="sm"
-                                variant="primary"
-                                isPending={zipStemsMut.isPending}
-                                onPress={() => zipStemsMut.mutate(track)}
+                                variant="secondary"
+                                isPending={stemsMut.isPending}
+                                onPress={() => {
+                                  if (!stemsReady) {
+                                    onRequestBundleInstall(
+                                      "music_stems",
+                                      t("musicStemsMissingTitle"),
+                                    );
+                                    return;
+                                  }
+                                  runWithMemoryGuard(
+                                    stemAssessment,
+                                    t("musicSplit2StemsBtn"),
+                                    () => stemsMut.mutate({ trackId: track.id, stems: 2 }),
+                                  );
+                                }}
                               >
-                                <Archive className="h-3.5 w-3.5" />
-                                {t("musicDownloadStemsZipBtn")}
+                                {t("musicSplit2StemsBtn")}
                               </Button>
-                            )}
-                          </div>
-                        </div>
-
-                        {stemEntries.length === 0 ? (
-                          <p className="text-xs text-muted">{t("musicStemsEmptyHint")}</p>
-                        ) : (
-                          <div className="grid gap-2.5 sm:grid-cols-2">
-                            {stemEntries.map((stem) => (
-                              <div
-                                key={stem.name}
-                                className="space-y-1.5 rounded-xl border border-separator bg-surface p-2.5"
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                isPending={stemsMut.isPending}
+                                onPress={() => {
+                                  if (!stemsReady) {
+                                    onRequestBundleInstall(
+                                      "music_stems",
+                                      t("musicStemsMissingTitle"),
+                                    );
+                                    return;
+                                  }
+                                  runWithMemoryGuard(
+                                    stemAssessment,
+                                    t("musicSplit4StemsBtn"),
+                                    () => stemsMut.mutate({ trackId: track.id, stems: 4 }),
+                                  );
+                                }}
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-medium capitalize text-foreground">
-                                    {stem.name}
-                                  </span>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    aria-label={t("downloadAudio")}
-                                    onPress={() =>
-                                      downloadEngineFile(
-                                        `${baseUrl}${stem.audio_url}`,
-                                        `${track.title}-${stem.name}.wav`,
-                                      )
-                                    }
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                                <AudioPlayerBar
-                                  src={`${baseUrl}${stem.audio_url}`}
-                                  downloadName={`${track.title}-${stem.name}.wav`}
-                                />
-                              </div>
-                            ))}
+                                {t("musicSplit4StemsBtn")}
+                              </Button>
+                              {stemEntries.length > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  isPending={zipStemsMut.isPending}
+                                  onPress={() => zipStemsMut.mutate(track)}
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                  {t("musicDownloadStemsZipBtn")}
+                                </Button>
+                              )}
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="ghost"
+                                aria-label={t("close")}
+                                onPress={() =>
+                                  setOpenStemsIds((prev) => ({ ...prev, [track.id]: false }))
+                                }
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </Card.Content>
-                </Card>
-              );
-            })}
-          </div>
-        )}
+
+                          {stemEntries.length === 0 ? (
+                            <p className="text-xs text-muted">{t("musicStemsEmptyHint")}</p>
+                          ) : (
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              {stemEntries.map((stem) => (
+                                <div
+                                  key={stem.name}
+                                  className="space-y-1.5 rounded-xl border border-separator bg-surface p-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-medium capitalize text-foreground">
+                                      {stem.name}
+                                    </span>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      aria-label={t("downloadAudio")}
+                                      onPress={() =>
+                                        downloadEngineFile(
+                                          `${baseUrl}${stem.audio_url}`,
+                                          `${track.title}-${stem.name}.wav`,
+                                        )
+                                      }
+                                    >
+                                      <Download className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                  <AudioPlayerBar
+                                    src={`${baseUrl}${stem.audio_url}`}
+                                    downloadName={`${track.title}-${stem.name}.wav`}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card.Content>
+        </Card>
       </div>
 
       <MemoryGuardConfirmModal

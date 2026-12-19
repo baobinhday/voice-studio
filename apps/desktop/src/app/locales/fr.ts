@@ -909,4 +909,8 @@ export const frDict: LocaleDict = {
   voicesFilterModelAll: "Tous les modèles TTS",
   voicesSearchPlaceholder: "Rechercher une voix...",
   voicesNoMatches: "Aucune voix ne correspond au filtre.",
+
+  musicLyricsAndStyleBtn: "Paroles et style",
+  musicTrackActionsMenu: "Actions de la piste",
+  musicExportMp3Btn: "Exporter en MP3",
 };

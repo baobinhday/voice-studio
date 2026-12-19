@@ -912,6 +912,10 @@ export const enDict = {
   voicesFilterModelAll: "All TTS models",
   voicesSearchPlaceholder: "Search voices...",
   voicesNoMatches: "No voices match the current filter.",
+
+  musicLyricsAndStyleBtn: "Lyrics & Style",
+  musicTrackActionsMenu: "Track actions",
+  musicExportMp3Btn: "Export MP3",
 } as const;
 
 export type DictKey = keyof typeof enDict;
