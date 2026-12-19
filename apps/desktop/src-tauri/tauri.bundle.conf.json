@@ -5,7 +5,10 @@
       "binaries/voice-studio-uv",
       "binaries/voice-studio-ffmpeg",
       "binaries/voice-studio-ffprobe",
-      "binaries/voice-studio-mcp"
+      "binaries/voice-studio-mcp",
+      "binaries/vs-worker-onnx",
+      "binaries/vs-worker-whisper",
+      "binaries/vs-worker-gguf"
     ],
     "resources": {
       "resources/engine": "engine",

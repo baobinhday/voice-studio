@@ -588,6 +588,13 @@ impl BackendState {
         if let Some(bundled_ffprobe) = self.resolve_bundled_bin("voice-studio-ffprobe") {
             cmd.env("VOICE_STUDIO_FFPROBE_BIN", bundled_ffprobe);
         }
+        if let Some(native_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
+            .iter()
+            .find_map(|name| self.resolve_bundled_bin(name))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            cmd.env("VOICE_STUDIO_NATIVE_WORKERS_DIR", native_dir);
+        }
         if let Some(ref sdk) = sdk_dir {
             cmd.env("VOICE_STUDIO_SDK_DIR", sdk);
         }

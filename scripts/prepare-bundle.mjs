@@ -8,6 +8,9 @@
  *   - apps/desktop/src-tauri/binaries/voice-studio-uv-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/voice-studio-ffmpeg-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/voice-studio-ffprobe-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/vs-worker-onnx-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/vs-worker-whisper-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/vs-worker-gguf-<triple>[.exe]
  */
 
 import { spawnSync } from "node:child_process";
@@ -23,6 +26,7 @@ const TAURI_DIR = path.join(REPO_ROOT, "apps/desktop/src-tauri");
 const BINARIES_DIR = path.join(TAURI_DIR, "binaries");
 const RESOURCES_DIR = path.join(TAURI_DIR, "resources");
 const CACHE_ROOT = path.join(REPO_ROOT, ".cache/bundle-bins");
+const NATIVE_WORKER_BINS = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"];
 
 const SUPPORTED_TARGETS = new Set([
   "aarch64-apple-darwin",
@@ -48,6 +52,7 @@ function parseArgs(argv) {
   const opts = {
     target: detectHostTriple(),
     skipMcpBuild: false,
+    skipNativeWorkers: false,
     uvBin: null,
     ffmpegBin: null,
     ffprobeBin: null,
@@ -61,6 +66,8 @@ function parseArgs(argv) {
       opts.target = arg.slice("--target=".length);
     } else if (arg === "--skip-mcp-build") {
       opts.skipMcpBuild = true;
+    } else if (arg === "--skip-native-workers") {
+      opts.skipNativeWorkers = true;
     } else if (arg === "--uv-bin" && argv[i + 1]) {
       opts.uvBin = argv[i + 1];
       i += 1;
@@ -396,7 +403,38 @@ function stageMcpBridge(opts) {
   installBinary(builtPath, "voice-studio-mcp", opts.target);
 }
 
-function verifyStagedOutputs(target) {
+function stageNativeWorkers(opts) {
+  if (opts.skipNativeWorkers) {
+    console.log("[prepare-bundle] Skipping native worker build (--skip-native-workers)");
+    return;
+  }
+  const isWin = opts.target.includes("windows");
+  const ext = isWin ? ".exe" : "";
+  console.log(`[prepare-bundle] Building native workers for ${opts.target}`);
+  runOrThrow("cargo", [
+    "build",
+    "--release",
+    "--target",
+    opts.target,
+    "--manifest-path",
+    "packages/native-worker/Cargo.toml",
+  ]);
+  for (const binName of NATIVE_WORKER_BINS) {
+    const builtPath = path.join(
+      REPO_ROOT,
+      "packages/native-worker/target",
+      opts.target,
+      "release",
+      `${binName}${ext}`,
+    );
+    if (!fs.existsSync(builtPath)) {
+      throw new Error(`Missing built native worker binary at ${builtPath}`);
+    }
+    installBinary(builtPath, binName, opts.target);
+  }
+}
+
+function verifyStagedOutputs(target, opts) {
   const isWin = target.includes("windows");
   const ext = isWin ? ".exe" : "";
   const requiredFiles = [
@@ -408,6 +446,11 @@ function verifyStagedOutputs(target) {
     path.join(BINARIES_DIR, `voice-studio-ffprobe-${target}${ext}`),
     path.join(BINARIES_DIR, `voice-studio-mcp-${target}${ext}`),
   ];
+  if (!opts?.skipNativeWorkers) {
+    for (const binName of NATIVE_WORKER_BINS) {
+      requiredFiles.push(path.join(BINARIES_DIR, `${binName}-${target}${ext}`));
+    }
+  }
   for (const filePath of requiredFiles) {
     if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
       throw new Error(`Staged bundle verification failed: missing or empty ${filePath}`);
@@ -421,9 +464,10 @@ async function main() {
   console.log(`[prepare-bundle] Target: ${opts.target}`);
   stagePythonSources();
   stageMcpBridge(opts);
+  stageNativeWorkers(opts);
   await stageUv(opts);
   await stageFfmpegAndFfprobe(opts);
-  verifyStagedOutputs(opts.target);
+  verifyStagedOutputs(opts.target, opts);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
