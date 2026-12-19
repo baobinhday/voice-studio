@@ -5,6 +5,7 @@ members = [
     "crates/native-worker-g2p",
     "bins/vs-worker-onnx",
     "bins/vs-worker-whisper",
+    "bins/vs-worker-gguf",
 ]
 
 [workspace.package]

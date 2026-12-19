@@ -427,3 +427,64 @@ def test_espeak_ng_runtime_env_and_kokoro_hybrid_routing(
         _test_hw(),
     )
     assert driver == "kokoro"
+
+
+@pytest.mark.asyncio
+async def test_compiled_vs_worker_gguf_rpc_lifecycle(tmp_path: Path) -> None:
+    exe_name = "vs-worker-gguf.exe" if sys.platform == "win32" else "vs-worker-gguf"
+    repo_root = Path(__file__).resolve().parents[3]
+    bin_path = repo_root / "packages" / "native-worker" / "target" / "release" / exe_name
+    if not bin_path.is_file():
+        pytest.skip("vs-worker-gguf release binary not built")
+
+    empty_dir = tmp_path / "empty_gguf"
+    empty_dir.mkdir()
+    worker = WorkerProcess(
+        native_binary=bin_path,
+        env=build_sanitized_env(Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")),
+    )
+    await worker.start()
+    try:
+        assert worker.runtime_kind == "native"
+        assert worker.pid is not None
+        assert worker.rss_bytes() > 0
+        assert await worker.call("ping", {}) == {"status": "ok"}
+
+        with pytest.raises(RuntimeError, match=r"Worker RPC error \(load\).*GGUF"):
+            await worker.call("load", {"model_dir": str(empty_dir), "device": "cpu"})
+
+        assert await worker.call("ping", {}) == {"status": "ok"}
+    finally:
+        await worker.terminate()
+    assert not worker.is_alive
+
+
+def test_vieneu_tts_hybrid_routing_only_for_gguf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    registry = load_driver_registry(cfg)
+    vieneu_drv = registry["vieneu-tts"]
+    assert vieneu_drv.manifest.runtime == "hybrid"
+    assert vieneu_drv.manifest.native_binary == "vs-worker-gguf"
+
+    bin_name = "vs-worker-gguf.exe" if sys.platform == "win32" else "vs-worker-gguf"
+    fake_gguf_bin = _write_executable(cfg.runtimes_dir / "bin" / bin_name, FAKE_NATIVE_WORKER)
+    monkeypatch.setenv("VOICE_STUDIO_NATIVE_WORKERS_DIR", str(tmp_path / "empty_native"))
+
+    gguf_dir = tmp_path / "vieneu_gguf"
+    gguf_dir.mkdir()
+    (gguf_dir / "model-q4.gguf").write_bytes(b"GGUF\x03\x00\x00\x00")
+    assert resolve_native_binary_for_driver(vieneu_drv, gguf_dir, cfg) == fake_gguf_bin
+
+    pt_dir = tmp_path / "vieneu_pt"
+    pt_dir.mkdir()
+    (pt_dir / "model.safetensors").write_bytes(b"st")
+    assert resolve_native_binary_for_driver(vieneu_drv, pt_dir, cfg) is None
+
+    onnx_dir = tmp_path / "vieneu_onnx"
+    (onnx_dir / "onnx_update").mkdir(parents=True)
+    (onnx_dir / "onnx_update" / "model.onnx").write_bytes(b"onnx")
+    assert resolve_native_binary_for_driver(vieneu_drv, onnx_dir, cfg) is None

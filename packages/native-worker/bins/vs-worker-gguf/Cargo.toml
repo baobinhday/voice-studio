@@ -1,0 +1,26 @@
+[package]
+name = "vs-worker-gguf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vs-worker-gguf"
+path = "src/main.rs"
+
+[dependencies]
+native-worker-g2p = { path = "../../crates/native-worker-g2p" }
+native-worker-rpc = { path = "../../crates/native-worker-rpc" }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "0.1", features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+llama-cpp-2 = "0.1"
+
+[lints]
+workspace = true
