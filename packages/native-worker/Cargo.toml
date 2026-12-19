@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/native-worker-rpc",
+    "bins/vs-worker-onnx",
 ]
 
 [workspace.package]
