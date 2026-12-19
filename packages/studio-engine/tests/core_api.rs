@@ -1,0 +1,326 @@
+//! Integration tests for Phase 4 Slice 4.1 (`studio-engine` Rust Axum foundation).
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU16;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use studio_engine::build_router;
+use studio_engine::config::Settings;
+use studio_engine::db::Database;
+use studio_engine::events::EventBus;
+use studio_engine::hardware::detect_hardware;
+use studio_engine::queue::PriorityJobQueue;
+use studio_engine::security::SecurityState;
+use studio_engine::state::AppState;
+use studio_engine::workers::{ModelPool, SlotMode, WorkerProcess, build_sanitized_env};
+use tokio::sync::{Mutex, Notify, RwLock};
+use tower::ServiceExt;
+
+async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Settings::for_dirs(tmp.path().join("data"), tmp.path().join("hf"));
+    cfg.ensure_dirs().unwrap();
+    let db = Database::connect(&cfg.db_path()).await.unwrap();
+    db.init_schema().await.unwrap();
+    let event_bus = EventBus::default();
+    let queue = PriorityJobQueue::new(event_bus.clone());
+    queue.start().await;
+    let pool = ModelPool::new(event_bus.clone(), SlotMode::Dual, 300);
+
+    let state = Arc::new(AppState {
+        settings: RwLock::new(cfg),
+        configured_port: AtomicU16::new(6868),
+        security: SecurityState::new(false, HashSet::new()),
+        hardware: detect_hardware(),
+        db,
+        event_bus,
+        queue,
+        pool,
+        shutdown: Arc::new(Notify::new()),
+    });
+    (tmp, state)
+}
+
+async fn read_json(resp: axum::response::Response) -> Value {
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn sqlite_creates_all_12_studio_tables() {
+    let (_tmp, state) = make_test_state().await;
+    let tables = state.db.list_tables().await.unwrap();
+    let expected = vec![
+        "adapters",
+        "api_keys",
+        "generations",
+        "jobs",
+        "models",
+        "music_tracks",
+        "projects",
+        "settings",
+        "timeline_clips",
+        "timeline_tracks",
+        "voice_profiles",
+        "voice_samples",
+    ];
+    assert_eq!(tables, expected);
+    state.queue.stop().await;
+    state.db.close().await;
+}
+
+#[tokio::test]
+async fn health_system_status_and_storage_routes_match_contract() {
+    let (_tmp, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    let health = app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let h_json = read_json(health).await;
+    assert_eq!(h_json["status"], "ok");
+    assert_eq!(h_json["service"], "voice-studio-engine");
+
+    let status = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/system/status")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    let s_json = read_json(status).await;
+    assert!(s_json["memory"]["app_rss_bytes"].as_u64().unwrap() > 0);
+    assert!(s_json["pool"]["slots"].is_object());
+    assert!(s_json["hardware"]["accelerators"].is_array());
+
+    let storage = app
+        .oneshot(
+            Request::get("/api/v1/system/storage")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(storage.status(), StatusCode::OK);
+    let st_json = read_json(storage).await;
+    assert!(st_json["total_bytes"].is_u64());
+
+    state.queue.stop().await;
+    state.db.close().await;
+}
+
+#[tokio::test]
+async fn security_guards_host_origin_and_lan_bearer_lifecycle() {
+    let (_tmp, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    // DNS rebinding guard blocks untrusted Host header
+    let bad_host = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/settings")
+                .header(header::HOST, "evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+    // Origin guard blocks untrusted Origin header
+    let bad_origin = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/settings")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::ORIGIN, "https://evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+    // Cannot enable LAN mode without an active API key
+    let lan_no_key = app
+        .clone()
+        .oneshot(
+            Request::patch("/api/v1/settings")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "lan_mode": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lan_no_key.status(), StatusCode::BAD_REQUEST);
+
+    // Create an API key and enable LAN mode
+    let created = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/api-keys")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "name": "Phone" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let key_json = read_json(created).await;
+    let key_id = key_json["id"].as_str().unwrap().to_string();
+    let raw_key = key_json["api_key"].as_str().unwrap().to_string();
+
+    let lan_on = app
+        .clone()
+        .oneshot(
+            Request::patch("/api/v1/settings")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "lan_mode": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lan_on.status(), StatusCode::OK);
+
+    // Non-loopback without Bearer -> 401
+    let mut remote_no_auth = Request::get("/api/v1/settings")
+        .header(header::HOST, "192.168.1.10:6868")
+        .body(Body::empty())
+        .unwrap();
+    remote_no_auth
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 45678))));
+    let r1 = app.clone().oneshot(remote_no_auth).await.unwrap();
+    assert_eq!(r1.status(), StatusCode::UNAUTHORIZED);
+
+    // Non-loopback with valid Bearer -> 200
+    let mut remote_auth = Request::get("/api/v1/settings")
+        .header(header::HOST, "192.168.1.10:6868")
+        .header(header::AUTHORIZATION, format!("Bearer {raw_key}"))
+        .body(Body::empty())
+        .unwrap();
+    remote_auth
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 45678))));
+    let r2 = app.clone().oneshot(remote_auth).await.unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+
+    // Revoking the last key auto-disables LAN mode
+    let revoked = app
+        .oneshot(
+            Request::delete(format!("/api/v1/api-keys/{key_id}"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let rev_json = read_json(revoked).await;
+    assert_eq!(rev_json["revoked"], true);
+    assert_eq!(rev_json["lan_auto_disabled"], true);
+    assert_eq!(rev_json["lan_mode"], false);
+
+    state.queue.stop().await;
+    state.db.close().await;
+}
+
+#[tokio::test]
+async fn priority_queue_runs_p0_before_p2_and_emits_sse_events() {
+    let (_tmp, state) = make_test_state().await;
+    let mut rx = state.event_bus.subscribe();
+    let order = Arc::new(Mutex::new(Vec::new()));
+
+    let o_block = order.clone();
+    let started = Arc::new(Notify::new());
+    let started_tx = started.clone();
+    let (_j_block, r_block) = state
+        .queue
+        .submit("blocker", 1, json!({}), move || async move {
+            started_tx.notify_one();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            o_block.lock().await.push("blocker");
+            Ok(json!({"ok": true}))
+        })
+        .await;
+    started.notified().await;
+
+    let o_p2 = order.clone();
+    let (_j_p2, r_p2) = state
+        .queue
+        .submit("batch", 2, json!({}), move || async move {
+            o_p2.lock().await.push("p2");
+            Ok(json!({"ok": true}))
+        })
+        .await;
+
+    let o_p0 = order.clone();
+    let (_j_p0, r_p0) = state
+        .queue
+        .submit("dictation", 0, json!({}), move || async move {
+            o_p0.lock().await.push("p0");
+            Ok(json!({"ok": true}))
+        })
+        .await;
+
+    let _ = r_block.await.unwrap();
+    let _ = r_p0.await.unwrap();
+    let _ = r_p2.await.unwrap();
+    assert_eq!(*order.lock().await, vec!["blocker", "p0", "p2"]);
+
+    let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev.event_type, "job.status");
+
+    state.queue.stop().await;
+    state.db.close().await;
+}
+
+#[tokio::test]
+async fn worker_process_speaks_json_rpc_to_native_binary() {
+    let exe = if cfg!(windows) {
+        "vs-worker-whisper.exe"
+    } else {
+        "vs-worker-whisper"
+    };
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../native-worker/target/release")
+        .join(exe);
+    if !bin.is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Settings::for_dirs(tmp.path().join("data"), tmp.path().join("hf"));
+    let worker = WorkerProcess::native(bin, build_sanitized_env(&cfg));
+    worker.start().await.unwrap();
+    assert!(worker.is_alive().await);
+    assert!(worker.rss_bytes().await > 0);
+    let pong = worker
+        .call("ping", json!({}), Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    assert_eq!(pong["status"], "ok");
+    worker.terminate().await;
+    assert!(!worker.is_alive().await);
+}

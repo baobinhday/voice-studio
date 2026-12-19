@@ -1,0 +1,58 @@
+//! Voice Studio Pro Max Rust Axum Orchestrator (`studio-engine`).
+
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod events;
+pub mod hardware;
+pub mod queue;
+pub mod routes;
+pub mod security;
+pub mod state;
+pub mod workers;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::http::{HeaderValue, Method};
+use axum::middleware;
+use tower_http::cors::{AllowHeaders, CorsLayer};
+
+use crate::security::security_middleware;
+use crate::state::AppState;
+
+const ALLOWED_CORS_ORIGINS: &[&str] = &[
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
+/// Build the configured Axum [`Router`] with security and CORS middleware.
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let origins: Vec<HeaderValue> = ALLOWED_CORS_ORIGINS
+        .iter()
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect();
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(AllowHeaders::mirror_request());
+
+    let sec_state = state.security.clone();
+    Router::new()
+        .merge(routes::system::router())
+        .merge(routes::settings::router())
+        .layer(middleware::from_fn_with_state(sec_state, security_middleware))
+        .layer(cors)
+        .with_state(state)
+}

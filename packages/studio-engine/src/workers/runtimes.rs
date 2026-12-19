@@ -1,0 +1,370 @@
+//! Local model format detection, native worker binary lookup, and sanitized subprocess env.
+
+use std::collections::HashMap;
+use std::env;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::config::Settings;
+
+const GGML_MAGIC_HEADERS: &[[u8; 4]] = &[*b"lmgg", *b"ggml", *b"ggjt", *b"ggmf", *b"ggla"];
+const MAX_SCAN_DEPTH: usize = 3;
+
+const SAFE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "PROGRAMDATA",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "VOICE_STUDIO_UV_BIN",
+    "VOICE_STUDIO_FFMPEG_BIN",
+    "VOICE_STUDIO_FFPROBE_BIN",
+    "VOICE_STUDIO_SDK_DIR",
+    "VOICE_STUDIO_RUNTIMES_DIR",
+    "VOICE_STUDIO_NATIVE_WORKERS_DIR",
+    "ORT_DYLIB_PATH",
+    "ESPEAK_NG_DYLIB_PATH",
+    "ESPEAK_NG_DATA_PATH",
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "ZEROTTS_VOICES_HOME",
+];
+
+/// Detected weight format inside a local model directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFormat {
+    Onnx,
+    Gguf,
+    GgmlWhisper,
+    CTranslate2,
+    PyTorch,
+    Unknown,
+}
+
+fn has_ggml_magic(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 4];
+    file.read_exact(&mut header).is_ok() && GGML_MAGIC_HEADERS.contains(&header)
+}
+
+fn collect_files_bounded(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if root.is_file() {
+        out.push(root.to_path_buf());
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < MAX_SCAN_DEPTH {
+                collect_files_bounded(&path, depth + 1, out);
+            }
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+/// Inspect file extensions and magic bytes inside `model_dir` to identify its runtime format.
+#[must_use]
+pub fn detect_local_model_format(model_dir: &Path) -> ModelFormat {
+    if !model_dir.exists() {
+        return ModelFormat::Unknown;
+    }
+    let mut files = Vec::new();
+    collect_files_bounded(model_dir, 0, &mut files);
+    if files.is_empty() {
+        return ModelFormat::Unknown;
+    }
+
+    let mut has_model_bin = false;
+    let mut has_ct2_vocab = false;
+    let mut has_onnx = false;
+    let mut has_pytorch = false;
+
+    for path in &files {
+        let lower_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+
+        if ext == "gguf" {
+            return ModelFormat::Gguf;
+        }
+        if lower_name == "model.bin" {
+            has_model_bin = true;
+        }
+        if lower_name == "vocabulary.json" || lower_name == "vocabulary.txt" {
+            has_ct2_vocab = true;
+        }
+        if ext == "onnx" {
+            has_onnx = true;
+        }
+        if matches!(ext.as_str(), "safetensors" | "pt" | "pth" | "ckpt" | "bin") {
+            has_pytorch = true;
+        }
+    }
+
+    if has_model_bin && has_ct2_vocab {
+        return ModelFormat::CTranslate2;
+    }
+    for path in &files {
+        let lower_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if lower_name.ends_with(".bin") && (lower_name.starts_with("ggml-") || has_ggml_magic(path))
+        {
+            return ModelFormat::GgmlWhisper;
+        }
+    }
+    if has_onnx {
+        return ModelFormat::Onnx;
+    }
+    if has_pytorch {
+        return ModelFormat::PyTorch;
+    }
+    ModelFormat::Unknown
+}
+
+/// Return `true` if `fmt` can be executed natively by `binary_name`.
+#[must_use]
+pub fn is_format_compatible_with_native_binary(binary_name: &str, fmt: ModelFormat) -> bool {
+    let name = Path::new(binary_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(binary_name);
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    match stem {
+        "vs-worker-onnx" => fmt == ModelFormat::Onnx,
+        "vs-worker-whisper" => fmt == ModelFormat::GgmlWhisper,
+        "vs-worker-gguf" => fmt == ModelFormat::Gguf,
+        _ => matches!(
+            fmt,
+            ModelFormat::Onnx | ModelFormat::Gguf | ModelFormat::GgmlWhisper
+        ),
+    }
+}
+
+fn exe_filename(stem: &str) -> String {
+    if cfg!(windows) && !stem.to_ascii_lowercase().ends_with(".exe") {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Locate a compiled native worker binary from env override, configured dir, or `runtimes/bin`.
+#[must_use]
+pub fn resolve_native_binary(binary_name: &str, settings: &Settings) -> Option<PathBuf> {
+    let raw_name = Path::new(binary_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(binary_name);
+    let stem = raw_name.strip_suffix(".exe").unwrap_or(raw_name);
+    let env_key = format!(
+        "VOICE_STUDIO_NATIVE_WORKER_BIN_{}",
+        stem.to_ascii_uppercase().replace('-', "_")
+    );
+    if let Ok(explicit) = env::var(&env_key) {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let exe = exe_filename(stem);
+    if let Some(dir) = &settings.native_workers_dir {
+        let cand = dir.join(&exe);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let runtime_cand = settings.runtimes_dir().join("bin").join(&exe);
+    if runtime_cand.is_file() {
+        return Some(runtime_cand);
+    }
+    let repo_release = PathBuf::from("packages/native-worker/target/release").join(&exe);
+    if repo_release.is_file() {
+        return Some(repo_release);
+    }
+    None
+}
+
+/// Locate dynamic ONNX Runtime shared library from `ORT_DYLIB_PATH` or `runtimes/onnxruntime`.
+#[must_use]
+pub fn resolve_ort_dylib(settings: &Settings) -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("ORT_DYLIB_PATH") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let ort_dir = settings.runtimes_dir().join("onnxruntime");
+    if !ort_dir.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    collect_files_bounded(&ort_dir, 0, &mut files);
+    files.sort();
+    files.into_iter().find(|p| {
+        let low = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        low.contains("onnxruntime")
+            && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
+    })
+}
+
+/// Locate dynamic `libespeak-ng` shared library and optional `espeak-ng-data` parent dir.
+#[must_use]
+pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut data_dir = env::var("ESPEAK_NG_DATA_PATH")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_dir());
+
+    if let Ok(explicit_lib) = env::var("ESPEAK_NG_DYLIB_PATH") {
+        let p = PathBuf::from(explicit_lib.trim());
+        if p.is_file() {
+            if data_dir.is_none()
+                && let Some(parent) = p.parent()
+                && parent.join("espeak-ng-data").is_dir()
+            {
+                data_dir = Some(parent.to_path_buf());
+            }
+            return (Some(p), data_dir);
+        }
+    }
+
+    let espeak_dir = settings.runtimes_dir().join("espeak-ng");
+    let lib_names: &[&str] = if cfg!(target_os = "macos") {
+        &["libespeak-ng.dylib", "libespeak-ng.1.dylib"]
+    } else if cfg!(windows) {
+        &["espeak-ng.dll", "libespeak-ng.dll"]
+    } else {
+        &["libespeak-ng.so.1", "libespeak-ng.so"]
+    };
+
+    if espeak_dir.is_dir() {
+        if data_dir.is_none() && espeak_dir.join("espeak-ng-data").is_dir() {
+            data_dir = Some(espeak_dir.clone());
+        }
+        for name in lib_names {
+            let cand = espeak_dir.join(name);
+            if cand.is_file() {
+                return (Some(cand), data_dir);
+            }
+        }
+    }
+    (None, data_dir)
+}
+
+/// Stream-hash `path` with SHA-256 and compare in constant time.
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> bool {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return false,
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    bool::from(hex.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+/// Build minimal allowlisted environment for isolated worker subprocesses.
+#[must_use]
+pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
+    let mut env_map = HashMap::new();
+    for &key in SAFE_ENV_KEYS {
+        if let Ok(val) = env::var(key) {
+            env_map.insert(key.to_string(), val);
+        }
+    }
+    env_map.insert(
+        "HF_HOME".to_string(),
+        settings.hf_home.to_string_lossy().into_owned(),
+    );
+    env_map.insert(
+        "VOICE_STUDIO_DATA_DIR".to_string(),
+        settings.data_dir.to_string_lossy().into_owned(),
+    );
+    env_map.insert(
+        "VOICE_STUDIO_RUNTIMES_DIR".to_string(),
+        settings.runtimes_dir().to_string_lossy().into_owned(),
+    );
+    if let Some(ort) = resolve_ort_dylib(settings) {
+        env_map.insert(
+            "ORT_DYLIB_PATH".to_string(),
+            ort.to_string_lossy().into_owned(),
+        );
+    }
+    let (espeak_lib, espeak_data) = resolve_espeak_ng_dylib(settings);
+    if let Some(lib) = espeak_lib {
+        env_map.insert(
+            "ESPEAK_NG_DYLIB_PATH".to_string(),
+            lib.to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(data) = espeak_data {
+        env_map.insert(
+            "ESPEAK_NG_DATA_PATH".to_string(),
+            data.to_string_lossy().into_owned(),
+        );
+    }
+    env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
+    env_map.insert("TOKENIZERS_PARALLELISM".to_string(), "false".to_string());
+    env_map.insert("OMP_NUM_THREADS".to_string(), "4".to_string());
+
+    if cfg!(target_os = "macos") {
+        env_map.insert("PYTORCH_MPS_HIGH_WATERMARK_RATIO".to_string(), "0.7".to_string());
+        env_map.insert("PYTORCH_MPS_LOW_WATERMARK_RATIO".to_string(), "0.35".to_string());
+    } else if cfg!(target_os = "linux") {
+        env_map.insert(
+            "PYTORCH_CUDA_ALLOC_CONF".to_string(),
+            "expandable_segments:True,max_split_size_mb:128".to_string(),
+        );
+    } else if cfg!(windows) {
+        env_map.insert(
+            "PYTORCH_CUDA_ALLOC_CONF".to_string(),
+            "max_split_size_mb:128".to_string(),
+        );
+    }
+    env_map
+}

@@ -1,0 +1,209 @@
+//! Engine runtime settings and persistent directory layout matching Python `app/config.py`.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+/// Configuration loaded from `VOICE_STUDIO_*` and `HF_HOME` environment variables.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub host: String,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub hf_home: PathBuf,
+    pub drivers_dir: PathBuf,
+    pub sdk_dir: PathBuf,
+    pub native_workers_dir: Option<PathBuf>,
+    pub idle_unload_sec: u64,
+    pub lan_mode: bool,
+    pub api_key_hash: Option<String>,
+    pub hf_token: Option<String>,
+    pub parent_pid: Option<u32>,
+}
+
+impl Settings {
+    /// Load settings from process environment variables with cross-platform defaults.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let data_dir = env_path("VOICE_STUDIO_DATA_DIR")
+            .unwrap_or_else(|| home.join(".voice-studio"));
+        let hf_home = env_path("HF_HOME")
+            .unwrap_or_else(|| home.join(".cache").join("huggingface"));
+        let drivers_dir = env_path("VOICE_STUDIO_DRIVERS_DIR")
+            .unwrap_or_else(|| PathBuf::from("services/engine/drivers"));
+        let sdk_dir = env_path("VOICE_STUDIO_SDK_DIR")
+            .unwrap_or_else(|| PathBuf::from("packages/adapter-sdk"));
+        let native_workers_dir = env_path("VOICE_STUDIO_NATIVE_WORKERS_DIR");
+
+        let host = env::var("VOICE_STUDIO_HOST")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let port = env::var("VOICE_STUDIO_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .unwrap_or(6868);
+        let idle_unload_sec = env::var("VOICE_STUDIO_IDLE_UNLOAD_SEC")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(300);
+        let lan_mode = env::var("VOICE_STUDIO_LAN_MODE")
+            .ok()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let api_key_hash = env::var("VOICE_STUDIO_API_KEY_HASH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let hf_token = env::var("VOICE_STUDIO_HF_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let parent_pid = env::var("VOICE_STUDIO_PARENT_PID")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&pid| pid > 0 && pid != std::process::id());
+
+        Self {
+            host,
+            port,
+            data_dir,
+            hf_home,
+            drivers_dir,
+            sdk_dir,
+            native_workers_dir,
+            idle_unload_sec,
+            lan_mode,
+            api_key_hash,
+            hf_token,
+            parent_pid,
+        }
+    }
+
+    /// Build a minimal settings instance rooted at `data_dir` and `hf_home` (useful in tests).
+    #[must_use]
+    pub fn for_dirs(data_dir: PathBuf, hf_home: PathBuf) -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 6868,
+            data_dir,
+            hf_home,
+            drivers_dir: PathBuf::from("services/engine/drivers"),
+            sdk_dir: PathBuf::from("packages/adapter-sdk"),
+            native_workers_dir: None,
+            idle_unload_sec: 300,
+            lan_mode: false,
+            api_key_hash: None,
+            hf_token: None,
+            parent_pid: None,
+        }
+    }
+
+    #[must_use]
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("studio.db")
+    }
+
+    #[must_use]
+    pub fn voices_dir(&self) -> PathBuf {
+        self.data_dir.join("voices")
+    }
+
+    #[must_use]
+    pub fn outputs_dir(&self) -> PathBuf {
+        self.data_dir.join("outputs")
+    }
+
+    #[must_use]
+    pub fn envs_dir(&self) -> PathBuf {
+        self.data_dir.join("envs")
+    }
+
+    #[must_use]
+    pub fn runtimes_dir(&self) -> PathBuf {
+        self.data_dir.join("runtimes")
+    }
+
+    #[must_use]
+    pub fn adapters_dir(&self) -> PathBuf {
+        self.data_dir.join("adapters")
+    }
+
+    #[must_use]
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    #[must_use]
+    pub fn runtime_file(&self) -> PathBuf {
+        self.data_dir.join("runtime.json")
+    }
+
+    #[must_use]
+    pub fn network_file(&self) -> PathBuf {
+        self.data_dir.join("network.json")
+    }
+
+    /// Create all required persistent directories if missing.
+    pub fn ensure_dirs(&self) -> std::io::Result<()> {
+        for folder in [
+            self.data_dir.clone(),
+            self.voices_dir(),
+            self.outputs_dir(),
+            self.envs_dir(),
+            self.runtimes_dir(),
+            self.adapters_dir(),
+            self.logs_dir(),
+            self.hf_home.clone(),
+        ] {
+            fs::create_dir_all(folder)?;
+        }
+        Ok(())
+    }
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(expand_tilde)
+}
+
+/// Expand a leading `~/` prefix against the user home directory.
+#[must_use]
+pub fn expand_tilde(raw: impl AsRef<str>) -> PathBuf {
+    let text = raw.as_ref();
+    if let Some(rest) = text.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    if text == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home;
+    }
+    PathBuf::from(text)
+}
+
+/// Persist LAN bind flag and configured port for the desktop sidecar and MCP bridge.
+pub fn write_network_config(network_file: &Path, lan_mode: bool, port: u16) -> std::io::Result<()> {
+    if let Some(parent) = network_file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let payload = json!({ "lan_mode": lan_mode, "port": port });
+    fs::write(network_file, payload.to_string())
+}
+
+/// Persist live runtime endpoint metadata for the thin stdio MCP bridge.
+pub fn write_runtime_file(runtime_file: &Path, host: &str, port: u16, pid: u32) -> std::io::Result<()> {
+    if let Some(parent) = runtime_file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let payload = json!({ "host": host, "port": port, "pid": pid });
+    fs::write(runtime_file, payload.to_string())
+}
