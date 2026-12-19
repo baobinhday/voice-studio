@@ -26,7 +26,7 @@ from ..hf.catalog import (
 )
 from ..media.audio_ops import get_wav_duration_sec
 from ..media.music_audio import ensure_wav_input, mix_vocal_and_instrumental
-from ..workers.manager import DriverSpec, load_driver_registry
+from ..workers.manager import DriverSpec, acquire_driver_worker, load_driver_registry
 
 
 class MissingCapabilityError(LookupError):
@@ -129,29 +129,19 @@ async def _acquire_worker(
     exclusive: bool = False,
     job_id: str | None = None,
 ) -> Any:
-    if job_id and not state.provisioner.is_env_ready(driver):
-        state.queue.update_progress(job_id, 0.08, {"stage": "provisioning_env"})
-    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
-    if job_id and state.pool.get_loaded_worker(record.id) is None:
-        state.queue.update_progress(job_id, 0.2, {"stage": "loading_model"})
     estimated_ram_bytes = get_model_estimated_ram_bytes(record.hf_repo_id, record.size_bytes)
-    return await state.pool.acquire(
-        model_id=record.id,
-        hf_repo_id=record.hf_repo_id,
+    return await acquire_driver_worker(
+        state,
+        record,
+        driver,
         task_type=task_type,
-        driver_id=record.driver_id,
-        model_dir=record.local_path,
-        device=state.hardware.preferred_device,
-        python_exe=python_exe,
-        adapter_path=driver.adapter_path,
-        config={
-            "task_type": task_type,
-            "hf_repo_id": record.hf_repo_id,
-            "trust_remote_code": record.trust_remote_code_approved,
-        },
-        extra_pythonpath=state.settings.sdk_dir / "src",
         exclusive=exclusive,
         estimated_ram_bytes=estimated_ram_bytes,
+        job_id=job_id,
+        provisioning_progress=0.08,
+        loading_progress=0.2,
+        provisioning_stage="provisioning_env",
+        loading_stage="loading_model",
     )
 
 

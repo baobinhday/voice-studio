@@ -1,0 +1,342 @@
+"""Tests for Phase 1 hybrid native worker routing, runtimes, notifications, and pinned ModelPool."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from voice_studio_sdk import AdapterManifest
+
+from app.config import Settings
+from app.core.events import EventBus
+from app.core.hardware import HardwareProfile
+from app.core.pool import LoadedSlot, ModelPool
+from app.hf.inspector import _build_security_report, _select_driver
+from app.workers.manager import (
+    DriverSpec,
+    EnvProvisioner,
+    WorkerProcess,
+    acquire_driver_worker,
+    build_sanitized_env,
+    load_driver_registry,
+    resolve_native_binary_for_driver,
+)
+from app.workers.runtimes import (
+    detect_local_model_format,
+    is_format_compatible_with_native_binary,
+    resolve_ort_dylib,
+    verify_file_sha256,
+)
+
+FAKE_NATIVE_WORKER = f"""#!{sys.executable}
+import json
+import sys
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if method == "ping":
+        res = {{"status": "ok"}}
+    elif method == "load":
+        res = {{"loaded": True}}
+    elif method == "synthesize":
+        notif = {{"jsonrpc": "2.0", "method": "notifications/progress", "params": {{"stage": "gen", "progress": 0.5}}}}
+        sys.stdout.write(json.dumps(notif) + "\\n")
+        sys.stdout.flush()
+        res = {{"audio_path": msg["params"]["output_path"], "sample_rate": 24000, "duration_sec": 0.5}}
+    elif method == "unload":
+        res = {{"unloaded": True}}
+    elif method == "shutdown":
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"shutdown": True}}}}) + "\\n")
+        sys.stdout.flush()
+        break
+    else:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32601, "message": "unknown"}}}}) + "\\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": res}}) + "\\n")
+    sys.stdout.flush()
+"""
+
+
+def _write_executable(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def _test_hw() -> HardwareProfile:
+    return HardwareProfile(
+        os="darwin",
+        arch="arm64",
+        accelerators=["mlx", "mps", "cpu"],
+        preferred_device="mps",
+        preferred_drivers=["zerotts", "faster-whisper"],
+        total_ram_bytes=24 * 1024**3,
+        available_ram_bytes=12 * 1024**3,
+        recommended_slot_mode="dual",
+    )
+
+
+def test_detect_local_model_format_and_compatibility(tmp_path: Path) -> None:
+    onnx_dir = tmp_path / "onnx_m"
+    (onnx_dir / "onnx").mkdir(parents=True)
+    (onnx_dir / "onnx" / "text_encoder.onnx").write_bytes(b"onnx")
+    assert detect_local_model_format(onnx_dir) == "onnx"
+    assert is_format_compatible_with_native_binary("vs-worker-onnx", "onnx") is True
+    assert is_format_compatible_with_native_binary("vs-worker-whisper", "onnx") is False
+
+    gguf_dir = tmp_path / "gguf_m"
+    gguf_dir.mkdir()
+    (gguf_dir / "model.gguf").write_bytes(b"GGUF")
+    assert detect_local_model_format(gguf_dir) == "gguf"
+    assert is_format_compatible_with_native_binary("vs-worker-gguf", "gguf") is True
+
+    ggml_dir = tmp_path / "ggml_m"
+    ggml_dir.mkdir()
+    (ggml_dir / "whisper-custom.bin").write_bytes(b"lmgg\x01\x00\x00\x00")
+    assert detect_local_model_format(ggml_dir) == "ggml_whisper"
+    assert is_format_compatible_with_native_binary("vs-worker-whisper", "ggml_whisper") is True
+
+    ct2_dir = tmp_path / "ct2_m"
+    ct2_dir.mkdir()
+    (ct2_dir / "model.bin").write_bytes(b"\x00\x01\x02\x03")
+    (ct2_dir / "vocabulary.json").write_text("{}", encoding="utf-8")
+    assert detect_local_model_format(ct2_dir) == "ctranslate2"
+    assert is_format_compatible_with_native_binary("vs-worker-whisper", "ctranslate2") is False
+
+    pt_dir = tmp_path / "pt_m"
+    pt_dir.mkdir()
+    (pt_dir / "model.safetensors").write_bytes(b"st")
+    assert detect_local_model_format(pt_dir) == "pytorch"
+
+
+def test_native_manifest_without_adapter_and_env_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drivers_dir = tmp_path / "drivers"
+    native_drv = drivers_dir / "pure_native"
+    native_drv.mkdir(parents=True)
+    (native_drv / "manifest.yaml").write_text(
+        'id: pure-native\n'
+        'name: Pure Native Worker\n'
+        'version: "1.0.0"\n'
+        'task: stt\n'
+        'runtime: native\n'
+        'native_binary: vs-worker-whisper\n',
+        encoding="utf-8",
+    )
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        hf_home=tmp_path / "hf",
+        drivers_dir=drivers_dir,
+    )
+    cfg.ensure_dirs()
+    registry = load_driver_registry(cfg)
+    assert "pure-native" in registry
+    assert registry["pure-native"].adapter_path is None
+
+    bin_name = "vs-worker-whisper.exe" if sys.platform == "win32" else "vs-worker-whisper"
+    fake_bin = _write_executable(cfg.runtimes_dir / "bin" / bin_name, FAKE_NATIVE_WORKER)
+    monkeypatch.setenv("VOICE_STUDIO_NATIVE_WORKERS_DIR", str(tmp_path / "empty_workers"))
+
+    ggml_dir = tmp_path / "ggml_model"
+    ggml_dir.mkdir()
+    (ggml_dir / "ggml-large-v3-turbo-q5_0.bin").write_bytes(b"lmgg\x00\x00\x00\x00")
+
+    prov = EnvProvisioner(cfg)
+    assert prov.is_env_ready(registry["pure-native"], model_dir=ggml_dir) is True
+    resolved = asyncio.run(prov.ensure_env(registry["pure-native"], _test_hw(), model_dir=ggml_dir))
+    assert resolved == fake_bin
+    assert not (cfg.envs_dir / "pure-native").exists()
+
+    # Incompatible CTranslate2 layout must not pick vs-worker-whisper
+    ct2_dir = tmp_path / "ct2_model"
+    ct2_dir.mkdir()
+    (ct2_dir / "model.bin").write_bytes(b"ct2")
+    (ct2_dir / "vocabulary.json").write_text("{}", encoding="utf-8")
+    assert resolve_native_binary_for_driver(registry["pure-native"], ct2_dir, cfg) is None
+
+
+def test_ort_dylib_env_and_sha256_verification(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    lib_name = (
+        "onnxruntime.dll"
+        if sys.platform == "win32"
+        else ("libonnxruntime.dylib" if sys.platform == "darwin" else "libonnxruntime.so")
+    )
+    dylib = cfg.runtimes_dir / "onnxruntime" / lib_name
+    dylib.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"ort-dylib-bytes"
+    dylib.write_bytes(payload)
+
+    assert resolve_ort_dylib(cfg) == dylib
+    env = build_sanitized_env(cfg)
+    assert env["ORT_DYLIB_PATH"] == str(dylib)
+    assert env["VOICE_STUDIO_RUNTIMES_DIR"] == str(cfg.runtimes_dir)
+
+    expected = hashlib.sha256(payload).hexdigest()
+    assert verify_file_sha256(dylib, expected) is True
+    assert verify_file_sha256(dylib, "0" * 64) is False
+
+
+@pytest.mark.asyncio
+async def test_native_worker_process_notifications_and_rss(tmp_path: Path) -> None:
+    fake_bin = _write_executable(tmp_path / "bin" / "vs-worker-onnx", FAKE_NATIVE_WORKER)
+    if os.name == "nt":
+        pytest.skip("shebang fake executable test is POSIX-only")
+
+    worker = WorkerProcess(native_binary=fake_bin, env=build_sanitized_env(Settings(data_dir=tmp_path)))
+    await worker.start()
+    try:
+        assert worker.runtime_kind == "native"
+        assert worker.pid is not None
+        assert worker.rss_bytes() > 0
+
+        notifications: list[tuple[str, dict[str, object]]] = []
+        res = await worker.call(
+            "synthesize",
+            {"text": "xin chao", "output_path": str(tmp_path / "out.wav")},
+            on_notification=lambda m, p: notifications.append((m, p)),
+        )
+        assert res["sample_rate"] == 24000
+        assert notifications == [("notifications/progress", {"stage": "gen", "progress": 0.5})]
+    finally:
+        await worker.terminate()
+    assert not worker.is_alive
+
+
+@pytest.mark.asyncio
+async def test_acquire_driver_worker_hybrid_fallback_to_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    onnx_dir = tmp_path / "zerotts_dir"
+    onnx_dir.mkdir()
+    (onnx_dir / "model.onnx").write_bytes(b"onnx")
+
+    bin_name = "vs-worker-onnx.exe" if sys.platform == "win32" else "vs-worker-onnx"
+    _write_executable(cfg.runtimes_dir / "bin" / bin_name, FAKE_NATIVE_WORKER)
+    monkeypatch.setenv("VOICE_STUDIO_NATIVE_WORKERS_DIR", str(tmp_path / "missing"))
+
+    driver = DriverSpec(
+        manifest=AdapterManifest(
+            id="zerotts",
+            name="ZeroTTS",
+            version="1.0.2",
+            task="tts",
+            runtime="hybrid",
+            native_binary="vs-worker-onnx",
+        ),
+        adapter_path=tmp_path / "adapter.py",
+        is_builtin=True,
+    )
+    record = SimpleNamespace(
+        id="m_zero",
+        hf_repo_id="zeroweight-ai/ZeroTTS",
+        driver_id="zerotts",
+        local_path=str(onnx_dir),
+        trust_remote_code_approved=False,
+    )
+
+    calls: list[dict[str, object]] = []
+
+    async def _fake_acquire(**kwargs: object):
+        calls.append(dict(kwargs))
+        if kwargs.get("runtime_kind") == "native":
+            raise RuntimeError("simulated native load error")
+        return SimpleNamespace(runtime_kind="python", is_alive=True)
+
+    async def _fake_ensure_env(*_args: object, **_kwargs: object) -> Path:
+        return Path(sys.executable)
+
+    fake_state = SimpleNamespace(
+        settings=cfg,
+        hardware=_test_hw(),
+        provisioner=SimpleNamespace(is_env_ready=lambda *_a, **_k: True, ensure_env=_fake_ensure_env),
+        pool=SimpleNamespace(acquire=_fake_acquire, get_loaded_worker=lambda _id: None),
+        queue=SimpleNamespace(update_progress=lambda *_a, **_k: None),
+    )
+
+    worker = await acquire_driver_worker(fake_state, record, driver, task_type="tts")
+    assert worker.runtime_kind == "python"
+    assert [c["runtime_kind"] for c in calls] == ["native", "python"] if "runtime_kind" in calls[1] else [
+        c.get("runtime_kind", "python") for c in calls
+    ] == ["native", "python"]
+
+
+@pytest.mark.asyncio
+async def test_pool_native_recycle_and_pinned_stt_survival(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    pool = ModelPool(settings=cfg, event_bus=EventBus(), slot_mode="dual", idle_unload_sec=10)
+
+    class _DummyWorker:
+        is_alive = True
+
+        def rss_bytes(self) -> int:
+            return 32 * 1024 * 1024
+
+        async def call(self, _method: str, _params: dict[str, object], timeout: float = 15.0):
+            return {"unloaded": True}
+
+        async def terminate(self) -> None:
+            self.is_alive = False
+
+    pool._slots["stt"] = LoadedSlot(
+        model_id="m_whisper",
+        hf_repo_id="ggerganov/whisper.cpp",
+        task_type="stt",
+        driver_id="faster-whisper",
+        worker=_DummyWorker(),  # type: ignore[arg-type]
+        runtime_kind="native",
+        pinned=True,
+        last_used_at=0.0,
+    )
+    status_slot = pool.status()["slots"]["stt"]
+    assert status_slot["runtime"] == "native"
+    assert status_slot["pinned"] is True
+    assert status_slot["rss_bytes"] == 32 * 1024 * 1024
+
+    # Native worker ignores fixed max_chunks limit when system RAM is healthy
+    monkeypatch.setattr("app.core.pool.psutil.virtual_memory", lambda: SimpleNamespace(percent=45.0))
+    for _ in range(10):
+        assert pool.record_chunk_and_should_recycle("m_whisper", max_chunks=3, ram_percent_limit=85.0) is False
+
+    # Triggers recycle only under real RAM pressure
+    monkeypatch.setattr("app.core.pool.psutil.virtual_memory", lambda: SimpleNamespace(percent=92.0))
+    assert pool.record_chunk_and_should_recycle("m_whisper", max_chunks=3, ram_percent_limit=85.0) is True
+
+
+def test_inspector_classifies_whisper_ggml_as_safe_faster_whisper() -> None:
+    hw = _test_hw()
+    driver, _ = _select_driver(
+        "ggerganov/whisper.cpp",
+        ["ggml-large-v3-turbo-q5_0.bin"],
+        ["automatic-speech-recognition"],
+        {},
+        hw,
+    )
+    assert driver == "faster-whisper"
+    sec = _build_security_report(["ggml-large-v3-turbo-q5_0.bin"], {})
+    assert sec.badge == "verified_safe"
+    assert sec.has_pickle_weights is False

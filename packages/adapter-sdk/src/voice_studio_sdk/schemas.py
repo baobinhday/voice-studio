@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 TaskType = Literal["tts", "stt", "music", "stem", "svc"]
+RuntimeKind = Literal["python", "native", "hybrid"]
 
 
 class AdapterCapabilities(BaseModel):
@@ -31,6 +32,8 @@ class AdapterManifest(BaseModel):
     name: str
     version: str = "1.0.0"
     task: TaskType | Literal["both"] = "tts"
+    runtime: RuntimeKind = "python"
+    native_binary: str | None = None
     python: str = "3.12"
     capabilities: AdapterCapabilities = Field(default_factory=AdapterCapabilities)
     hardware: dict[str, list[str]] = Field(default_factory=dict)

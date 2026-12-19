@@ -27,7 +27,7 @@ from ..media.audio_ops import (
     stitch_wav_segments,
 )
 from ..media.text_processor import prepare_speech_segments
-from ..workers.manager import DriverSpec, load_driver_registry
+from ..workers.manager import DriverSpec, acquire_driver_worker, load_driver_registry
 from .model_voices import collect_installed_preset_voices
 
 
@@ -367,25 +367,8 @@ async def synthesize_to_wav_unlocked(
         )
     )
 
-    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
-
     async def _acquire_tts_worker() -> Any:
-        return await state.pool.acquire(
-            model_id=record.id,
-            hf_repo_id=record.hf_repo_id,
-            task_type="tts",
-            driver_id=record.driver_id,
-            model_dir=record.local_path,
-            device=state.hardware.preferred_device,
-            python_exe=python_exe,
-            adapter_path=driver.adapter_path,
-            config={
-                "task_type": "tts",
-                "hf_repo_id": record.hf_repo_id,
-                "trust_remote_code": record.trust_remote_code_approved,
-            },
-            extra_pythonpath=state.settings.sdk_dir / "src",
-        )
+        return await acquire_driver_worker(state, record, driver, task_type="tts")
 
     worker = await _acquire_tts_worker()
     total = len(segments)
@@ -587,25 +570,8 @@ async def run_stt_pipeline(
             else:
                 chunks = [(0.0, total_duration)]
 
-            python_exe = await state.provisioner.ensure_env(driver, state.hardware)
-
             async def _acquire_stt_worker() -> Any:
-                return await state.pool.acquire(
-                    model_id=record.id,
-                    hf_repo_id=record.hf_repo_id,
-                    task_type="stt",
-                    driver_id=record.driver_id,
-                    model_dir=record.local_path,
-                    device=state.hardware.preferred_device,
-                    python_exe=python_exe,
-                    adapter_path=driver.adapter_path,
-                    config={
-                        "task_type": "stt",
-                        "hf_repo_id": record.hf_repo_id,
-                        "trust_remote_code": record.trust_remote_code_approved,
-                    },
-                    extra_pythonpath=state.settings.sdk_dir / "src",
-                )
+                return await acquire_driver_worker(state, record, driver, task_type="stt")
 
             worker = await _acquire_stt_worker()
             total_chunks = len(chunks)

@@ -51,7 +51,11 @@ from ..hf.downloader import (
 )
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
 from ..media.audio_ops import get_wav_duration_sec
-from ..workers.manager import load_driver_registry
+from ..workers.manager import (
+    acquire_driver_worker,
+    load_driver_registry,
+    resolve_native_binary_for_driver,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -753,32 +757,18 @@ async def _activate_model_record(
     *,
     job_id: str | None = None,
 ) -> dict[str, object]:
-    """Ensure driver uv environment exists and warm-load the model worker into the pool."""
-    if job_id and not state.provisioner.is_env_ready(driver):
-        state.queue.update_progress(job_id, 0.15, {"stage": "provisioning"})
-    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
-    if job_id:
-        state.queue.update_progress(job_id, 0.65, {"stage": "loading"})
+    """Ensure driver runtime/env exists and warm-load the model worker into the pool."""
     task_type: ModelTaskType = (
         record.task_type
         if record.task_type in {"tts", "stt", "music", "stem", "svc"}
         else "tts"
     )  # type: ignore[assignment]
-    await state.pool.acquire(
-        model_id=record.id,
-        hf_repo_id=record.hf_repo_id,
+    await acquire_driver_worker(
+        state,
+        record,
+        driver,
         task_type=task_type,
-        driver_id=record.driver_id,
-        model_dir=record.local_path,
-        device=state.hardware.preferred_device,
-        python_exe=python_exe,
-        adapter_path=driver.adapter_path,
-        config={
-            "task_type": task_type,
-            "hf_repo_id": record.hf_repo_id,
-            "trust_remote_code": record.trust_remote_code_approved,
-        },
-        extra_pythonpath=state.settings.sdk_dir / "src",
+        job_id=job_id,
         estimated_ram_bytes=get_model_estimated_ram_bytes(record.hf_repo_id, record.size_bytes),
     )
     if task_type == "tts":
@@ -826,7 +816,14 @@ async def load_model(
                 detail=f"Model activation failed: {exc}",
             ) from exc
 
-    initial_stage = "loading" if state.provisioner.is_env_ready(driver) else "provisioning"
+    initial_stage = (
+        "loading"
+        if (
+            resolve_native_binary_for_driver(driver, record.local_path, state.settings) is not None
+            or state.provisioner.is_env_ready(driver)
+        )
+        else "provisioning"
+    )
     job_ref: dict[str, str] = {}
 
     async def _run_load() -> dict[str, object]:

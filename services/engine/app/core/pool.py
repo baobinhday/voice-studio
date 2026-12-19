@@ -28,9 +28,15 @@ class LoadedSlot:
     task_type: SlotTaskType
     driver_id: str
     worker: WorkerProcess
+    runtime_kind: Literal["python", "native"] = "python"
+    pinned: bool = False
     loaded_at: float = field(default_factory=time.monotonic)
     last_used_at: float = field(default_factory=time.monotonic)
     chunks_processed: int = 0
+
+    def rss_bytes(self) -> int:
+        rss_fn = getattr(self.worker, "rss_bytes", None)
+        return int(rss_fn()) if callable(rss_fn) else 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -38,6 +44,9 @@ class LoadedSlot:
             "hf_repo_id": self.hf_repo_id,
             "task_type": self.task_type,
             "driver_id": self.driver_id,
+            "runtime": self.runtime_kind,
+            "pinned": self.pinned,
+            "rss_bytes": self.rss_bytes(),
             "idle_sec": round(time.monotonic() - self.last_used_at, 1),
         }
 
@@ -119,8 +128,11 @@ class ModelPool:
         driver_id: str,
         model_dir: str,
         device: str,
-        python_exe: Path,
-        adapter_path: Path,
+        python_exe: Path | None = None,
+        adapter_path: Path | None = None,
+        native_binary: Path | None = None,
+        runtime_kind: Literal["python", "native"] = "python",
+        pinned: bool = False,
         config: dict[str, Any] | None = None,
         extra_pythonpath: Path | None = None,
         exclusive: bool = False,
@@ -138,6 +150,8 @@ class ModelPool:
             if existing is not None:
                 if existing.model_id == model_id and existing.worker.is_alive:
                     existing.last_used_at = time.monotonic()
+                    if pinned:
+                        existing.pinned = True
                     if evict_others:
                         other_keys = [k for k in list(self._slots.keys()) if k != slot_key]
                         for other_key in other_keys:
@@ -156,12 +170,18 @@ class ModelPool:
                 await self._evict_slot_unlocked("music")
                 evicted_any = True
 
-            worker = WorkerProcess(
-                python_exe=python_exe,
-                adapter_path=adapter_path,
-                env=build_sanitized_env(self._settings),
-                extra_pythonpath=extra_pythonpath,
-            )
+            if native_binary is not None:
+                worker = WorkerProcess(
+                    env=build_sanitized_env(self._settings),
+                    native_binary=native_binary,
+                )
+            else:
+                worker = WorkerProcess(
+                    python_exe=python_exe,
+                    adapter_path=adapter_path,
+                    env=build_sanitized_env(self._settings),
+                    extra_pythonpath=extra_pythonpath,
+                )
             await worker.start()
             try:
                 await worker.call(
@@ -179,12 +199,17 @@ class ModelPool:
                     self._publish_pool_status()
                 raise
 
+            effective_runtime: Literal["python", "native"] = (
+                "native" if native_binary is not None else runtime_kind
+            )
             self._slots[slot_key] = LoadedSlot(
                 model_id=model_id,
                 hf_repo_id=hf_repo_id,
                 task_type=task_type,
                 driver_id=driver_id,
                 worker=worker,
+                runtime_kind=effective_runtime,
+                pinned=pinned,
             )
             self._publish_pool_status()
             return worker
@@ -240,12 +265,12 @@ class ModelPool:
         max_chunks: int = 50,
         ram_percent_limit: float = 85.0,
     ) -> bool:
-        """Track completed chunks and signal recycling on count or RAM pressure."""
+        """Track completed chunks and signal recycling on count (Python only) or RAM pressure."""
         for slot in self._slots.values():
             if slot.model_id == model_id and slot.worker.is_alive:
                 slot.chunks_processed += 1
                 slot.last_used_at = time.monotonic()
-                if slot.chunks_processed >= max_chunks:
+                if slot.runtime_kind != "native" and slot.chunks_processed >= max_chunks:
                     return True
                 if slot.chunks_processed >= 5:
                     return float(psutil.virtual_memory().percent) >= ram_percent_limit
@@ -272,11 +297,13 @@ class ModelPool:
         while True:
             await asyncio.sleep(interval)
             now = time.monotonic()
+            mem_percent = float(psutil.virtual_memory().percent)
             async with self._lock:
                 expired = [
                     key
                     for key, slot in self._slots.items()
                     if (now - slot.last_used_at) >= self._idle_unload_sec
+                    and not (slot.pinned and mem_percent < 75.0)
                 ]
                 for key in expired:
                     await self._evict_slot_unlocked(key)

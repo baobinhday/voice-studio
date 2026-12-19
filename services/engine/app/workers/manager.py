@@ -5,18 +5,32 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shutil
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import psutil
 import yaml
 from voice_studio_sdk import AdapterManifest
 
 from ..config import Settings
 from ..core.hardware import HardwareProfile
 from ..media.audio_ops import subprocess_no_window_kwargs
+from .runtimes import (
+    detect_local_model_format,
+    is_format_compatible_with_native_binary,
+    resolve_native_binary,
+    resolve_ort_dylib,
+)
+
+logger = logging.getLogger(__name__)
+
+NotificationCallback = Callable[[str, dict[str, Any]], None]
 
 SAFE_ENV_KEYS = (
     "PATH",
@@ -33,6 +47,9 @@ SAFE_ENV_KEYS = (
     "VOICE_STUDIO_FFMPEG_BIN",
     "VOICE_STUDIO_FFPROBE_BIN",
     "VOICE_STUDIO_SDK_DIR",
+    "VOICE_STUDIO_RUNTIMES_DIR",
+    "VOICE_STUDIO_NATIVE_WORKERS_DIR",
+    "ORT_DYLIB_PATH",
     "UV_CACHE_DIR",
     "UV_PYTHON_INSTALL_DIR",
     "ZEROTTS_VOICES_HOME",
@@ -47,6 +64,10 @@ def build_sanitized_env(settings: Settings) -> dict[str, str]:
             env[key] = os.environ[key]
     env["HF_HOME"] = str(settings.hf_home)
     env["VOICE_STUDIO_DATA_DIR"] = str(settings.data_dir)
+    env["VOICE_STUDIO_RUNTIMES_DIR"] = str(settings.runtimes_dir)
+    ort_dylib = resolve_ort_dylib(settings)
+    if ort_dylib is not None:
+        env["ORT_DYLIB_PATH"] = str(ort_dylib)
     env["PYTHONUNBUFFERED"] = "1"
     env["TOKENIZERS_PARALLELISM"] = "false"
     env["OMP_NUM_THREADS"] = "4"
@@ -94,16 +115,42 @@ def _venv_python_path(venv_dir: Path) -> Path:
 
 
 class DriverSpec:
-    """Resolved manifest and adapter entrypoint for a driver or user plugin."""
+    """Resolved manifest and optional Python adapter entrypoint for a driver or user plugin."""
 
-    def __init__(self, manifest: AdapterManifest, adapter_path: Path, is_builtin: bool) -> None:
+    def __init__(
+        self,
+        manifest: AdapterManifest,
+        adapter_path: Path | None,
+        is_builtin: bool,
+    ) -> None:
         self.manifest = manifest
         self.adapter_path = adapter_path
         self.is_builtin = is_builtin
 
 
+def resolve_native_binary_for_driver(
+    driver: DriverSpec,
+    model_dir: str | Path | None,
+    settings: Settings,
+) -> Path | None:
+    """Return compiled native binary path if driver supports native execution for model_dir."""
+    if driver.manifest.runtime not in {"native", "hybrid"}:
+        return None
+    binary_name = (driver.manifest.native_binary or "").strip()
+    if not binary_name:
+        return None
+    binary_path = resolve_native_binary(binary_name, settings)
+    if binary_path is None:
+        return None
+    if model_dir is not None:
+        fmt = detect_local_model_format(model_dir)
+        if fmt != "unknown" and not is_format_compatible_with_native_binary(binary_name, fmt):
+            return None
+    return binary_path
+
+
 def load_driver_registry(settings: Settings) -> dict[str, DriverSpec]:
-    """Scan built-in drivers and user adapters."""
+    """Scan built-in drivers and user adapters (native drivers may omit adapter.py)."""
     registry: dict[str, DriverSpec] = {}
     sources = [(settings.drivers_dir, True), (settings.adapters_dir, False)]
     for root, is_builtin in sources:
@@ -111,14 +158,17 @@ def load_driver_registry(settings: Settings) -> dict[str, DriverSpec]:
             continue
         for folder in sorted(root.iterdir()):
             manifest_file = folder / "manifest.yaml"
-            adapter_file = folder / "adapter.py"
-            if not manifest_file.is_file() or not adapter_file.is_file():
+            if not manifest_file.is_file():
                 continue
             raw = yaml.safe_load(manifest_file.read_text(encoding="utf-8")) or {}
             manifest = AdapterManifest.model_validate(raw)
+            adapter_file = folder / "adapter.py"
+            has_adapter = adapter_file.is_file()
+            if manifest.runtime != "native" and not has_adapter:
+                continue
             registry[manifest.id] = DriverSpec(
                 manifest=manifest,
-                adapter_path=adapter_file,
+                adapter_path=adapter_file if has_adapter else None,
                 is_builtin=is_builtin,
             )
     return registry
@@ -136,8 +186,10 @@ class EnvProvisioner:
             self._locks[env_id] = asyncio.Lock()
         return self._locks[env_id]
 
-    def is_env_ready(self, driver: DriverSpec) -> bool:
-        """Return True if the isolated driver venv matches the declared manifest version."""
+    def is_env_ready(self, driver: DriverSpec, model_dir: str | Path | None = None) -> bool:
+        """Return True if a compatible native binary exists or the driver venv matches manifest version."""
+        if resolve_native_binary_for_driver(driver, model_dir, self._settings) is not None:
+            return True
         venv_dir = self._settings.envs_dir / driver.manifest.id
         python_exe = _venv_python_path(venv_dir)
         marker = venv_dir / ".provisioned"
@@ -147,8 +199,16 @@ class EnvProvisioner:
             and marker.read_text(encoding="utf-8").strip() == driver.manifest.version
         )
 
-    async def ensure_env(self, driver: DriverSpec, hardware: HardwareProfile) -> Path:
-        """Return python executable inside an isolated uv venv, creating it if missing."""
+    async def ensure_env(
+        self,
+        driver: DriverSpec,
+        hardware: HardwareProfile,
+        model_dir: str | Path | None = None,
+    ) -> Path:
+        """Return native binary (skipping uv venv) or python executable inside an isolated uv venv."""
+        native_bin = resolve_native_binary_for_driver(driver, model_dir, self._settings)
+        if native_bin is not None:
+            return native_bin
         env_id = driver.manifest.id
         async with self._lock_for(env_id):
             venv_dir = self._settings.envs_dir / env_id
@@ -264,19 +324,26 @@ async def _run_cmd(cmd: list[str]) -> None:
 
 
 class WorkerProcess:
-    """Manages one isolated adapter subprocess over newline-delimited JSON-RPC 2.0."""
+    """Manages one isolated Python or native worker subprocess over newline-delimited JSON-RPC 2.0."""
 
     def __init__(
         self,
-        python_exe: Path,
-        adapter_path: Path,
-        env: dict[str, str],
+        python_exe: Path | None = None,
+        adapter_path: Path | None = None,
+        env: dict[str, str] | None = None,
         extra_pythonpath: Path | None = None,
+        *,
+        native_binary: Path | None = None,
+        native_args: list[str] | None = None,
     ) -> None:
+        if native_binary is None and (python_exe is None or adapter_path is None):
+            raise ValueError("WorkerProcess requires either native_binary or (python_exe, adapter_path)")
+        self._native_binary = native_binary
+        self._native_args = list(native_args or [])
         self._python_exe = python_exe
         self._adapter_path = adapter_path
-        self._env = dict(env)
-        if extra_pythonpath is not None:
+        self._env = dict(env or {})
+        if extra_pythonpath is not None and native_binary is None:
             existing = self._env.get("PYTHONPATH", "")
             self._env["PYTHONPATH"] = (
                 f"{extra_pythonpath}{os.pathsep}{existing}" if existing else str(extra_pythonpath)
@@ -286,19 +353,44 @@ class WorkerProcess:
         self._next_id = 1
 
     @property
+    def runtime_kind(self) -> Literal["python", "native"]:
+        return "native" if self._native_binary is not None else "python"
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc is not None else None
+
+    @property
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
+
+    def rss_bytes(self) -> int:
+        """Return current resident set size (RSS) bytes of this worker process, or 0 if unavailable."""
+        proc_pid = self.pid
+        if proc_pid is None or not self.is_alive:
+            return 0
+        try:
+            return int(psutil.Process(proc_pid).memory_info().rss)
+        except (psutil.Error, OSError):
+            return 0
 
     async def start(self) -> None:
         """Spawn the worker subprocess and verify connectivity via ping."""
         if self.is_alive:
             return
+        if self._native_binary is not None:
+            cmd = [str(self._native_binary), *self._native_args]
+        else:
+            assert self._python_exe is not None and self._adapter_path is not None
+            cmd = [
+                str(self._python_exe),
+                "-m",
+                "voice_studio_sdk.worker_runner",
+                "--adapter",
+                str(self._adapter_path),
+            ]
         self._proc = await asyncio.create_subprocess_exec(
-            str(self._python_exe),
-            "-m",
-            "voice_studio_sdk.worker_runner",
-            "--adapter",
-            str(self._adapter_path),
+            *cmd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -312,8 +404,9 @@ class WorkerProcess:
         method: str,
         params: dict[str, Any],
         timeout: float = 120.0,
+        on_notification: NotificationCallback | None = None,
     ) -> dict[str, Any]:
-        """Send a single JSON-RPC request and await the matching response."""
+        """Send a JSON-RPC request, dispatch any streaming notifications, and await matching response."""
         async with self._rpc_lock:
             if not self.is_alive or self._proc is None:
                 raise RuntimeError("Worker subprocess is not running")
@@ -326,20 +419,36 @@ class WorkerProcess:
             self._proc.stdin.write((payload + "\n").encode("utf-8"))
             await self._proc.stdin.drain()
 
-            line_bytes = await asyncio.wait_for(self._proc.stdout.readline(), timeout=timeout)
-            if not line_bytes:
-                stderr_tail = ""
-                if self._proc.stderr is not None:
-                    with contextlib.suppress(Exception):
-                        raw_err = await asyncio.wait_for(self._proc.stderr.read(), timeout=1.0)
-                        stderr_tail = raw_err.decode("utf-8", errors="replace").strip()
-                raise RuntimeError(f"Worker exited unexpectedly during '{method}': {stderr_tail}")
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Worker RPC call '{method}' timed out after {timeout}s")
 
-            response = json.loads(line_bytes.decode("utf-8"))
-            if "error" in response and response["error"] is not None:
-                err = response["error"]
-                raise RuntimeError(f"Worker RPC error ({method}): {err.get('message', err)}")
-            return dict(response.get("result") or {})
+                line_bytes = await asyncio.wait_for(self._proc.stdout.readline(), timeout=remaining)
+                if not line_bytes:
+                    stderr_tail = ""
+                    if self._proc.stderr is not None:
+                        with contextlib.suppress(Exception):
+                            raw_err = await asyncio.wait_for(self._proc.stderr.read(), timeout=1.0)
+                            stderr_tail = raw_err.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"Worker exited unexpectedly during '{method}': {stderr_tail}")
+
+                message = json.loads(line_bytes.decode("utf-8"))
+                # One-way JSON-RPC notification (e.g. notifications/progress, notifications/audio_chunk)
+                if "method" in message and message.get("id") is None:
+                    if on_notification is not None:
+                        notif_params = message.get("params")
+                        on_notification(
+                            str(message["method"]),
+                            dict(notif_params) if isinstance(notif_params, dict) else {},
+                        )
+                    continue
+
+                if "error" in message and message["error"] is not None:
+                    err = message["error"]
+                    raise RuntimeError(f"Worker RPC error ({method}): {err.get('message', err)}")
+                return dict(message.get("result") or {})
 
     async def terminate(self) -> None:
         """Gracefully shutdown and reap the worker subprocess."""
@@ -362,3 +471,81 @@ class WorkerProcess:
                 except TimeoutError:
                     proc.kill()
                     await proc.wait()
+
+
+async def acquire_driver_worker(
+    state: Any,
+    record: Any,
+    driver: DriverSpec,
+    *,
+    task_type: Literal["tts", "stt", "music", "stem", "svc"],
+    exclusive: bool = False,
+    estimated_ram_bytes: int = 0,
+    job_id: str | None = None,
+    pin_native_stt: bool = True,
+    loading_progress: float = 0.65,
+    provisioning_progress: float = 0.15,
+    loading_stage: str = "loading",
+    provisioning_stage: str = "provisioning",
+) -> WorkerProcess:
+    """Acquire a worker preferring native binary when compatible, with transparent hybrid fallback."""
+    config = {
+        "task_type": task_type,
+        "hf_repo_id": record.hf_repo_id,
+        "trust_remote_code": record.trust_remote_code_approved,
+    }
+    native_bin = resolve_native_binary_for_driver(driver, record.local_path, state.settings)
+    if native_bin is not None:
+        if job_id and state.pool.get_loaded_worker(record.id) is None:
+            state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
+        try:
+            return await state.pool.acquire(
+                model_id=record.id,
+                hf_repo_id=record.hf_repo_id,
+                task_type=task_type,
+                driver_id=record.driver_id,
+                model_dir=record.local_path,
+                device=state.hardware.preferred_device,
+                native_binary=native_bin,
+                runtime_kind="native",
+                pinned=(pin_native_stt and task_type == "stt"),
+                config=config,
+                exclusive=exclusive,
+                estimated_ram_bytes=estimated_ram_bytes,
+            )
+        except Exception as native_exc:
+            if driver.manifest.runtime != "hybrid" or driver.adapter_path is None:
+                raise
+            logger.warning(
+                "Native worker '%s' failed for %s; falling back to Python worker: %s",
+                native_bin.name,
+                record.hf_repo_id,
+                native_exc,
+            )
+
+    if driver.adapter_path is None:
+        raise RuntimeError(
+            f"Native driver '{driver.manifest.id}' requires binary "
+            f"'{driver.manifest.native_binary or 'unknown'}' (not found)"
+        )
+
+    if job_id and not state.provisioner.is_env_ready(driver):
+        state.queue.update_progress(job_id, provisioning_progress, {"stage": provisioning_stage})
+    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+    if job_id and state.pool.get_loaded_worker(record.id) is None:
+        state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
+
+    return await state.pool.acquire(
+        model_id=record.id,
+        hf_repo_id=record.hf_repo_id,
+        task_type=task_type,
+        driver_id=record.driver_id,
+        model_dir=record.local_path,
+        device=state.hardware.preferred_device,
+        python_exe=python_exe,
+        adapter_path=driver.adapter_path,
+        config=config,
+        extra_pythonpath=state.settings.sdk_dir / "src",
+        exclusive=exclusive,
+        estimated_ram_bytes=estimated_ram_bytes,
+    )

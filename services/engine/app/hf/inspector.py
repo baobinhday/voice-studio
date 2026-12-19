@@ -36,6 +36,8 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "mlx-community/omnivoice-8bit": {"task": "tts", "driver": "mlx-audio", "cloning": True},
     "mlx-community/omnivoice-bf16": {"task": "tts", "driver": "mlx-audio", "cloning": True},
     "systran/faster-whisper-large-v3": {"task": "stt", "driver": "faster-whisper", "cloning": False},
+    "ggerganov/whisper.cpp": {"task": "stt", "driver": "faster-whisper", "cloning": False},
+    "ggml-org/whisper.cpp": {"task": "stt", "driver": "faster-whisper", "cloning": False},
     "swivid/f5-tts": {"task": "tts", "driver": "f5-tts", "cloning": True},
     "hynt/f5-tts-vietnamese-vivoice": {"task": "tts", "driver": "f5-tts", "cloning": True},
     "mlx-community/f5-tts-mlx": {"task": "tts", "driver": "mlx-audio", "cloning": True},
@@ -300,6 +302,9 @@ def _select_driver(
 
     has_gguf = any(f.endswith(".gguf") for f in lowered_files)
     has_onnx = any(f.endswith(".onnx") for f in lowered_files)
+    has_ggml_whisper = any(
+        f.rsplit("/", 1)[-1].startswith("ggml-") and f.endswith(".bin") for f in lowered_files
+    )
     is_mlx = "mlx" in lowered_tags or lowered_repo.startswith("mlx-community/") or "mlx" in lowered_repo
 
     candidates: list[str] = []
@@ -329,7 +334,10 @@ def _select_driver(
         and "zerotts" not in candidates
     ):
         candidates.insert(0, "zerotts")
-    elif "faster-whisper" in lowered_repo and "faster-whisper" not in candidates:
+    elif (
+        ("faster-whisper" in lowered_repo or "whisper.cpp" in lowered_repo or has_ggml_whisper)
+        and "faster-whisper" not in candidates
+    ):
         candidates.insert(0, "faster-whisper")
     elif (
         ("qwen3-tts" in lowered_repo or model_type == "qwen3_tts")
@@ -431,7 +439,13 @@ def _build_security_report(
     requires_remote = bool(py_files) or has_auto_map
 
     has_safetensors = any(f.lower().endswith(".safetensors") for f in siblings)
-    has_pickle = any(f.lower().endswith(PICKLE_EXTENSIONS) for f in siblings) and not has_safetensors
+    has_pickle = any(
+        f.lower().endswith(PICKLE_EXTENSIONS)
+        and not (
+            f.rsplit("/", 1)[-1].lower().startswith("ggml-") and f.lower().endswith(".bin")
+        )
+        for f in siblings
+    ) and not has_safetensors
 
     if requires_remote:
         return HFSecurityReport(

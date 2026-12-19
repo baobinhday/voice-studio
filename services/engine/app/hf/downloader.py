@@ -29,7 +29,7 @@ from ..core.model_voices import cleanup_model_preset_assets, sync_model_preset_v
 from ..core.queue import PriorityJobQueue
 from ..db.database import Database
 from ..db.models import ModelRecord, SettingRecord
-from ..workers.manager import load_driver_registry
+from ..workers.manager import load_driver_registry, resolve_native_binary_for_driver
 from .catalog import (
     _pipeline_tag_for_task,
     estimate_ram_from_metadata,
@@ -1066,7 +1066,11 @@ async def _download_and_register_single_repo(
             if downloads is not None and downloads.get_cancel_reason(inspect_res.repo_id):
                 raise asyncio.CancelledError(downloads.get_cancel_reason(inspect_res.repo_id))
             driver_spec = load_driver_registry(settings).get(chosen_driver)
-            if driver_spec is not None and not provisioner.is_env_ready(driver_spec):
+            if (
+                driver_spec is not None
+                and resolve_native_binary_for_driver(driver_spec, local_path, settings) is None
+                and not provisioner.is_env_ready(driver_spec)
+            ):
                 tracker.emit_provisioning()
                 try:
                     await provisioner.ensure_env(driver_spec, hardware)

@@ -64,6 +64,24 @@ class Settings(BaseSettings):
         return self.data_dir / "envs"
 
     @property
+    def runtimes_dir(self) -> Path:
+        return self.data_dir / "runtimes"
+
+    @property
+    def native_workers_dir(self) -> Path:
+        explicit = os.environ.get("VOICE_STUDIO_NATIVE_WORKERS_DIR", "").strip()
+        if explicit:
+            return Path(explicit).expanduser()
+        bundled = Path(__file__).resolve().parent.parent / "native-workers"
+        if bundled.exists():
+            return bundled
+        repo_target = Path(__file__).resolve().parents[3] / "packages" / "native-worker" / "target"
+        release_dir = repo_target / "release"
+        if release_dir.exists():
+            return release_dir
+        return repo_target / "debug"
+
+    @property
     def adapters_dir(self) -> Path:
         return self.data_dir / "adapters"
 
@@ -86,6 +104,7 @@ class Settings(BaseSettings):
             self.voices_dir,
             self.outputs_dir,
             self.envs_dir,
+            self.runtimes_dir,
             self.adapters_dir,
             self.logs_dir,
             self.hf_home,

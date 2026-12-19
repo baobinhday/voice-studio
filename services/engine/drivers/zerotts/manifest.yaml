@@ -2,6 +2,8 @@ id: zerotts
 name: ZeroTTS (Vietnamese 48kHz Fast CPU ONNX)
 version: "1.0.2"
 task: tts
+runtime: hybrid
+native_binary: vs-worker-onnx
 python: "3.12"
 capabilities:
   voice_cloning: false
