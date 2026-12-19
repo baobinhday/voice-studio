@@ -1153,32 +1153,22 @@ export function VoicesPage() {
 
           {voices.length > 0 && (
             <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2.5 border-b border-separator pb-4">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: "all", label: `${t("voicesFilterAll")} (${voices.length})` },
-                    { id: "cloned", label: `${t("voicesFilterCloned")} (${clonedCount})` },
-                    { id: "preset", label: `${t("voicesFilterPreset")} (${presetCount})` },
-                  ] as const
-                ).map((opt) => (
-                  <Button
-                    key={opt.id}
-                    size="sm"
-                    variant={libraryTypeFilter === opt.id ? "primary" : "secondary"}
-                    onPress={() => {
-                      setLibraryTypeFilter(opt.id);
-                      if (opt.id === "cloned") setLibraryModelFilter("all");
-                    }}
-                  >
-                    {opt.label}
-                  </Button>
-                ))}
-              </div>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div className="relative min-w-[180px] max-w-xs flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                  <Input
+                    fullWidth
+                    variant="secondary"
+                    value={librarySearch}
+                    onChange={(e) => setLibrarySearch(e.target.value)}
+                    placeholder={t("voicesSearchPlaceholder")}
+                    className="pl-8"
+                  />
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
                 {libraryTypeFilter !== "cloned" && ttsModels.length > 0 && (
                   <Select
-                    className="w-52"
+                    className="w-52 shrink-0"
                     variant="secondary"
                     aria-label={t("selectModel")}
                     value={libraryModelFilter}
@@ -1207,20 +1197,28 @@ export function VoicesPage() {
                     </Select.Popover>
                   </Select>
                 )}
+              </div>
 
-                {voices.length > 4 && (
-                  <div className="relative w-52">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-                    <Input
-                      fullWidth
-                      variant="secondary"
-                      value={librarySearch}
-                      onChange={(e) => setLibrarySearch(e.target.value)}
-                      placeholder={t("voicesSearchPlaceholder")}
-                      className="pl-8"
-                    />
-                  </div>
-                )}
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: `${t("voicesFilterAll")} (${voices.length})` },
+                    { id: "cloned", label: `${t("voicesFilterCloned")} (${clonedCount})` },
+                    { id: "preset", label: `${t("voicesFilterPreset")} (${presetCount})` },
+                  ] as const
+                ).map((opt) => (
+                  <Button
+                    key={opt.id}
+                    size="sm"
+                    variant={libraryTypeFilter === opt.id ? "primary" : "secondary"}
+                    onPress={() => {
+                      setLibraryTypeFilter(opt.id);
+                      if (opt.id === "cloned") setLibraryModelFilter("all");
+                    }}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
               </div>
             </Card.Header>
           )}
