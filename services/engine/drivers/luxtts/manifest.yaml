@@ -1,6 +1,6 @@
 id: luxtts
 name: LuxTTS (48kHz Fast CPU Cloning)
-version: "1.0.0"
+version: "1.0.1"
 task: tts
 python: "3.11"
 capabilities:
@@ -27,6 +27,8 @@ dependencies:
     - "einops"
     - "vocos"
     - "lhotse"
+    - "tensorboard"
+    - "onnxruntime"
     - "inflect"
     - "cn2an"
     - "jieba"
