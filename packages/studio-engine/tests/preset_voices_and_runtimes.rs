@@ -488,15 +488,29 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let prov = RuntimeProvisioner::new();
+    let bus = EventBus::default();
+    let mut rx = bus.subscribe();
 
     // 1. Download & verify ORT .tgz.
     unsafe {
         std::env::set_var("VOICE_STUDIO_ORT_ARCHIVE_URL", format!("http://{addr}/ort.tgz"));
         std::env::set_var("VOICE_STUDIO_ORT_ARCHIVE_SHA256", &ort_tgz_sha);
     }
-    let ort_path = prov.ensure_ort_dylib(&client, &cfg).await.unwrap();
+    let ort_path = prov.ensure_ort_dylib(&client, &cfg, Some(&bus)).await.unwrap();
     assert!(ort_path.is_file());
     assert_eq!(fs::read(&ort_path).unwrap(), b"ort-dylib");
+
+    let mut statuses = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.event_type == "runtime.progress"
+            && let Some(s) = ev.data.get("status").and_then(Value::as_str)
+        {
+            statuses.push(s.to_string());
+        }
+    }
+    assert!(statuses.iter().any(|s| s == "downloading"));
+    assert!(statuses.iter().any(|s| s == "extracting"));
+    assert!(statuses.iter().any(|s| s == "completed"));
 
     // 2. Download & verify ORT .zip into a separate temp data dir.
     let cfg_zip = Settings::for_dirs(tmp.path().join("data_zip"), tmp.path().join("hf"));
@@ -505,7 +519,7 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
         std::env::set_var("VOICE_STUDIO_ORT_ARCHIVE_URL", format!("http://{addr}/ort.zip"));
         std::env::set_var("VOICE_STUDIO_ORT_ARCHIVE_SHA256", &ort_zip_sha);
     }
-    let ort_zip_path = prov.ensure_ort_dylib(&client, &cfg_zip).await.unwrap();
+    let ort_zip_path = prov.ensure_ort_dylib(&client, &cfg_zip, None).await.unwrap();
     assert!(ort_zip_path.is_file());
     assert_eq!(fs::read(&ort_zip_path).unwrap(), b"ort-dll");
 
@@ -516,7 +530,7 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
         std::env::set_var("VOICE_STUDIO_ESPEAK_WHEEL_URL", format!("http://{addr}/espeak.whl"));
         std::env::set_var("VOICE_STUDIO_ESPEAK_WHEEL_SHA256", "0".repeat(64));
     }
-    let err_sha = prov.ensure_espeak_ng_runtime(&client, &cfg_bad_sha).await;
+    let err_sha = prov.ensure_espeak_ng_runtime(&client, &cfg_bad_sha, None).await;
     if cfg_bad_sha.runtimes_dir().join("espeak-ng/libespeak-ng.dylib").exists()
         || std::path::Path::new("/opt/homebrew/lib/libespeak-ng.dylib").is_file()
         || std::path::Path::new("/usr/local/lib/libespeak-ng.dylib").is_file()
@@ -533,7 +547,7 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
         std::env::set_var("VOICE_STUDIO_ESPEAK_WHEEL_URL", format!("http://{addr}/bad.whl"));
         std::env::remove_var("VOICE_STUDIO_ESPEAK_WHEEL_SHA256");
     }
-    let err_slip = prov.ensure_espeak_ng_runtime(&client, &cfg_slip).await;
+    let err_slip = prov.ensure_espeak_ng_runtime(&client, &cfg_slip, None).await;
     if std::path::Path::new("/opt/homebrew/lib/libespeak-ng.dylib").is_file()
         || std::path::Path::new("/usr/local/lib/libespeak-ng.dylib").is_file()
     {
@@ -549,7 +563,7 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
         std::env::set_var("VOICE_STUDIO_ESPEAK_WHEEL_URL", format!("http://{addr}/espeak.whl"));
         std::env::set_var("VOICE_STUDIO_ESPEAK_WHEEL_SHA256", &espeak_sha);
     }
-    let (lib_path, _data_dir) = prov.ensure_espeak_ng_runtime(&client, &cfg_espeak).await.unwrap();
+    let (lib_path, _data_dir) = prov.ensure_espeak_ng_runtime(&client, &cfg_espeak, None).await.unwrap();
     assert!(lib_path.is_file());
 
     unsafe {

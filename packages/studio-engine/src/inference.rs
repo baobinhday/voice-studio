@@ -214,7 +214,7 @@ pub async fn acquire_driver_worker_opts(
             && resolve_ort_dylib(&cfg).is_none()
             && let Err(err) = state
                 .runtime_provisioner
-                .ensure_ort_dylib(&state.http_client, &cfg)
+                .ensure_ort_dylib(&state.http_client, &cfg, Some(&state.event_bus))
                 .await
         {
             runtime_err = Some(err);
@@ -224,7 +224,7 @@ pub async fn acquire_driver_worker_opts(
             && resolve_espeak_ng_dylib(&cfg).0.is_none()
             && let Err(err) = state
                 .runtime_provisioner
-                .ensure_espeak_ng_runtime(&state.http_client, &cfg)
+                .ensure_espeak_ng_runtime(&state.http_client, &cfg, Some(&state.event_bus))
                 .await
         {
             runtime_err = Some(err);
@@ -401,7 +401,13 @@ pub async fn synthesize_to_wav_unlocked(
             .or_insert(json!(dp));
     }
 
-    let segments = prepare_speech_segments(&text, 280, sentence_pause, newline_pause);
+    let segments = prepare_speech_segments(
+        &text,
+        &driver.manifest.capabilities.emotions,
+        280,
+        sentence_pause,
+        newline_pause,
+    );
     if segments.is_empty() {
         return Err(AppError::BadRequest(
             "Input text produced no speakable segments".into(),

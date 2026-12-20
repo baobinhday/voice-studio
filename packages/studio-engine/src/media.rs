@@ -158,8 +158,8 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
         }
         let end = hdr.data_offset.saturating_add(hdr.data_len).min(bytes.len());
         merged.extend_from_slice(&bytes[hdr.data_offset..end]);
-        if *pause_sec > 0.0 && idx + 1 < segments.len() {
-            let pause_frames = (f64::from(sample_rate) * pause_sec.clamp(0.0, 5.0)).round() as usize;
+        if *pause_sec > 0.0 {
+            let pause_frames = (f64::from(sample_rate) * pause_sec.clamp(0.0, 10.0)).round() as usize;
             let silence_bytes = pause_frames * usize::from(channels) * 2;
             merged.resize(merged.len() + silence_bytes, 0);
         }
@@ -169,91 +169,409 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
     Ok((sample_rate, duration))
 }
 
-/// Split input text into sentence/paragraph-aligned chunks suitable for streaming TTS synthesis.
+const DEFAULT_SINGLE_NEWLINE_PAUSE_SEC: f64 = 0.25;
+const DEFAULT_PARAGRAPH_BREAK_PAUSE_SEC: f64 = 0.45;
+const DEFAULT_OVERFLOW_PAUSE_SEC: f64 = 0.08;
+const MAX_PAUSE_SEC: f64 = 10.0;
+
+const EMOTION_GROUPS: &[&[&str]] = &[
+    &["[laugh]", "[laughter]", "[chuckle]", "(laughing)", "[cười]"],
+    &["[sigh]", "[thở dài]"],
+    &["[clear throat]", "[cough]", "[hắng giọng]"],
+];
+
+fn parse_pause_tag_inner(inner: &str) -> Option<f64> {
+    let trimmed = inner.trim();
+    let lower = trimmed.to_lowercase();
+    let after_kw = lower
+        .strip_prefix("pause")
+        .or_else(|| lower.strip_prefix("nghỉ"))
+        .or_else(|| lower.strip_prefix("nghi"))?;
+    let first_sep = after_kw.chars().next()?;
+    if !(first_sep.is_whitespace() || matches!(first_sep, '=' | ':')) {
+        return None;
+    }
+    let rest = after_kw.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '=' | ':'));
+    let mut num_end = 0_usize;
+    let mut seen_dot = false;
+    for (idx, ch) in rest.char_indices() {
+        if ch.is_ascii_digit() {
+            num_end = idx + ch.len_utf8();
+        } else if ch == '.' && !seen_dot && idx > 0 {
+            seen_dot = true;
+            num_end = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if num_end == 0 {
+        return None;
+    }
+    let num_str = &rest[..num_end];
+    if num_str.ends_with('.') {
+        return None;
+    }
+    let value: f64 = num_str.parse().ok()?;
+    let unit = rest[num_end..].trim();
+    let sec = match unit {
+        "" | "s" => value,
+        "ms" => value / 1000.0,
+        _ => return None,
+    };
+    Some(sec.clamp(0.0, MAX_PAUSE_SEC))
+}
+
+fn find_pause_tags(text: &str) -> Vec<(usize, usize, f64)> {
+    let mut matches = Vec::new();
+    let mut pos = 0_usize;
+    while let Some(rel_open) = text[pos..].find('[') {
+        let open = pos + rel_open;
+        let search_start = open + 1;
+        let Some(rel_close) = text[search_start..].find(']') else {
+            break;
+        };
+        let close = search_start + rel_close;
+        let inner = &text[search_start..close];
+        if !inner.contains('[')
+            && let Some(pause_sec) = parse_pause_tag_inner(inner)
+        {
+            matches.push((open, close + 1, pause_sec));
+            pos = close + 1;
+            continue;
+        }
+        pos = search_start;
+    }
+    matches
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn map_emotion_tags(text: &str, supported_emotions: &[String]) -> String {
+    let supported_lower: Vec<(String, String)> = supported_emotions
+        .iter()
+        .map(|tag| {
+            let trimmed = tag.trim().to_string();
+            (trimmed.to_lowercase(), trimmed)
+        })
+        .collect();
+
+    let find_supported = |cand: &str| -> Option<&str> {
+        supported_lower
+            .iter()
+            .find(|(low, _)| low == cand)
+            .map(|(_, orig)| orig.as_str())
+    };
+
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0_usize;
+    while let Some(rel_open) = text[pos..].find('[') {
+        let open = pos + rel_open;
+        out.push_str(&text[pos..open]);
+        let inner_start = open + 1;
+        let Some(rel_close) = text[inner_start..].find(']') else {
+            out.push_str(&text[open..]);
+            pos = text.len();
+            break;
+        };
+        let close = inner_start + rel_close;
+        let inner = &text[inner_start..close];
+        let char_len = inner.chars().count();
+        if inner.contains('[') || char_len == 0 || char_len > 32 {
+            out.push('[');
+            pos = inner_start;
+            continue;
+        }
+        let raw_tag = format!("[{}]", inner.trim());
+        let lowered = raw_tag.to_lowercase();
+        let mut replacement: Option<&str> = find_supported(&lowered);
+        if replacement.is_none() {
+            for group in EMOTION_GROUPS {
+                if group.contains(&lowered.as_str()) {
+                    for cand in *group {
+                        if let Some(found) = find_supported(cand) {
+                            replacement = Some(found);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(rep) = replacement {
+            out.push_str(rep);
+        }
+        pos = close + 1;
+    }
+    if pos < text.len() {
+        out.push_str(&text[pos..]);
+    }
+    collapse_whitespace(&out)
+}
+
+fn split_lines_with_pauses(
+    raw_text: &str,
+    supported_emotions: &[String],
+    nl_pause: f64,
+    outer_pause: f64,
+) -> Vec<(String, f64)> {
+    let mut result: Vec<(String, f64)> = Vec::new();
+    let mut pending_pause = 0.0_f64;
+    let mut line_start = 0_usize;
+    let bytes = raw_text.as_bytes();
+    let mut i = 0_usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\n' || (bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n')
+        {
+            let segment_text = &raw_text[line_start..i];
+            let cleaned = map_emotion_tags(segment_text, supported_emotions);
+            if !cleaned.is_empty() {
+                if pending_pause > 0.0
+                    && let Some(prev) = result.last_mut()
+                {
+                    prev.1 = pending_pause;
+                }
+                result.push((cleaned, outer_pause));
+                pending_pause = 0.0;
+            }
+            let mut newline_count = 0_usize;
+            while i < bytes.len() {
+                if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    newline_count += 1;
+                    i += 2;
+                } else if bytes[i] == b'\n' {
+                    newline_count += 1;
+                    i += 1;
+                } else if bytes[i] == b' ' || bytes[i] == b'\t' {
+                    let mut look = i;
+                    while look < bytes.len() && (bytes[look] == b' ' || bytes[look] == b'\t') {
+                        look += 1;
+                    }
+                    if look < bytes.len() && (bytes[look] == b'\n' || bytes[look] == b'\r') {
+                        i = look;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let sep_pause = if nl_pause > 0.0 {
+                nl_pause
+            } else if newline_count >= 2 {
+                DEFAULT_PARAGRAPH_BREAK_PAUSE_SEC
+            } else {
+                DEFAULT_SINGLE_NEWLINE_PAUSE_SEC
+            };
+            pending_pause = pending_pause.max(sep_pause);
+            line_start = i;
+            continue;
+        }
+        i += 1;
+    }
+
+    if line_start < bytes.len() {
+        let cleaned = map_emotion_tags(&raw_text[line_start..], supported_emotions);
+        if !cleaned.is_empty() {
+            if pending_pause > 0.0
+                && let Some(prev) = result.last_mut()
+            {
+                prev.1 = pending_pause;
+            }
+            result.push((cleaned, outer_pause));
+        }
+    }
+    result
+}
+
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut buf = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        buf.push(ch);
+        if matches!(ch, '.' | '!' | '?' | ';' | '…')
+            && chars.peek().is_none_or(|next| next.is_whitespace())
+        {
+            let s = buf.trim();
+            if !s.is_empty() {
+                sentences.push(s.to_string());
+            }
+            buf.clear();
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+    sentences
+}
+
+fn split_by_words(text: &str, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            out.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn split_long_sentence(sentence: &str, max_chars: usize) -> Vec<String> {
+    let mut clauses = Vec::new();
+    let mut buf = String::new();
+    let mut chars = sentence.chars().peekable();
+    while let Some(ch) = chars.next() {
+        buf.push(ch);
+        if matches!(ch, ',' | ':' | ';' | '—' | '–')
+            && chars.peek().is_some_and(|next| next.is_whitespace())
+        {
+            let c = buf.trim();
+            if !c.is_empty() {
+                clauses.push(c.to_string());
+            }
+            buf.clear();
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        clauses.push(tail.to_string());
+    }
+    if clauses.len() <= 1 {
+        return split_by_words(sentence, max_chars);
+    }
+
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for clause in clauses {
+        if clause.chars().count() > max_chars {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            out.extend(split_by_words(&clause, max_chars));
+            continue;
+        }
+        if current.is_empty() {
+            current = clause;
+        } else if current.chars().count() + 1 + clause.chars().count() <= max_chars {
+            current.push(' ');
+            current.push_str(&clause);
+        } else {
+            out.push(std::mem::take(&mut current));
+            current = clause;
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+    let stripped = text.trim();
+    if stripped.is_empty() {
+        return Vec::new();
+    }
+    if stripped.chars().count() <= max_chars {
+        return vec![stripped.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for sentence in split_sentences(stripped) {
+        if sentence.chars().count() > max_chars {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            chunks.extend(split_long_sentence(&sentence, max_chars));
+            continue;
+        }
+        if current.is_empty() {
+            current = sentence;
+        } else if current.chars().count() + 1 + sentence.chars().count() <= max_chars {
+            current.push(' ');
+            current.push_str(&sentence);
+        } else {
+            chunks.push(std::mem::take(&mut current));
+            current = sentence;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// Parse `[pause Xs]`/`[nghỉ Xs]` and emotion tags, then split into model-safe speech chunks.
 #[must_use]
 pub fn prepare_speech_segments(
     text: &str,
+    supported_emotions: &[String],
     max_chars: usize,
     sentence_pause_sec: f64,
     newline_pause_sec: f64,
 ) -> Vec<SpeechSegment> {
     let limit = max_chars.max(40);
+    let sent_pause = sentence_pause_sec.clamp(0.0, 5.0);
+    let nl_pause = newline_pause_sec.clamp(0.0, 5.0);
+
+    let mut raw_parts: Vec<(String, f64)> = Vec::new();
+    let mut cursor = 0_usize;
+    for (start, end, pause_sec) in find_pause_tags(text) {
+        let part = text[cursor..start].trim();
+        if !map_emotion_tags(part, supported_emotions).is_empty() {
+            raw_parts.push((part.to_string(), pause_sec));
+        } else if let Some(prev) = raw_parts.last_mut() {
+            prev.1 = (prev.1 + pause_sec).min(MAX_PAUSE_SEC);
+        }
+        cursor = end;
+    }
+    let tail = text[cursor..].trim();
+    if !map_emotion_tags(tail, supported_emotions).is_empty() {
+        raw_parts.push((tail.to_string(), 0.0));
+    }
+
     let mut segments = Vec::new();
-    let paragraphs: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-
-    for (p_idx, para) in paragraphs.iter().enumerate() {
-        let is_last_para = p_idx + 1 == paragraphs.len();
-        let mut buf = String::new();
-        let mut sentences = Vec::new();
-        for ch in para.chars() {
-            buf.push(ch);
-            if matches!(ch, '.' | '!' | '?' | ';') {
-                let s = buf.trim();
-                if !s.is_empty() {
-                    sentences.push(s.to_string());
-                }
-                buf.clear();
-            }
-        }
-        let tail = buf.trim();
-        if !tail.is_empty() {
-            sentences.push(tail.to_string());
-        }
-
-        let mut current = String::new();
-        let mut para_chunks = Vec::new();
-        for sentence in sentences {
-            if sentence.chars().count() > limit {
-                if !current.is_empty() {
-                    para_chunks.push(std::mem::take(&mut current));
-                }
-                let mut part = String::new();
-                for word in sentence.split_whitespace() {
-                    if part.is_empty() {
-                        part.push_str(word);
-                    } else if part.chars().count() + 1 + word.chars().count() <= limit {
-                        part.push(' ');
-                        part.push_str(word);
-                    } else {
-                        para_chunks.push(std::mem::take(&mut part));
-                        part.push_str(word);
-                    }
-                }
-                if !part.is_empty() {
-                    para_chunks.push(part);
-                }
-                continue;
-            }
-            if current.is_empty() {
-                current = sentence;
-            } else if current.chars().count() + 1 + sentence.chars().count() <= limit {
-                current.push(' ');
-                current.push_str(&sentence);
+    for (raw_text, outer_pause) in raw_parts {
+        let lines = split_lines_with_pauses(&raw_text, supported_emotions, nl_pause, outer_pause);
+        for (clean_line, line_trailing_pause) in lines {
+            let sentences = if sent_pause > 0.0 {
+                split_sentences(&clean_line)
             } else {
-                para_chunks.push(std::mem::take(&mut current));
-                current = sentence;
-            }
-        }
-        if !current.is_empty() {
-            para_chunks.push(current);
-        }
-
-        let count = para_chunks.len();
-        for (c_idx, chunk) in para_chunks.into_iter().enumerate() {
-            let is_last_in_para = c_idx + 1 == count;
-            let pause_after_sec = if is_last_in_para {
-                if is_last_para { 0.0 } else { newline_pause_sec }
-            } else {
-                sentence_pause_sec
+                vec![clean_line]
             };
-            segments.push(SpeechSegment {
-                text: chunk,
-                pause_after_sec,
-            });
+            let sent_count = sentences.len();
+            for (s_idx, sentence) in sentences.into_iter().enumerate() {
+                let sent_trailing = if s_idx + 1 == sent_count {
+                    line_trailing_pause
+                } else {
+                    sent_pause
+                };
+                let sub_chunks = chunk_text(&sentence, limit);
+                let chunk_count = sub_chunks.len();
+                for (c_idx, chunk) in sub_chunks.into_iter().enumerate() {
+                    let pause_after_sec = if c_idx + 1 == chunk_count {
+                        sent_trailing
+                    } else {
+                        DEFAULT_OVERFLOW_PAUSE_SEC
+                    };
+                    segments.push(SpeechSegment {
+                        text: chunk,
+                        pause_after_sec,
+                    });
+                }
+            }
         }
     }
     segments
@@ -424,4 +742,84 @@ pub async fn convert_wav_to_format(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare_speech_segments, stitch_wav_files, wav_meta, write_pcm16_wav};
+
+    #[test]
+    fn parses_pause_and_nghi_tags_in_seconds_and_ms() {
+        let segs = prepare_speech_segments(
+            "Xin chào [pause 0.5s] thế giới [nghỉ 500ms]",
+            &[],
+            280,
+            0.0,
+            0.0,
+        );
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].text, "Xin chào");
+        assert!((segs[0].pause_after_sec - 0.5).abs() < 1e-6);
+        assert_eq!(segs[1].text, "thế giới");
+        assert!((segs[1].pause_after_sec - 0.5).abs() < 1e-6);
+
+        let eq_segs = prepare_speech_segments("A [pause=0.75s] B [NGHI: 2]", &[], 280, 0.0, 0.0);
+        assert_eq!(eq_segs.len(), 2);
+        assert!((eq_segs[0].pause_after_sec - 0.75).abs() < 1e-6);
+        assert!((eq_segs[1].pause_after_sec - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn handles_consecutive_pause_tags_and_clamps_to_10s() {
+        let segs = prepare_speech_segments(
+            "Xin chào [pause 6s] [pause 6s] tiếp theo",
+            &[],
+            280,
+            0.0,
+            0.0,
+        );
+        assert_eq!(segs.len(), 2);
+        assert!((segs[0].pause_after_sec - 10.0).abs() < 1e-6);
+        assert_eq!(segs[1].text, "tiếp theo");
+        assert!((segs[1].pause_after_sec - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn maps_supported_emotions_and_strips_unsupported_brackets() {
+        let supported = vec!["[laughter]".to_string(), "[sigh]".to_string()];
+        let segs = prepare_speech_segments(
+            "Hay quá [cười]! [unknown tag] Mệt rồi [thở dài].",
+            &supported,
+            280,
+            0.0,
+            0.0,
+        );
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "Hay quá [laughter]! Mệt rồi [sigh].");
+    }
+
+    #[test]
+    fn applies_default_single_and_paragraph_newline_pauses() {
+        let segs = prepare_speech_segments("Dòng một\nDòng hai\n\nĐoạn hai", &[], 280, 0.0, 0.0);
+        assert_eq!(segs.len(), 3);
+        assert!((segs[0].pause_after_sec - 0.25).abs() < 1e-6);
+        assert!((segs[1].pause_after_sec - 0.45).abs() < 1e-6);
+        assert!((segs[2].pause_after_sec - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stitch_wav_files_inserts_silence_for_pause_and_trailing_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        let out = dir.path().join("out.wav");
+        let pcm = vec![0_u8; 24_000 * 2 / 10]; // 0.1s at 24kHz mono PCM16
+        write_pcm16_wav(&a, &pcm, 24_000, 1).unwrap();
+        write_pcm16_wav(&b, &pcm, 24_000, 1).unwrap();
+
+        stitch_wav_files(&[(a, 0.5), (b, 0.5)], &out).unwrap();
+        let (sr, dur) = wav_meta(&out).unwrap();
+        assert_eq!(sr, 24_000);
+        assert!((dur - 1.2).abs() < 0.02, "expected ~1.2s, got {dur}");
+    }
 }

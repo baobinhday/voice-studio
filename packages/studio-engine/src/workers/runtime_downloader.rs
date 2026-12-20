@@ -5,12 +5,12 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use reqwest::header::USER_AGENT;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tar::Archive;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -18,6 +18,7 @@ use zip::ZipArchive;
 
 use crate::config::Settings;
 use crate::error::AppError;
+use crate::events::EventBus;
 use crate::workers::runtimes::{
     resolve_espeak_ng_dylib, resolve_ort_dylib, verify_file_sha256,
 };
@@ -42,6 +43,34 @@ pub struct RuntimeProvisioner {
     espeak_lock: Arc<Mutex<()>>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_runtime_progress(
+    event_bus: Option<&EventBus>,
+    runtime: &str,
+    label: &str,
+    status: &str,
+    progress: f64,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    error: Option<&str>,
+) {
+    let Some(bus) = event_bus else {
+        return;
+    };
+    bus.publish(
+        "runtime.progress",
+        json!({
+            "runtime": runtime,
+            "label": label,
+            "status": status,
+            "progress": (progress.clamp(0.0, 1.0) * 1000.0).round() / 1000.0,
+            "downloaded_bytes": downloaded_bytes,
+            "total_bytes": total_bytes,
+            "error": error,
+        }),
+    );
+}
+
 impl RuntimeProvisioner {
     #[must_use]
     pub fn new() -> Self {
@@ -53,6 +82,7 @@ impl RuntimeProvisioner {
         &self,
         client: &reqwest::Client,
         settings: &Settings,
+        event_bus: Option<&EventBus>,
     ) -> Result<PathBuf, AppError> {
         if let Some(found) = resolve_ort_dylib(settings) {
             return Ok(found);
@@ -77,14 +107,27 @@ impl RuntimeProvisioner {
         let stage_dir = target_dir.join(format!(".stage_{id}"));
 
         let result = async {
-            download_to_part(
+            let downloaded = download_to_part(
                 client,
                 &url,
                 &part_path,
                 MAX_ORT_ARCHIVE_BYTES,
                 expected_sha.as_deref(),
+                event_bus,
+                "onnxruntime",
+                "ONNX Runtime",
             )
             .await?;
+            emit_runtime_progress(
+                event_bus,
+                "onnxruntime",
+                "ONNX Runtime",
+                "extracting",
+                0.92,
+                downloaded,
+                Some(downloaded),
+                None,
+            );
             fs::create_dir_all(&stage_dir)?;
             let extracted = if is_zip {
                 extract_ort_from_zip(&part_path, &stage_dir)?
@@ -97,17 +140,40 @@ impl RuntimeProvisioner {
                 )));
             }
             move_dir_entries(&stage_dir, &target_dir)?;
-            resolve_ort_dylib(settings).ok_or_else(|| {
+            let resolved = resolve_ort_dylib(settings).ok_or_else(|| {
                 AppError::Internal(
                     "ONNX Runtime extracted successfully but shared library could not be resolved"
                         .into(),
                 )
-            })
+            })?;
+            emit_runtime_progress(
+                event_bus,
+                "onnxruntime",
+                "ONNX Runtime",
+                "completed",
+                1.0,
+                downloaded,
+                Some(downloaded),
+                None,
+            );
+            Ok(resolved)
         }
         .await;
 
         let _ = fs::remove_file(&part_path);
         let _ = fs::remove_dir_all(&stage_dir);
+        if let Err(ref err) = result {
+            emit_runtime_progress(
+                event_bus,
+                "onnxruntime",
+                "ONNX Runtime",
+                "failed",
+                0.0,
+                0,
+                None,
+                Some(&err.to_string()),
+            );
+        }
         result
     }
 
@@ -116,6 +182,7 @@ impl RuntimeProvisioner {
         &self,
         client: &reqwest::Client,
         settings: &Settings,
+        event_bus: Option<&EventBus>,
     ) -> Result<(PathBuf, Option<PathBuf>), AppError> {
         if let (Some(lib), data) = resolve_espeak_ng_dylib(settings) {
             return Ok((lib, data));
@@ -139,14 +206,27 @@ impl RuntimeProvisioner {
         let stage_dir = target_dir.join(format!(".stage_{id}"));
 
         let result = async {
-            download_to_part(
+            let downloaded = download_to_part(
                 client,
                 &url,
                 &part_path,
                 MAX_ESPEAK_WHEEL_BYTES,
                 expected_sha.as_deref(),
+                event_bus,
+                "espeak-ng",
+                "eSpeak-NG",
             )
             .await?;
+            emit_runtime_progress(
+                event_bus,
+                "espeak-ng",
+                "eSpeak-NG",
+                "extracting",
+                0.92,
+                downloaded,
+                Some(downloaded),
+                None,
+            );
             fs::create_dir_all(&stage_dir)?;
             let (has_lib, has_data) = extract_espeak_from_wheel(&part_path, &stage_dir)?;
             if !has_lib || !has_data {
@@ -162,12 +242,34 @@ impl RuntimeProvisioner {
                         .into(),
                 )
             })?;
+            emit_runtime_progress(
+                event_bus,
+                "espeak-ng",
+                "eSpeak-NG",
+                "completed",
+                1.0,
+                downloaded,
+                Some(downloaded),
+                None,
+            );
             Ok((lib, data_opt))
         }
         .await;
 
         let _ = fs::remove_file(&part_path);
         let _ = fs::remove_dir_all(&stage_dir);
+        if let Err(ref err) = result {
+            emit_runtime_progress(
+                event_bus,
+                "espeak-ng",
+                "eSpeak-NG",
+                "failed",
+                0.0,
+                0,
+                None,
+                Some(&err.to_string()),
+            );
+        }
         result
     }
 }
@@ -384,13 +486,17 @@ fn move_dir_entries(src_dir: &Path, dst_dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_to_part(
     client: &reqwest::Client,
     url: &str,
     part_path: &Path,
     max_bytes: u64,
     expected_sha256: Option<&str>,
-) -> Result<(), AppError> {
+    event_bus: Option<&EventBus>,
+    runtime_key: &str,
+    runtime_label: &str,
+) -> Result<u64, AppError> {
     let resp = client
         .get(url)
         .header(USER_AGENT, "voice-studio-engine")
@@ -403,7 +509,8 @@ async fn download_to_part(
             resp.status()
         )));
     }
-    if let Some(len) = resp.content_length()
+    let total_bytes = resp.content_length();
+    if let Some(len) = total_bytes
         && len > max_bytes
     {
         return Err(AppError::Internal(format!(
@@ -411,9 +518,21 @@ async fn download_to_part(
         )));
     }
 
+    emit_runtime_progress(
+        event_bus,
+        runtime_key,
+        runtime_label,
+        "downloading",
+        0.0,
+        0,
+        total_bytes,
+        None,
+    );
+
     let mut file = File::create(part_path)?;
     let mut stream = resp.bytes_stream();
     let mut downloaded = 0_u64;
+    let mut last_emit = Instant::now();
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res
             .map_err(|e| AppError::Internal(format!("Runtime stream error ({url}): {e}")))?;
@@ -430,9 +549,36 @@ async fn download_to_part(
             let _ = fs::remove_file(part_path);
             return Err(err.into());
         }
+        if last_emit.elapsed() >= Duration::from_millis(150) {
+            let progress = total_bytes
+                .filter(|&t| t > 0)
+                .map_or(0.0, |t| (downloaded as f64 / t as f64) * 0.9);
+            emit_runtime_progress(
+                event_bus,
+                runtime_key,
+                runtime_label,
+                "downloading",
+                progress,
+                downloaded,
+                total_bytes,
+                None,
+            );
+            last_emit = Instant::now();
+        }
     }
     file.flush()?;
     drop(file);
+
+    emit_runtime_progress(
+        event_bus,
+        runtime_key,
+        runtime_label,
+        "downloading",
+        0.9,
+        downloaded,
+        total_bytes.or(Some(downloaded)),
+        None,
+    );
 
     if let Some(expected) = expected_sha256
         && !expected.trim().is_empty()
@@ -443,7 +589,7 @@ async fn download_to_part(
             "SHA-256 verification failed for downloaded runtime {url}"
         )));
     }
-    Ok(())
+    Ok(downloaded)
 }
 
 fn host_ort_patterns() -> Result<(&'static [&'static str], bool, &'static str), AppError> {
@@ -461,6 +607,7 @@ fn host_ort_patterns() -> Result<(&'static [&'static str], bool, &'static str), 
             "osx-x86_64",
         )),
         ("windows", "x86_64") => Ok((&["onnxruntime-win-x64-"], true, "win-x64")),
+        ("windows", "aarch64") => Ok((&["onnxruntime-win-arm64-"], true, "win-arm64")),
         ("linux", "x86_64") => Ok((&["onnxruntime-linux-x64-"], false, "linux-x64")),
         ("linux", "aarch64") => Ok((&["onnxruntime-linux-aarch64-"], false, "linux-aarch64")),
         _ => Err(AppError::Internal(format!(

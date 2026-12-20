@@ -1563,6 +1563,7 @@ export function useEngineEvents() {
 
     const es = new EventSource(`${baseUrl}/api/v1/events`);
     const musicToasts = new Map<string, { toastId: string; stage: string }>();
+    const runtimeToasts = new Map<string, string>();
 
     es.addEventListener("pool.status", () => {
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
@@ -1788,11 +1789,96 @@ export function useEngineEvents() {
       }
     });
 
+    es.addEventListener("runtime.progress", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          data: {
+            runtime: string;
+            label?: string;
+            status: string;
+            progress?: number;
+            downloaded_bytes?: number;
+            total_bytes?: number | null;
+            error?: string | null;
+          };
+        };
+        const { runtime, status, progress = 0, downloaded_bytes = 0, total_bytes, error } =
+          parsed.data;
+        const label = parsed.data.label || runtime;
+        const existingId = runtimeToasts.get(runtime);
+
+        if (status === "downloading") {
+          const pct = Math.min(99, Math.max(0, Math.round(progress * 100)));
+          const sizeText =
+            total_bytes && total_bytes > 0
+              ? `${pct}% (${formatBytes(downloaded_bytes)} / ${formatBytes(total_bytes)})`
+              : formatBytes(downloaded_bytes);
+          const title = translate("toastRuntimeDownloading");
+          const description = `${label} · ${sizeText}`;
+          if (!existingId) {
+            const toastId = toast(title, {
+              description,
+              isLoading: true,
+              timeout: 0,
+              variant: "accent",
+            });
+            runtimeToasts.set(runtime, toastId);
+          } else {
+            toast.update(existingId, title, {
+              description,
+              isLoading: true,
+              timeout: 0,
+              variant: "accent",
+            });
+          }
+        } else if (status === "extracting") {
+          const title = translate("toastRuntimeDownloading");
+          const description = `${label} · ${translate("toastRuntimeExtracting")}`;
+          if (!existingId) {
+            const toastId = toast(title, {
+              description,
+              isLoading: true,
+              timeout: 0,
+              variant: "accent",
+            });
+            runtimeToasts.set(runtime, toastId);
+          } else {
+            toast.update(existingId, title, {
+              description,
+              isLoading: true,
+              timeout: 0,
+              variant: "accent",
+            });
+          }
+        } else if (status === "completed") {
+          if (existingId) {
+            toast.close(existingId);
+            runtimeToasts.delete(runtime);
+          }
+          toast.success(translate("toastRuntimeReady"), { description: label });
+        } else if (status === "failed") {
+          if (existingId) {
+            toast.close(existingId);
+            runtimeToasts.delete(runtime);
+          }
+          if (error) {
+            toast.warning(label, { description: error, timeout: 6000 });
+          }
+        }
+      } catch {
+        // ignore malformed runtime.progress payloads
+      }
+    });
+
     return () => {
       for (const entry of musicToasts.values()) {
         toast.close(entry.toastId);
       }
       musicToasts.clear();
+      for (const toastId of runtimeToasts.values()) {
+        toast.close(toastId);
+      }
+      runtimeToasts.clear();
       es.close();
     };
   }, [baseUrl, clearProgress, queryClient, setProgress]);
