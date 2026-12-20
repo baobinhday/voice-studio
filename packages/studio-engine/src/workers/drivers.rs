@@ -429,6 +429,11 @@ impl EnvProvisioner {
                 install_args.push("unsafe-best-match".to_string());
             }
         }
+        let excludes_file = driver.root_dir.join("excludes.txt");
+        if excludes_file.is_file() {
+            install_args.push("--excludes".to_string());
+            install_args.push(excludes_file.to_string_lossy().into_owned());
+        }
         install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
         install_args.extend(packages);
 

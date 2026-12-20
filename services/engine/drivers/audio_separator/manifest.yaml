@@ -1,6 +1,6 @@
 id: audio-separator
 name: Audio Separator (BS-RoFormer & HTDemucs)
-version: "1.0.0"
+version: "1.0.1"
 task: stem
 python: "3.12"
 capabilities:
@@ -16,8 +16,15 @@ dependencies:
     - "torch"
     - "torchaudio"
     - "audio-separator"
+    - "audioread"
     - "soundfile"
     - "numpy"
+  cuda:
+    - "onnxruntime-gpu"
+  mps:
+    - "onnxruntime"
+  cpu:
+    - "onnxruntime"
 hf_match:
   repo_patterns:
     - "lainlives/audio-separator-models*"

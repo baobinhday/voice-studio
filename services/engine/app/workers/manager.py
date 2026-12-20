@@ -254,6 +254,10 @@ class EnvProvisioner:
                     ["--extra-index-url", index_url, "--index-strategy", "unsafe-best-match"]
                 )
 
+            if driver.adapter_path is not None:
+                excludes_file = driver.adapter_path.parent / "excludes.txt"
+                if excludes_file.is_file():
+                    install_cmd.extend(["--excludes", str(excludes_file)])
             if self._settings.sdk_dir.exists():
                 install_cmd.append(str(self._settings.sdk_dir))
             install_cmd.extend(packages)

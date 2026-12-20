@@ -196,6 +196,9 @@ def _select_packages_and_flags(manifest: dict[str, Any], target: dict[str, Any])
             pkgs.append(item)
         idx += 1
 
+    excludes_file = Path(manifest["_folder"]) / "excludes.txt"
+    if excludes_file.is_file():
+        flags.extend(["--excludes", str(excludes_file)])
     if target["os"] != "darwin":
         if "cuda" in target["accelerators"]:
             flags.extend(

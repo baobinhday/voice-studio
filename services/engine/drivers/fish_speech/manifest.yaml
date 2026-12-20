@@ -1,6 +1,6 @@
 id: fish-speech
 name: Fish Speech / OpenAudio
-version: "1.0.1"
+version: "1.0.2"
 task: tts
 python: "3.12"
 capabilities:

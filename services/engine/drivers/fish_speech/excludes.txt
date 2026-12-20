@@ -1,0 +1,2 @@
+# pyaudio is only used by Fish Speech's interactive CLI microphone demo and requires system portaudio headers
+pyaudio
