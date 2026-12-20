@@ -8,7 +8,7 @@ capabilities:
   instrumental: true
 hardware:
   darwin_arm64: ["mps", "cpu"]
-  darwin_x86_64: ["cpu"]
+  darwin_x86_64: []
   win32: ["cuda", "cpu"]
   linux: ["cuda", "cpu"]
 dependencies:

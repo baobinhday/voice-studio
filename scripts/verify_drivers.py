@@ -198,9 +198,23 @@ def _select_packages_and_flags(manifest: dict[str, Any], target: dict[str, Any])
 
     if target["os"] != "darwin":
         if "cuda" in target["accelerators"]:
-            flags.extend(["--extra-index-url", "https://download.pytorch.org/whl/cu124"])
+            flags.extend(
+                [
+                    "--extra-index-url",
+                    "https://download.pytorch.org/whl/cu124",
+                    "--index-strategy",
+                    "unsafe-best-match",
+                ]
+            )
         elif "rocm" in target["accelerators"]:
-            flags.extend(["--extra-index-url", "https://download.pytorch.org/whl/rocm6.2"])
+            flags.extend(
+                [
+                    "--extra-index-url",
+                    "https://download.pytorch.org/whl/rocm6.2",
+                    "--index-strategy",
+                    "unsafe-best-match",
+                ]
+            )
     return pkgs, flags
 
 
@@ -221,6 +235,7 @@ def _run_dry_run_one(uv_bin: str, manifest: dict[str, Any], target_name: str, ta
         return {"driver": drv_id, "target": target_name, "mode": "dry-run", "status": "PASS", "elapsed_sec": 0.0, "detail": "no dependencies"}
 
     py_ver = str(manifest.get("python", "3.12"))
+    host_target = _detect_host_target()
     cmd = [
         uv_bin,
         "pip",
@@ -228,11 +243,10 @@ def _run_dry_run_one(uv_bin: str, manifest: dict[str, Any], target_name: str, ta
         "-",
         "--python-version",
         py_ver,
-        "--python-platform",
-        target["uv_platform"],
-        "--quiet",
-        *flags,
     ]
+    if target["os"] != host_target["os"] or target["arch"] != host_target["arch"]:
+        cmd.extend(["--python-platform", target["uv_platform"]])
+    cmd.extend(["--quiet", *flags])
     start = time.monotonic()
     try:
         proc = subprocess.run(

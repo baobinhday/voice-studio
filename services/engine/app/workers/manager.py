@@ -250,7 +250,9 @@ class EnvProvisioner:
             ]
             index_url = self._pytorch_index_url(hardware)
             if index_url:
-                install_cmd.extend(["--extra-index-url", index_url])
+                install_cmd.extend(
+                    ["--extra-index-url", index_url, "--index-strategy", "unsafe-best-match"]
+                )
 
             if self._settings.sdk_dir.exists():
                 install_cmd.append(str(self._settings.sdk_dir))

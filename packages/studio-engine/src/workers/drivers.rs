@@ -420,9 +420,13 @@ impl EnvProvisioner {
             if hardware.accelerators.iter().any(|a| a == "cuda") {
                 install_args.push("--extra-index-url".to_string());
                 install_args.push("https://download.pytorch.org/whl/cu124".to_string());
+                install_args.push("--index-strategy".to_string());
+                install_args.push("unsafe-best-match".to_string());
             } else if hardware.accelerators.iter().any(|a| a == "rocm") {
                 install_args.push("--extra-index-url".to_string());
                 install_args.push("https://download.pytorch.org/whl/rocm6.2".to_string());
+                install_args.push("--index-strategy".to_string());
+                install_args.push("unsafe-best-match".to_string());
             }
         }
         install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
