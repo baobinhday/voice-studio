@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import zipfile
@@ -140,6 +141,22 @@ def resolve_native_binary(binary_name: str, settings: Settings) -> Path | None:
     return Path(found) if found else None
 
 
+def _is_macho_dsym(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(16)
+    except OSError:
+        return False
+    if len(hdr) < 16:
+        return False
+    magic = hdr[:4]
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        return int(struct.unpack("<I", hdr[12:16])[0]) == 10
+    if magic in (b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+        return int(struct.unpack(">I", hdr[12:16])[0]) == 10
+    return False
+
+
 def _parse_ort_semver(path: Path) -> tuple[int, int, int]:
     low = path.name.lower()
     idx = low.find("onnxruntime")
@@ -181,6 +198,7 @@ def resolve_ort_dylib(settings: Settings) -> Path | None:
                 and match not in seen
                 and "onnxruntime" in low
                 and "providers" not in low
+                and not (low.endswith(".dylib") and _is_macho_dsym(match))
             ):
                 seen.add(match)
                 candidates.append(match)
@@ -193,6 +211,8 @@ def resolve_ort_dylib(settings: Settings) -> Path | None:
 def _is_espeak_lib_file(path: Path) -> bool:
     low = path.name.lower()
     if low.endswith((".a", ".lib", ".py")):
+        return False
+    if low.endswith(".dylib") and _is_macho_dsym(path):
         return False
     return (low.startswith("libespeak-ng") or low.startswith("espeak-ng")) and (
         low.endswith((".dylib", ".dll")) or ".so" in low

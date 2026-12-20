@@ -189,3 +189,26 @@ async def test_acquire_driver_worker_surfaces_native_error_for_kokoro_onnx(
 
     with pytest.raises(RuntimeError, match="simulated ORT native load failure"):
         await acquire_driver_worker(fake_state, record, driver, task_type="tts")
+
+
+def test_python_resolve_ort_dylib_ignores_macho_dsym(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers.runtimes import resolve_ort_dylib
+
+    monkeypatch.delenv("ORT_DYLIB_PATH", raising=False)
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    ort_dir = cfg.runtimes_dir / "onnxruntime"
+    ort_dir.mkdir(parents=True)
+
+    dsym_hdr = bytes([0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0])
+    dylib_hdr = bytes([0xCF, 0xFA, 0xED, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0])
+
+    newer_dsym = ort_dir / "libonnxruntime.1.32.0.dylib"
+    newer_dsym.write_bytes(dsym_hdr)
+    assert resolve_ort_dylib(cfg) is None
+
+    real_dylib = ort_dir / "libonnxruntime.1.31.0.dylib"
+    real_dylib.write_bytes(dylib_hdr)
+    assert resolve_ort_dylib(cfg) == real_dylib

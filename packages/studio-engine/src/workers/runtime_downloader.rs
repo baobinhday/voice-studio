@@ -20,7 +20,7 @@ use crate::config::Settings;
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::workers::runtimes::{
-    resolve_espeak_ng_dylib, resolve_ort_dylib, verify_file_sha256,
+    is_macho_dsym, resolve_espeak_ng_dylib, resolve_ort_dylib, verify_file_sha256,
 };
 
 const MAX_ORT_ARCHIVE_BYTES: u64 = 300 * 1024 * 1024;
@@ -317,6 +317,16 @@ fn safe_rel_path(raw: &Path) -> Option<PathBuf> {
     (!clean.as_os_str().is_empty()).then_some(clean)
 }
 
+fn is_excluded_archive_path(path: &Path) -> bool {
+    path.components().any(|comp| match comp {
+        Component::Normal(seg) => {
+            let low = seg.to_string_lossy().to_ascii_lowercase();
+            low.ends_with(".dsym") || low == "dwarf" || low == "__macosx"
+        }
+        _ => false,
+    })
+}
+
 fn is_ort_library_filename(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     low.contains("onnxruntime")
@@ -390,7 +400,11 @@ fn extract_ort_from_tgz(archive_path: &Path, stage_dir: &Path) -> Result<usize, 
         }
         let path = entry
             .path()
-            .map_err(|e| AppError::Internal(format!("Invalid ORT tgz entry path: {e}")))?;
+            .map_err(|e| AppError::Internal(format!("Invalid ORT tgz entry path: {e}")))?
+            .into_owned();
+        if is_excluded_archive_path(&path) {
+            continue;
+        }
         let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
             continue;
         };
@@ -401,6 +415,10 @@ fn extract_ort_from_tgz(archive_path: &Path, stage_dir: &Path) -> Result<usize, 
         let mut out = File::create(&dst)?;
         io::copy(&mut entry, &mut out)?;
         drop(out);
+        if fname.to_ascii_lowercase().ends_with(".dylib") && is_macho_dsym(&dst) {
+            let _ = fs::remove_file(&dst);
+            continue;
+        }
         set_shared_lib_executable(&dst);
         count += 1;
     }
@@ -424,6 +442,9 @@ fn extract_ort_from_zip(archive_path: &Path, stage_dir: &Path) -> Result<usize, 
             .name()
             .map_err(|e| AppError::Internal(format!("Invalid ORT zip entry name: {e}")))?
             .into_owned();
+        if is_excluded_archive_path(Path::new(&name)) {
+            continue;
+        }
         let Some(fname) = Path::new(&name)
             .file_name()
             .and_then(|n| n.to_str())
@@ -438,6 +459,10 @@ fn extract_ort_from_zip(archive_path: &Path, stage_dir: &Path) -> Result<usize, 
         let mut out = File::create(&dst)?;
         io::copy(&mut entry, &mut out)?;
         drop(out);
+        if fname.to_ascii_lowercase().ends_with(".dylib") && is_macho_dsym(&dst) {
+            let _ = fs::remove_file(&dst);
+            continue;
+        }
         set_shared_lib_executable(&dst);
         count += 1;
     }
@@ -466,6 +491,9 @@ fn extract_espeak_from_wheel(
             .map_err(|e| AppError::Internal(format!("Invalid wheel entry name: {e}")))?
             .into_owned();
         let normalized = raw_name.replace('\\', "/");
+        if is_excluded_archive_path(Path::new(&normalized)) {
+            continue;
+        }
 
         if let Some(marker_idx) = normalized.find("espeak-ng-data/") {
             let tail = &normalized[marker_idx + "espeak-ng-data/".len()..];
@@ -802,5 +830,63 @@ mod tests {
         assert!(!is_espeak_library_filename("espeak-ng.lib"));
         assert!(!is_espeak_library_filename("loader.py"));
         assert!(!is_espeak_library_filename("libonnxruntime.dylib"));
+    }
+
+    #[test]
+    fn extract_ort_from_tgz_skips_macos_dsym_entries() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        let root = env::temp_dir().join(format!("vs_ort_tgz_{}", Uuid::new_v4().simple()));
+        let stage_dir = root.join("stage");
+        fs::create_dir_all(&stage_dir).unwrap();
+        let tgz_path = root.join("ort.tgz");
+
+        let dylib_hdr: [u8; 16] = [
+            0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0,
+        ];
+        let dsym_hdr: [u8; 16] = [
+            0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0,
+        ];
+
+        {
+            let file = File::create(&tgz_path).unwrap();
+            let enc = GzEncoder::new(file, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+
+            let mut h1 = tar::Header::new_gnu();
+            h1.set_size(dylib_hdr.len() as u64);
+            h1.set_mode(0o755);
+            h1.set_cksum();
+            builder
+                .append_data(
+                    &mut h1,
+                    "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib",
+                    &dylib_hdr[..],
+                )
+                .unwrap();
+
+            let mut h2 = tar::Header::new_gnu();
+            h2.set_size(dsym_hdr.len() as u64);
+            h2.set_mode(0o644);
+            h2.set_cksum();
+            builder
+                .append_data(
+                    &mut h2,
+                    "onnxruntime-osx-arm64-1.32.0/lib/libonnxruntime.1.32.0.dylib.dSYM/Contents/Resources/DWARF/libonnxruntime.1.32.0.dylib",
+                    &dsym_hdr[..],
+                )
+                .unwrap();
+
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        let extracted = extract_ort_from_tgz(&tgz_path, &stage_dir).unwrap();
+        assert_eq!(extracted, 1);
+        let out_lib = stage_dir.join("libonnxruntime.1.32.0.dylib");
+        assert_eq!(fs::read(&out_lib).unwrap(), dylib_hdr);
+        assert!(!is_macho_dsym(&out_lib));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

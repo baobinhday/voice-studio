@@ -235,12 +235,32 @@ pub fn resolve_native_binary(binary_name: &str, settings: &Settings) -> Option<P
     None
 }
 
+pub(crate) fn is_macho_dsym(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut hdr = [0_u8; 16];
+    if file.read_exact(&mut hdr).is_err() {
+        return false;
+    }
+    let magic = [hdr[0], hdr[1], hdr[2], hdr[3]];
+    let ft = [hdr[12], hdr[13], hdr[14], hdr[15]];
+    match magic {
+        [0xcf, 0xfa, 0xed, 0xfe] | [0xce, 0xfa, 0xed, 0xfe] => u32::from_le_bytes(ft) == 10,
+        [0xfe, 0xed, 0xfa, 0xcf] | [0xfe, 0xed, 0xfa, 0xce] => u32::from_be_bytes(ft) == 10,
+        _ => false,
+    }
+}
+
 fn is_ort_lib_file(path: &Path) -> bool {
     let low = path
         .file_name()
         .and_then(|n| n.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
+    if low.ends_with(".dylib") && is_macho_dsym(path) {
+        return false;
+    }
     low.contains("onnxruntime")
         && !low.contains("providers")
         && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
@@ -316,6 +336,9 @@ fn is_espeak_lib_file(path: &Path) -> bool {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if low.ends_with(".a") || low.ends_with(".lib") || low.ends_with(".py") {
+        return false;
+    }
+    if low.ends_with(".dylib") && is_macho_dsym(path) {
         return false;
     }
     (low.starts_with("libespeak-ng") || low.starts_with("espeak-ng"))
@@ -546,6 +569,32 @@ mod tests {
         let (lib, data) = resolve_espeak_ng_dylib(&cfg);
         assert_eq!(lib, Some(versioned));
         assert_eq!(data, Some(espeak_dir));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_macho_dsym_and_resolve_ort_skips_dsym_files() {
+        let root = env::temp_dir().join(format!("vs_rt_dsym_{}", Uuid::new_v4().simple()));
+        let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let ort_dir = cfg.runtimes_dir().join("onnxruntime");
+        fs::create_dir_all(&ort_dir).unwrap();
+
+        let dsym_hdr: [u8; 16] = [
+            0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0,
+        ];
+        let dylib_hdr: [u8; 16] = [
+            0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0,
+        ];
+        let newer_dsym = ort_dir.join("libonnxruntime.1.32.0.dylib");
+        fs::write(&newer_dsym, dsym_hdr).unwrap();
+        assert!(is_macho_dsym(&newer_dsym));
+        assert_eq!(resolve_ort_dylib(&cfg), None);
+
+        let real_dylib = ort_dir.join("libonnxruntime.1.31.0.dylib");
+        fs::write(&real_dylib, dylib_hdr).unwrap();
+        assert!(!is_macho_dsym(&real_dylib));
+        assert_eq!(resolve_ort_dylib(&cfg), Some(real_dylib));
 
         let _ = fs::remove_dir_all(&root);
     }

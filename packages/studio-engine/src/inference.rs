@@ -352,9 +352,11 @@ pub async fn acquire_driver_worker_opts(
             if let Err(ref err) = res
                 && needs_ort
                 && ort_env_unset
-                && err
-                    .to_string()
-                    .contains("not compatible with the ONNX Runtime binary")
+                && {
+                    let msg = err.to_string();
+                    msg.contains("not compatible with the ONNX Runtime binary")
+                        || msg.contains("dlopen failed")
+                }
             {
                 warn!(
                     "Cached ONNX Runtime incompatible for {} ({}): {}; refreshing ORT runtime and retrying once",
