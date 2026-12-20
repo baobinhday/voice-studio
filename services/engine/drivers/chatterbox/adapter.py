@@ -53,6 +53,20 @@ def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
+def _ensure_perth_watermarker() -> None:
+    """Install a pass-through watermarker fallback when resemble-perth fails silently to import."""
+    with contextlib.suppress(ImportError):
+        import perth  # type: ignore[import-not-found]
+
+        if getattr(perth, "PerthImplicitWatermarker", None) is None:
+
+            class _NoopWatermarker:
+                def apply_watermark(self, wav: Any, sample_rate: Any = None) -> Any:
+                    return wav
+
+            perth.PerthImplicitWatermarker = _NoopWatermarker
+
+
 def _clear_torch_cache() -> None:
     with contextlib.suppress(ImportError, RuntimeError):
         import torch  # type: ignore[import-not-found]
@@ -85,6 +99,7 @@ class Adapter(BaseTTSAdapter):
         root = Path(model_dir)
         self._has_mtl_ckpt = (root / "t3_mtl23ls_v2.safetensors").is_file()
         has_en_ckpt = (root / "t3_cfg.safetensors").is_file()
+        _ensure_perth_watermarker()
 
         if "turbo" in repo_hint:
             from chatterbox.tts_turbo import ChatterboxTurboTTS  # type: ignore[import-not-found]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import inspect
+import os
 import re
 import unicodedata
 import wave
@@ -88,15 +89,74 @@ class Adapter(BaseTTSAdapter):
         )
 
         # Keep codec on CPU/ONNX so Apple Silicon unified memory is never inflated by codec weights.
-        backbone_device = "cpu" if has_gguf else ("cuda" if device == "cuda" else "cpu")
+        backbone_device = (
+            "cpu"
+            if has_gguf
+            else ("cuda" if device == "cuda" else ("mps" if device == "mps" else "cpu"))
+        )
         # Vieneu validates backbone_repo as a Hugging Face 'namespace/repo_name', never a local path.
         backbone_repo = repo_id if "/" in repo_id else DEFAULT_GGUF_REPO
 
+        has_v3_onnx = model_path.exists() and any(model_path.rglob("vieneu_prefill.onnx"))
+        repo_low = repo_id.lower()
+        if has_v3_onnx or "v3-turbo" in repo_low or "v3turbo" in repo_low:
+            vieneu_mode = "v3turbo"
+        elif "v3-nano" in repo_low or "v3nano" in repo_low:
+            vieneu_mode = "v3nano"
+        else:
+            vieneu_mode = "standard"
+
         candidate_kwargs: dict[str, Any] = {
+            "mode": vieneu_mode,
             "backbone_repo": backbone_repo,
             "backbone_device": backbone_device,
             "codec_device": "cpu",
         }
+        if vieneu_mode == "standard":
+            hf_token = (
+                str(
+                    config.get("hf_token")
+                    or os.environ.get("HF_TOKEN")
+                    or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+                    or ""
+                ).strip()
+                or None
+            )
+            if hf_token is not None:
+                candidate_kwargs["hf_token"] = hf_token
+
+            # Upstream vieneu does not forward hf_token into NeuCodecOnnx.from_pretrained,
+            # and catches all exceptions with a misleading "onnxruntime required" error.
+            # Pre-download the codec here to populate cache when authorized or fail fast if gated.
+            try:
+                from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
+
+                hf_hub_download(
+                    repo_id="neuphonic/neucodec-onnx-decoder-int8",
+                    filename="model.onnx",
+                    token=hf_token,
+                )
+            except Exception as exc:
+                err_text = f"{type(exc).__name__}: {exc}".lower()
+                if any(
+                    marker in err_text
+                    for marker in ("gated", "401", "403", "unauthorized")
+                ):
+                    raise RuntimeError(
+                        "VieNeu-TTS legacy/standard models require the gated Hugging Face codec "
+                        "'neuphonic/neucodec-onnx-decoder-int8'. Accept access at "
+                        "https://huggingface.co/neuphonic/neucodec-onnx-decoder-int8 and set your "
+                        "Hugging Face Token in Settings, or use 'pnnbao-ump/VieNeu-TTS-v3-Turbo' "
+                        "(ungated, 48 kHz)."
+                    ) from exc
+
+            if has_gguf:
+                gguf_files = sorted(model_path.rglob("*.gguf")) if model_path.exists() else []
+                candidate_kwargs["gguf_filename"] = gguf_files[0].name if gguf_files else None
+            else:
+                # VieNeuTTS.__init__ defaults gguf_filename="VieNeu-TTS-v2-Q4-K-M.gguf",
+                # which makes is_gguf=True and forces llama_cpp even for PyTorch repos!
+                candidate_kwargs["gguf_filename"] = None
         sig_params = inspect.signature(Vieneu.__init__).parameters
         accepts_var_kw = any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()

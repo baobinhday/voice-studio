@@ -1,6 +1,6 @@
 id: chatterbox
 name: ResembleAI Chatterbox TTS
-version: "1.0.2"
+version: "1.0.3"
 task: tts
 python: "3.12"
 capabilities:
@@ -19,5 +19,6 @@ dependencies:
     - "chatterbox-tts"
     - "soundfile"
     - "numpy"
+    - "setuptools<81"
 hf_match:
   repo_patterns: ["ResembleAI/chatterbox*", "*chatterbox*"]

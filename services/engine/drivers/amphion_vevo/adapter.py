@@ -47,6 +47,28 @@ def _is_oom_error(exc_or_msg: Any) -> bool:
     )
 
 
+def _is_mps_unsupported_error(exc_or_msg: Any) -> bool:
+    """Return True when an error indicates an unsupported MPS operation or dtype."""
+    msg = str(exc_or_msg).lower()
+    return (
+        "mps" in msg
+        or "not implemented" in msg
+        or "float64" in msg
+        or "sparse" in msg
+    )
+
+
+@contextlib.contextmanager
+def _pushd(target: Path):
+    """Temporarily change working directory (Python 3.10 compatible)."""
+    prev_cwd = os.getcwd()
+    os.chdir(target)
+    try:
+        yield
+    finally:
+        os.chdir(prev_cwd)
+
+
 def _resolve_torch_device(device: str) -> Any:
     import torch  # type: ignore[import-not-found]
 
@@ -124,18 +146,25 @@ class Adapter(BaseSVCAdapter):
             "vocoder_ckpt_path": str(voc_dir),
         }
         try:
-            self._pipeline = VevosingInferencePipeline(**init_kwargs, device=torch_dev)
+            with _pushd(repo_dir):
+                self._pipeline = VevosingInferencePipeline(**init_kwargs, device=torch_dev)
             self._device = torch_dev
         except Exception as exc:
-            if torch_dev.type in {"cuda", "mps"} and _is_oom_error(exc):
+            should_fallback_cpu = (
+                torch_dev.type in {"cuda", "mps"} and _is_oom_error(exc)
+            ) or (torch_dev.type == "mps" and _is_mps_unsupported_error(exc))
+            if should_fallback_cpu:
+                reason = "out of memory" if _is_oom_error(exc) else "unsupported MPS op"
                 logger.warning(
-                    "Amphion Vevo %s out of memory during load; retrying on CPU: %s",
+                    "Amphion Vevo %s %s during load; retrying on CPU: %s",
                     torch_dev.type.upper(),
+                    reason,
                     exc,
                 )
                 _clear_torch_memory()
                 cpu_dev = torch.device("cpu")
-                self._pipeline = VevosingInferencePipeline(**init_kwargs, device=cpu_dev)
+                with _pushd(repo_dir):
+                    self._pipeline = VevosingInferencePipeline(**init_kwargs, device=cpu_dev)
                 self._device = cpu_dev
             else:
                 raise
@@ -176,11 +205,17 @@ class Adapter(BaseSVCAdapter):
                         timbre_ref_wav_path=req.target_voice_path,
                         flow_matching_steps=int(req.diffusion_steps),
                     )
-                if self._save_audio is not None:
-                    self._save_audio(gen_audio, output_path=str(out_path))
+                # Write directly via soundfile (with Amphion's -25 dB RMS normalization)
+                # to avoid torchaudio>=2.9 requiring TorchCodec for torchaudio.save.
+                if hasattr(gen_audio, "detach"):
+                    arr = gen_audio.detach().cpu().float().numpy().squeeze()
                 else:
-                    arr = np.clip(np.asarray(gen_audio, dtype=np.float32).squeeze(), -1.0, 1.0)
-                    sf.write(str(out_path), arr, 24000, subtype="PCM_16")
+                    arr = np.asarray(gen_audio, dtype=np.float32).squeeze()
+                rms = float(np.sqrt(np.mean(arr**2))) if arr.size else 0.0
+                if rms > 1e-8:
+                    current_db = 20.0 * float(np.log10(rms + 1e-9))
+                    arr = arr * (10.0 ** ((-25.0 - current_db) / 20.0))
+                sf.write(str(out_path), np.clip(arr, -1.0, 1.0), 24000, subtype="PCM_16")
 
             info = sf.info(str(out_path))
             return VoiceConversionResult(

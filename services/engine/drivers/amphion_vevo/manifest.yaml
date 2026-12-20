@@ -1,6 +1,6 @@
 id: amphion-vevo
 name: Amphion Vevo 1.5 (Singing Voice Swap)
-version: "1.0.0"
+version: "1.0.3"
 task: svc
 python: "3.10"
 capabilities:
@@ -20,12 +20,23 @@ dependencies:
     - "numpy"
     - "librosa"
     - "einops"
-    - "transformers"
+    - "transformers>=4.44.0,<4.46.0"
     - "accelerate"
     - "huggingface-hub"
     - "omegaconf"
     - "scipy"
     - "pyyaml"
+    - "ipython"
+    - "torchvision"
+    - "praat-parselmouth"
+    - "openai-whisper"
+    - "pyworld"
+    - "torchcrepe"
+    - "json5"
+    - "ruamel.yaml"
+    - "six"
+    - "tqdm"
+    - "setuptools<81"
 hf_match:
   repo_patterns:
     - "amphion/Vevo1.5*"
