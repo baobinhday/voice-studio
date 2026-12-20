@@ -32,6 +32,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     cfg.ensure_dirs()?;
 
     let hardware = detect_hardware();
+    let _ = studio_engine::hardware::cpu_usage_percent();
     let db = Database::connect(&cfg.db_path()).await?;
     db.init_schema().await?;
 

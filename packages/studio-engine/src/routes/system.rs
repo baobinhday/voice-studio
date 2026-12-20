@@ -14,10 +14,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde_json::{Value, json};
-use sysinfo::{CpuRefreshKind, System};
 
 use crate::error::AppError;
-use crate::hardware::{app_rss_bytes, memory_snapshot};
+use crate::hardware::{app_rss_bytes, cpu_usage_percent, memory_snapshot};
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
 
@@ -59,9 +58,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let mut jobs = state.queue.list_jobs().await;
     jobs.truncate(20);
 
-    let mut sys = System::new();
-    sys.refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
-    let cpu_percent = (f64::from(sys.global_cpu_usage()) * 10.0).round() / 10.0;
+    let cpu_percent = cpu_usage_percent();
 
     Json(json!({
         "status": "ok",
