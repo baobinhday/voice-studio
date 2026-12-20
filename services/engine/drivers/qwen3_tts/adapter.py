@@ -11,6 +11,128 @@ from typing import Any
 
 from voice_studio_sdk import BaseTTSAdapter, SynthesisRequest, SynthesisResult
 
+QWEN3_CUSTOM_VOICES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "Vivian",
+        "name": "Vivian",
+        "gender": "female",
+        "language": "zh",
+        "description": "Bright, slightly edgy young female voice (native Chinese).",
+        "is_default": True,
+    },
+    {
+        "id": "Serena",
+        "name": "Serena",
+        "gender": "female",
+        "language": "zh",
+        "description": "Warm, gentle young female voice (native Chinese).",
+        "is_default": False,
+    },
+    {
+        "id": "Uncle_Fu",
+        "name": "Uncle Fu",
+        "gender": "male",
+        "language": "zh",
+        "description": "Seasoned male voice with a low, mellow timbre (native Chinese).",
+        "is_default": False,
+    },
+    {
+        "id": "Dylan",
+        "name": "Dylan",
+        "gender": "male",
+        "language": "zh",
+        "description": "Youthful Beijing male voice with clear, natural timbre.",
+        "is_default": False,
+    },
+    {
+        "id": "Eric",
+        "name": "Eric",
+        "gender": "male",
+        "language": "zh",
+        "description": "Lively Chengdu male voice with a slightly husky brightness.",
+        "is_default": False,
+    },
+    {
+        "id": "Ryan",
+        "name": "Ryan",
+        "gender": "male",
+        "language": "en",
+        "description": "Dynamic male voice with strong rhythmic drive (native English).",
+        "is_default": False,
+    },
+    {
+        "id": "Aiden",
+        "name": "Aiden",
+        "gender": "male",
+        "language": "en",
+        "description": "Sunny American male voice with a clear midrange.",
+        "is_default": False,
+    },
+    {
+        "id": "Ono_Anna",
+        "name": "Ono Anna",
+        "gender": "female",
+        "language": "ja",
+        "description": "Playful Japanese female voice with a light, nimble timbre.",
+        "is_default": False,
+    },
+    {
+        "id": "Sohee",
+        "name": "Sohee",
+        "gender": "female",
+        "language": "ko",
+        "description": "Warm Korean female voice with rich emotion.",
+        "is_default": False,
+    },
+)
+
+_CUSTOM_VOICE_BY_LOW: dict[str, dict[str, Any]] = {
+    v["id"].lower(): v for v in QWEN3_CUSTOM_VOICES
+}
+
+_LANG_MAP: dict[str, str] = {
+    "en": "English",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "de": "German",
+    "fr": "French",
+    "ru": "Russian",
+    "pt": "Portuguese",
+    "es": "Spanish",
+    "it": "Italian",
+    "auto": "Auto",
+}
+
+
+def _normalize_language(raw: str | None) -> str:
+    if not raw:
+        return "Auto"
+    cleaned = raw.strip()
+    if not cleaned:
+        return "Auto"
+    lowered = cleaned.lower()
+    if lowered in _LANG_MAP:
+        return _LANG_MAP[lowered]
+    short = lowered.split("-", 1)[0].split("_", 1)[0]
+    if short in _LANG_MAP:
+        return _LANG_MAP[short]
+    return cleaned
+
+
+def _detect_variant(repo_id: str, model_dir: str) -> str:
+    hint = f"{repo_id} {model_dir}".strip().lower()
+    if "voicedesign" in hint or "voice-design" in hint:
+        return "voicedesign"
+    if (
+        "-base" in hint
+        or "/base" in hint
+        or "_base" in hint
+        or hint.rstrip("/\\").endswith("base")
+    ):
+        return "base"
+    return "customvoice"
+
 
 def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Invoke callable with only the keyword arguments present in its signature."""
@@ -47,13 +169,17 @@ def _clear_torch_cache() -> None:
 
 
 class Adapter(BaseTTSAdapter):
-    """Curated adapter supporting Qwen3-TTS Voice Cloning & Voice Design."""
+    """Curated adapter supporting Qwen3-TTS Base, CustomVoice & VoiceDesign."""
 
     def __init__(self) -> None:
         self._model: Any = None
+        self._variant: str = "customvoice"
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
+
+        repo_id = str((config or {}).get("hf_repo_id") or "")
+        self._variant = _detect_variant(repo_id, model_dir)
 
         dtype = None
         with contextlib.suppress(ImportError, RuntimeError):
@@ -67,6 +193,39 @@ class Adapter(BaseTTSAdapter):
             low_cpu_mem_usage=True,
         )
 
+    def list_voices(self) -> list[dict[str, Any]]:
+        if self._variant != "customvoice":
+            return []
+        if self._model is not None and hasattr(self._model, "get_supported_speakers"):
+            with contextlib.suppress(Exception):
+                supported = list(self._model.get_supported_speakers() or [])
+                if supported:
+                    voices: list[dict[str, Any]] = []
+                    for idx, raw_id in enumerate(supported):
+                        sid = str(raw_id).strip()
+                        if not sid:
+                            continue
+                        meta = _CUSTOM_VOICE_BY_LOW.get(sid.lower())
+                        if meta is not None:
+                            entry = dict(meta)
+                            entry["id"] = sid
+                            entry["is_default"] = idx == 0 or sid.lower() == "vivian"
+                            voices.append(entry)
+                        else:
+                            voices.append(
+                                {
+                                    "id": sid,
+                                    "name": sid.replace("_", " "),
+                                    "gender": "",
+                                    "language": "auto",
+                                    "description": f"Built-in Qwen3-TTS speaker ({sid}).",
+                                    "is_default": idx == 0,
+                                }
+                            )
+                    if voices:
+                        return voices
+        return [dict(v) for v in QWEN3_CUSTOM_VOICES]
+
     def synthesize(self, req: SynthesisRequest) -> SynthesisResult:
         if self._model is None:
             raise RuntimeError("Qwen3-TTS model is not loaded")
@@ -78,25 +237,55 @@ class Adapter(BaseTTSAdapter):
 
             ctx = torch.inference_mode()
 
-        design_prompt = (req.extra_params or {}).get("voice_design_prompt")
+        extra = req.extra_params or {}
+        lang = _normalize_language(req.language)
+        design_prompt = str(extra.get("voice_design_prompt") or "").strip()
+        preset_voice_id = str(extra.get("preset_voice_id") or "").strip()
+
         with ctx:
-            if design_prompt and hasattr(self._model, "generate_voice_design"):
-                wavs, sr = self._model.generate_voice_design(
+            if self._variant == "voicedesign" or (
+                design_prompt
+                and hasattr(self._model, "generate_voice_design")
+                and self._variant != "customvoice"
+            ):
+                wavs, sr = _call_filtered(
+                    self._model.generate_voice_design,
                     text=req.text,
-                    language=req.language or "Auto",
-                    instruct=design_prompt,
+                    language=lang,
+                    instruct=design_prompt or "A clear, natural studio narrator voice.",
                 )
-            elif req.voice_sample_path and hasattr(self._model, "generate_voice_clone"):
-                wavs, sr = self._model.generate_voice_clone(
+            elif self._variant == "base":
+                if not req.voice_sample_path:
+                    raise ValueError(
+                        "Qwen3-TTS Base requires a Voice Clone sample. "
+                        "Please select or create a cloned voice in the Voice dropdown."
+                    )
+                wavs, sr = _call_filtered(
+                    self._model.generate_voice_clone,
                     text=req.text,
-                    language=req.language or "Auto",
+                    language=lang,
                     ref_audio=req.voice_sample_path,
                     ref_text=req.reference_text,
+                    x_vector_only_mode=(not bool(req.reference_text)),
+                )
+            elif req.voice_sample_path and hasattr(self._model, "generate_voice_clone"):
+                wavs, sr = _call_filtered(
+                    self._model.generate_voice_clone,
+                    text=req.text,
+                    language=lang,
+                    ref_audio=req.voice_sample_path,
+                    ref_text=req.reference_text,
+                    x_vector_only_mode=(not bool(req.reference_text)),
                 )
             else:
-                wavs, sr = self._model.generate_custom_voice(
+                meta = _CUSTOM_VOICE_BY_LOW.get(preset_voice_id.lower())
+                speaker = meta["id"] if meta is not None else (preset_voice_id or "Vivian")
+                wavs, sr = _call_filtered(
+                    self._model.generate_custom_voice,
                     text=req.text,
-                    language=req.language or "Auto",
+                    language=lang,
+                    speaker=speaker,
+                    instruct=design_prompt or None,
                 )
 
         arr = np.asarray(wavs[0], dtype=np.float32).squeeze()

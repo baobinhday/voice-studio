@@ -28,8 +28,13 @@ CURATED_RECIPES: dict[str, dict[str, Any]] = {
     "onnx-community/kokoro-82m-v1.0-onnx": {"task": "tts", "driver": "kokoro", "cloning": False},
     "hexgrad/kokoro-82m": {"task": "tts", "driver": "kokoro", "cloning": False},
     "resembleai/chatterbox": {"task": "tts", "driver": "chatterbox", "cloning": True},
+    "resembleai/chatterbox-turbo": {"task": "tts", "driver": "chatterbox", "cloning": True},
     "qwen/qwen3-tts-12hz-1.7b-customvoice": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
+    "qwen/qwen3-tts-12hz-0.6b-customvoice": {"task": "tts", "driver": "qwen3-tts", "cloning": False},
+    "qwen/qwen3-tts-12hz-1.7b-base": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
+    "qwen/qwen3-tts-12hz-0.6b-base": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
     "qwen/qwen3-tts-12hz-1.7b-voicedesign": {"task": "tts", "driver": "qwen3-tts", "cloning": True},
+    "yatharths/luxtts": {"task": "tts", "driver": "luxtts", "cloning": True},
     "openbmb/voxcpm2": {"task": "tts", "driver": "voxcpm", "cloning": True},
     "mlx-community/voxcpm2-4bit": {"task": "tts", "driver": "mlx-audio", "cloning": True},
     "mlx-community/voxcpm2-bf16": {"task": "tts", "driver": "mlx-audio", "cloning": True},
@@ -281,6 +286,7 @@ def _classify_task(
             "fish-speech",
             "openaudio",
             "cosyvoice",
+            "luxtts",
         )
     ):
         return "tts"
@@ -346,6 +352,10 @@ def _select_driver(
         and "qwen3-tts" not in candidates
     ):
         candidates.insert(0, "qwen3-tts")
+    elif "chatterbox" in lowered_repo and not is_mlx and "chatterbox" not in candidates:
+        candidates.insert(0, "chatterbox")
+    elif "luxtts" in lowered_repo and not is_mlx and "luxtts" not in candidates:
+        candidates.insert(0, "luxtts")
     elif (
         ("voxcpm" in lowered_repo or model_type == "voxcpm")
         and not is_mlx

@@ -1,0 +1,41 @@
+id: luxtts
+name: LuxTTS (48kHz Fast CPU Cloning)
+version: "1.0.0"
+task: tts
+python: "3.11"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "soundfile"
+    - "numpy"
+    - "librosa"
+    - "scipy"
+    - "safetensors"
+    - "transformers<=4.57.6"
+    - "huggingface-hub"
+    - "einops"
+    - "vocos"
+    - "lhotse"
+    - "inflect"
+    - "cn2an"
+    - "jieba"
+    - "pypinyin"
+    - "pydub"
+    - "setuptools<81"
+    - "--find-links"
+    - "https://k2-fsa.github.io/icefall/piper_phonemize.html"
+    - "piper-phonemize"
+    - "git+https://github.com/ysharma3501/LinaCodec.git"
+hf_match:
+  repo_patterns: ["YatharthS/LuxTTS*", "*LuxTTS*"]

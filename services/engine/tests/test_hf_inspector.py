@@ -513,7 +513,7 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 19
+    assert len(registry) == 20
     for driver_id in (
         "f5-tts",
         "fish-speech",
@@ -526,6 +526,7 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
         "audio-separator",
         "amphion-vevo",
         "heartmula",
+        "luxtts",
     ):
         assert driver_id in registry
     assert "demucs" not in registry

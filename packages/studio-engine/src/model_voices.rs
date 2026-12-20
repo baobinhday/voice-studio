@@ -413,6 +413,93 @@ pub fn is_vietnamese_model_hint(model: &ModelRow) -> bool {
         || repo.contains("viet")
 }
 
+const QWEN3_CUSTOM_SPEAKERS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "Vivian",
+        "Vivian",
+        "female",
+        "zh",
+        "Bright, slightly edgy young female voice (native Chinese).",
+    ),
+    (
+        "Serena",
+        "Serena",
+        "female",
+        "zh",
+        "Warm, gentle young female voice (native Chinese).",
+    ),
+    (
+        "Uncle_Fu",
+        "Uncle Fu",
+        "male",
+        "zh",
+        "Seasoned male voice with a low, mellow timbre (native Chinese).",
+    ),
+    (
+        "Dylan",
+        "Dylan",
+        "male",
+        "zh",
+        "Youthful Beijing male voice with clear, natural timbre.",
+    ),
+    (
+        "Eric",
+        "Eric",
+        "male",
+        "zh",
+        "Lively Chengdu male voice with a slightly husky brightness.",
+    ),
+    (
+        "Ryan",
+        "Ryan",
+        "male",
+        "en",
+        "Dynamic male voice with strong rhythmic drive (native English).",
+    ),
+    (
+        "Aiden",
+        "Aiden",
+        "male",
+        "en",
+        "Sunny American male voice with a clear midrange.",
+    ),
+    (
+        "Ono_Anna",
+        "Ono Anna",
+        "female",
+        "ja",
+        "Playful Japanese female voice with a light, nimble timbre.",
+    ),
+    (
+        "Sohee",
+        "Sohee",
+        "female",
+        "ko",
+        "Warm Korean female voice with rich emotion.",
+    ),
+];
+
+fn find_qwen3_custom_voices(model: &ModelRow) -> Vec<Value> {
+    let repo_low = model.hf_repo_id.to_ascii_lowercase();
+    if !repo_low.contains("customvoice") && !repo_low.contains("custom-voice") {
+        return Vec::new();
+    }
+    QWEN3_CUSTOM_SPEAKERS
+        .iter()
+        .enumerate()
+        .map(|(idx, (id, name, gender, lang, desc))| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": lang,
+                "description": desc,
+                "is_default": idx == 0,
+            })
+        })
+        .collect()
+}
+
 /// Discover built-in preset voices (live worker first, then zero-RAM on-disk manifests/assets).
 pub async fn discover_model_voices(
     model: &ModelRow,
@@ -441,6 +528,8 @@ pub async fn discover_model_voices(
         let is_zerotts = driver.contains("zerotts") || repo.contains("zerotts");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro = driver.contains("kokoro") || repo.contains("kokoro");
+        let is_qwen3_custom = (driver.contains("qwen3") || repo.contains("qwen3-tts"))
+            && (repo.contains("customvoice") || repo.contains("custom-voice"));
 
         if is_vieneu && let Some(v) = non_empty(find_vieneu_voices(model, settings)) {
             source = "manifest";
@@ -449,6 +538,9 @@ pub async fn discover_model_voices(
             source = "manifest";
             raw_voices = v;
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
+            source = "builtin";
+            raw_voices = v;
+        } else if is_qwen3_custom && let Some(v) = non_empty(find_qwen3_custom_voices(model)) {
             source = "builtin";
             raw_voices = v;
         } else if let Some(v) = non_empty(find_manifest_voices(model, settings)) {

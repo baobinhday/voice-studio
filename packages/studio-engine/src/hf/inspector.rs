@@ -81,9 +81,15 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         "onnx-community/kokoro-82m-v1.0-onnx" | "hexgrad/kokoro-82m" => {
             Some(("tts", "kokoro", false))
         }
-        "resembleai/chatterbox" => Some(("tts", "chatterbox", true)),
+        "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
+            Some(("tts", "chatterbox", true))
+        }
         "qwen/qwen3-tts-12hz-1.7b-customvoice"
-        | "qwen/qwen3-tts-12hz-1.7b-voicedesign" => Some(("tts", "qwen3-tts", true)),
+        | "qwen/qwen3-tts-12hz-1.7b-voicedesign"
+        | "qwen/qwen3-tts-12hz-1.7b-base"
+        | "qwen/qwen3-tts-12hz-0.6b-base" => Some(("tts", "qwen3-tts", true)),
+        "qwen/qwen3-tts-12hz-0.6b-customvoice" => Some(("tts", "qwen3-tts", false)),
+        "yatharths/luxtts" => Some(("tts", "luxtts", true)),
         "openbmb/voxcpm2" => Some(("tts", "voxcpm", true)),
         "mlx-community/voxcpm2-4bit" | "mlx-community/voxcpm2-bf16" => {
             Some(("tts", "mlx-audio", true))
@@ -292,7 +298,7 @@ pub fn classify_task(
     }
     if [
         "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
-        "f5-tts", "fish-speech", "openaudio", "cosyvoice",
+        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))
@@ -382,6 +388,10 @@ pub fn select_driver(
         push_front(&mut candidates, "faster-whisper");
     } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts") && !is_mlx {
         push_front(&mut candidates, "qwen3-tts");
+    } else if lowered_repo.contains("chatterbox") && !is_mlx {
+        push_front(&mut candidates, "chatterbox");
+    } else if lowered_repo.contains("luxtts") && !is_mlx {
+        push_front(&mut candidates, "luxtts");
     } else if (lowered_repo.contains("voxcpm") || model_type == "voxcpm") && !is_mlx {
         push_front(&mut candidates, "voxcpm");
     } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice") && !is_mlx {

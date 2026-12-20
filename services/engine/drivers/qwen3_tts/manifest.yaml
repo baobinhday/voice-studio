@@ -1,6 +1,6 @@
 id: qwen3-tts
 name: Qwen3-TTS (Cloning & Voice Design)
-version: "1.0.1"
+version: "1.0.2"
 task: tts
 python: "3.12"
 capabilities:

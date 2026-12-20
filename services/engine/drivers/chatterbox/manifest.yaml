@@ -1,13 +1,13 @@
 id: chatterbox
 name: ResembleAI Chatterbox TTS
-version: "1.0.1"
+version: "1.0.2"
 task: tts
 python: "3.12"
 capabilities:
   voice_cloning: true
   voice_design: false
   streaming: false
-  emotions: ["[laugh]", "[sigh]", "[chuckle]", "[cough]"]
+  emotions: ["[laugh]", "[chuckle]", "[sigh]", "[cough]", "[gasp]"]
 hardware:
   darwin_arm64: ["mps", "cpu"]
   darwin_x86_64: ["cpu"]
@@ -20,4 +20,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["ResembleAI/chatterbox*"]
+  repo_patterns: ["ResembleAI/chatterbox*", "*chatterbox*"]

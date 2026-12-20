@@ -20,8 +20,12 @@ use studio_engine::config::Settings;
 use studio_engine::db::Database;
 use studio_engine::events::EventBus;
 use studio_engine::hardware::detect_hardware;
+use studio_engine::hf::catalog::find_catalog_entry;
 use studio_engine::hf::downloader::DownloadRegistry;
-use studio_engine::model_voices::{voice_preview_cache_dir, voice_preview_cache_key};
+use studio_engine::hf::inspector::{classify_task, select_driver};
+use studio_engine::model_voices::{
+    discover_model_voices, voice_preview_cache_dir, voice_preview_cache_key,
+};
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
@@ -573,4 +577,87 @@ async fn runtime_provisioner_downloads_and_verifies_ort_and_espeak() {
         std::env::remove_var("VOICE_STUDIO_ESPEAK_WHEEL_SHA256");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn qwen3_custom_voices_and_new_catalog_entries() {
+    let (tmp, state) = make_test_state().await;
+    let cfg = state.settings.read().await.clone();
+
+    let custom_dir = tmp.path().join("models/qwen3-custom");
+    let base_dir = tmp.path().join("models/qwen3-base");
+    let design_dir = tmp.path().join("models/qwen3-design");
+    fs::create_dir_all(&custom_dir).unwrap();
+    fs::create_dir_all(&base_dir).unwrap();
+    fs::create_dir_all(&design_dir).unwrap();
+
+    let qwen_custom = state
+        .db
+        .insert_model(
+            "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+            "main",
+            "tts",
+            "qwen3-tts",
+            &custom_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    let qwen_base = state
+        .db
+        .insert_model(
+            "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            "main",
+            "tts",
+            "qwen3-tts",
+            &base_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    let qwen_design = state
+        .db
+        .insert_model(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "main",
+            "tts",
+            "qwen3-tts",
+            &design_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+
+    let (src_custom, voices_custom) = discover_model_voices(&qwen_custom, &cfg, None).await;
+    assert_eq!(src_custom, "builtin");
+    assert_eq!(voices_custom.len(), 9);
+    assert!(voices_custom.iter().any(|v| v.id == "Vivian" && v.is_default));
+    assert!(voices_custom.iter().any(|v| v.id == "Ryan"));
+    assert!(voices_custom.iter().any(|v| v.id == "Sohee"));
+
+    let (_src_base, voices_base) = discover_model_voices(&qwen_base, &cfg, None).await;
+    assert!(voices_base.is_empty());
+
+    let (_src_design, voices_design) = discover_model_voices(&qwen_design, &cfg, None).await;
+    assert!(voices_design.is_empty());
+
+    for (repo, driver) in [
+        ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "qwen3-tts"),
+        ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "qwen3-tts"),
+        ("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "qwen3-tts"),
+        ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "qwen3-tts"),
+        ("Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", "qwen3-tts"),
+        ("ResembleAI/chatterbox", "chatterbox"),
+        ("ResembleAI/chatterbox-turbo", "chatterbox"),
+        ("YatharthS/LuxTTS", "luxtts"),
+    ] {
+        let entry = find_catalog_entry(repo).unwrap_or_else(|| panic!("missing catalog: {repo}"));
+        assert_eq!(entry.recommended_driver, driver);
+        assert_eq!(classify_task(repo, None, &[], &json!({})), "tts");
+        let (rec, _) = select_driver(repo, &[], &[], &json!({}), &state.hardware);
+        assert_eq!(rec, driver);
+    }
 }

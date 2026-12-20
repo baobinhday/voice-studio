@@ -977,6 +977,36 @@ def apply_voice_override(
     return merged
 
 
+QWEN3_CUSTOM_SPEAKERS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("Vivian", "Vivian", "female", "zh", "Bright, slightly edgy young female voice (native Chinese)."),
+    ("Serena", "Serena", "female", "zh", "Warm, gentle young female voice (native Chinese)."),
+    ("Uncle_Fu", "Uncle Fu", "male", "zh", "Seasoned male voice with a low, mellow timbre (native Chinese)."),
+    ("Dylan", "Dylan", "male", "zh", "Youthful Beijing male voice with clear, natural timbre."),
+    ("Eric", "Eric", "male", "zh", "Lively Chengdu male voice with a slightly husky brightness."),
+    ("Ryan", "Ryan", "male", "en", "Dynamic male voice with strong rhythmic drive (native English)."),
+    ("Aiden", "Aiden", "male", "en", "Sunny American male voice with a clear midrange."),
+    ("Ono_Anna", "Ono Anna", "female", "ja", "Playful Japanese female voice with a light, nimble timbre."),
+    ("Sohee", "Sohee", "female", "ko", "Warm Korean female voice with rich emotion."),
+)
+
+
+def _find_qwen3_custom_voices(record: ModelRecord) -> list[dict[str, Any]]:
+    repo_low = record.hf_repo_id.lower()
+    if "customvoice" not in repo_low and "custom-voice" not in repo_low:
+        return []
+    return [
+        {
+            "id": sid,
+            "name": name,
+            "gender": gender,
+            "language": lang,
+            "description": desc,
+            "is_default": idx == 0,
+        }
+        for idx, (sid, name, gender, lang, desc) in enumerate(QWEN3_CUSTOM_SPEAKERS)
+    ]
+
+
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
@@ -999,6 +1029,10 @@ async def discover_model_voices(
         is_vieneu = "vieneu" in record.driver_id.lower() or "vieneu" in record.hf_repo_id.lower()
         is_zerotts = "zerotts" in record.driver_id.lower() or "zerotts" in record.hf_repo_id.lower()
         is_coqui = "coqui" in record.driver_id.lower() or "xtts" in record.hf_repo_id.lower()
+        repo_low = record.hf_repo_id.lower()
+        is_qwen3_custom = (
+            "qwen3" in record.driver_id.lower() or "qwen3-tts" in repo_low
+        ) and ("customvoice" in repo_low or "custom-voice" in repo_low)
 
         if is_vieneu and (vieneu_voices := _find_vieneu_voices(record, settings)):
             source, raw_voices = "manifest", vieneu_voices
@@ -1006,6 +1040,8 @@ async def discover_model_voices(
             source, raw_voices = "manifest", zerotts_voices
         elif is_coqui and (coqui_voices := _find_coqui_xtts_voices(record, settings)):
             source, raw_voices = "builtin", coqui_voices
+        elif is_qwen3_custom and (qwen_voices := _find_qwen3_custom_voices(record)):
+            source, raw_voices = "builtin", qwen_voices
         elif manifest_voices := _find_manifest_voices(record, settings):
             source, raw_voices = "manifest", manifest_voices
         elif "kokoro" in record.driver_id.lower() or "kokoro" in record.hf_repo_id.lower():
