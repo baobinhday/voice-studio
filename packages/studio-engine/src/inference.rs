@@ -16,7 +16,8 @@ use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
     AcquireRequest, DriverSpec, NotificationCallback, WorkerProcess, build_sanitized_env,
-    load_driver_registry, resolve_native_binary_for_driver,
+    load_driver_registry, resolve_espeak_ng_dylib, resolve_native_binary_for_driver,
+    resolve_ort_dylib,
 };
 
 /// Input parameters for [`run_tts_pipeline`].
@@ -183,7 +184,6 @@ pub async fn acquire_driver_worker_opts(
     }
 
     let cfg = state.settings.read().await.clone();
-    let env = build_sanitized_env(&cfg);
     let model_dir_path = Path::new(&model.local_path);
     let native_bin = resolve_native_binary_for_driver(driver, Some(model_dir_path), &cfg);
     let load_config = json!({
@@ -193,39 +193,90 @@ pub async fn acquire_driver_worker_opts(
     let device = state.hardware.preferred_device.clone();
 
     if let Some(bin) = native_bin {
-        let pinned = task_type == "stt";
-        let res = state
-            .pool
-            .acquire(AcquireRequest {
-                model_id: model.id.clone(),
-                hf_repo_id: model.hf_repo_id.clone(),
-                task_type: task_type.to_string(),
-                driver_id: driver.manifest.id.clone(),
-                model_dir: model.local_path.clone(),
-                device: device.clone(),
-                python_exe: None,
-                adapter_path: None,
-                native_binary: Some(bin),
-                runtime_kind: "native".to_string(),
-                pinned,
-                config: load_config.clone(),
-                exclusive,
-                estimated_ram_bytes: model.size_bytes.max(0) as u64,
-                env: env.clone(),
-            })
-            .await;
+        let stem = bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+            .unwrap_or("");
+        let needs_ort = matches!(stem, "vs-worker-onnx" | "vs-worker-gguf");
+        let driver_low = driver.manifest.id.to_ascii_lowercase();
+        let repo_low = model.hf_repo_id.to_ascii_lowercase();
+        let needs_espeak = stem == "vs-worker-gguf"
+            || (stem == "vs-worker-onnx"
+                && (driver_low.contains("kokoro")
+                    || repo_low.contains("kokoro")
+                    || driver_low.contains("vieneu")
+                    || repo_low.contains("vieneu")));
+        let can_fallback_python = driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some();
 
-        match res {
-            Ok(worker) => return Ok(worker),
-            Err(err) if driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some() => {
+        let mut runtime_err: Option<AppError> = None;
+        if needs_ort
+            && resolve_ort_dylib(&cfg).is_none()
+            && let Err(err) = state
+                .runtime_provisioner
+                .ensure_ort_dylib(&state.http_client, &cfg)
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && needs_espeak
+            && resolve_espeak_ng_dylib(&cfg).0.is_none()
+            && let Err(err) = state
+                .runtime_provisioner
+                .ensure_espeak_ng_runtime(&state.http_client, &cfg)
+                .await
+        {
+            runtime_err = Some(err);
+        }
+
+        if let Some(err) = runtime_err {
+            if can_fallback_python {
                 warn!(
-                    "Native worker load failed for {} ({}): {}; falling back to Python",
+                    "Native runtime provisioning failed for {} ({}): {}; falling back to Python",
                     model.hf_repo_id, driver.manifest.id, err
                 );
+            } else {
+                return Err(err);
             }
-            Err(err) => return Err(err),
+        } else {
+            let env = build_sanitized_env(&cfg);
+            let pinned = task_type == "stt";
+            let res = state
+                .pool
+                .acquire(AcquireRequest {
+                    model_id: model.id.clone(),
+                    hf_repo_id: model.hf_repo_id.clone(),
+                    task_type: task_type.to_string(),
+                    driver_id: driver.manifest.id.clone(),
+                    model_dir: model.local_path.clone(),
+                    device: device.clone(),
+                    python_exe: None,
+                    adapter_path: None,
+                    native_binary: Some(bin),
+                    runtime_kind: "native".to_string(),
+                    pinned,
+                    config: load_config.clone(),
+                    exclusive,
+                    estimated_ram_bytes: model.size_bytes.max(0) as u64,
+                    env,
+                })
+                .await;
+
+            match res {
+                Ok(worker) => return Ok(worker),
+                Err(err) if can_fallback_python => {
+                    warn!(
+                        "Native worker load failed for {} ({}): {}; falling back to Python",
+                        model.hf_repo_id, driver.manifest.id, err
+                    );
+                }
+                Err(err) => return Err(err),
+            }
         }
     }
+
+    let env = build_sanitized_env(&cfg);
 
     let adapter_path = driver.adapter_path.clone().ok_or_else(|| {
         AppError::Internal(format!(

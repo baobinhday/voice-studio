@@ -9,6 +9,7 @@ pub mod hf;
 pub mod inference;
 pub mod media;
 pub mod media_production;
+pub mod model_voices;
 pub mod queue;
 pub mod routes;
 pub mod security;

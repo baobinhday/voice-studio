@@ -22,7 +22,7 @@ use studio_engine::hf::downloader::DownloadRegistry;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
-use studio_engine::workers::{EnvProvisioner, ModelPool, SlotMode};
+use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, RwLock};
 use tower::ServiceExt;
@@ -136,6 +136,7 @@ async fn make_state(hf_endpoint: String) -> (tempfile::TempDir, Arc<AppState>) {
         queue,
         pool,
         provisioner: EnvProvisioner::new(),
+        runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::builder().no_proxy().build().expect("http"),
         shutdown: Arc::new(Notify::new()),

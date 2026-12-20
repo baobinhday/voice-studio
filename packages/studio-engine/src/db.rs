@@ -135,6 +135,7 @@ pub struct VoiceProfilePatch {
     pub style: Option<String>,
     pub favorite: Option<bool>,
     pub is_default: Option<bool>,
+    pub is_customized: Option<bool>,
 }
 
 /// Row from `projects` table.
@@ -658,6 +659,19 @@ impl Database {
         row.as_ref().map(Self::map_model_row).transpose()
     }
 
+    /// List all installed models matching `task_type` newest first.
+    pub async fn list_models_by_task(&self, task_type: &str) -> Result<Vec<ModelRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+             FROM models WHERE task_type = ?1 ORDER BY created_at DESC",
+        )
+        .bind(task_type)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(Self::map_model_row).collect()
+    }
+
     /// Insert a model record (used by installers and tests).
     #[allow(clippy::too_many_arguments)]
     pub async fn insert_model(
@@ -805,6 +819,24 @@ impl Database {
         row.as_ref().map(Self::map_voice_row).transpose()
     }
 
+    /// Fetch a preset voice profile by owning model ID and model-side `preset_voice_id`.
+    pub async fn get_preset_voice_profile(
+        &self,
+        model_id: &str,
+        preset_voice_id: &str,
+    ) -> Result<Option<VoiceProfileRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT * FROM voice_profiles
+             WHERE voice_type = 'preset' AND source_model_id = ?1 AND preset_voice_id = ?2
+             LIMIT 1",
+        )
+        .bind(model_id)
+        .bind(preset_voice_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::map_voice_row).transpose()
+    }
+
     /// Fetch a cloned voice profile by exact name.
     pub async fn get_cloned_voice_by_name(&self, name: &str) -> Result<Option<VoiceProfileRow>, AppError> {
         let row = sqlx::query(
@@ -860,11 +892,7 @@ impl Database {
         let Some(existing) = self.get_voice_profile(voice_id).await? else {
             return Ok(None);
         };
-        let is_customized = if existing.voice_type == "preset" {
-            true
-        } else {
-            existing.is_customized
-        };
+        let is_customized = patch.is_customized.unwrap_or(existing.is_customized);
         sqlx::query(
             "UPDATE voice_profiles
              SET name = ?2, language = ?3, description = ?4, default_model_id = ?5,

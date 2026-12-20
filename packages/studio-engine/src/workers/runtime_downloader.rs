@@ -1,0 +1,600 @@
+//! On-demand downloader for dynamic `libonnxruntime` and `libespeak-ng` (+ `espeak-ng-data`).
+
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flate2::read::GzDecoder;
+use futures_util::StreamExt;
+use reqwest::header::USER_AGENT;
+use serde_json::Value;
+use tar::Archive;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+use zip::ZipArchive;
+
+use crate::config::Settings;
+use crate::error::AppError;
+use crate::workers::runtimes::{
+    resolve_espeak_ng_dylib, resolve_ort_dylib, verify_file_sha256,
+};
+
+const MAX_ORT_ARCHIVE_BYTES: u64 = 300 * 1024 * 1024;
+const MAX_ESPEAK_WHEEL_BYTES: u64 = 100 * 1024 * 1024;
+const ORT_FALLBACK_VERSION: &str = "1.22.0";
+
+const ESPEAK_LIB_FILENAMES: &[&str] = &[
+    "libespeak-ng.dylib",
+    "libespeak-ng.1.dylib",
+    "libespeak-ng.so",
+    "libespeak-ng.so.1",
+    "espeak-ng.dll",
+    "libespeak-ng.dll",
+];
+
+/// Thread-safe on-demand provisioner for native shared library runtimes.
+#[derive(Clone, Default)]
+pub struct RuntimeProvisioner {
+    ort_lock: Arc<Mutex<()>>,
+    espeak_lock: Arc<Mutex<()>>,
+}
+
+impl RuntimeProvisioner {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ensure a compatible `onnxruntime` shared library is available locally, downloading if absent.
+    pub async fn ensure_ort_dylib(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+    ) -> Result<PathBuf, AppError> {
+        if let Some(found) = resolve_ort_dylib(settings) {
+            return Ok(found);
+        }
+        let _guard = self.ort_lock.lock().await;
+        if let Some(found) = resolve_ort_dylib(settings) {
+            return Ok(found);
+        }
+        if runtime_downloads_disabled() {
+            return Err(AppError::Internal(
+                "ONNX Runtime shared library not found and runtime auto-download is disabled".into(),
+            ));
+        }
+
+        let (url, expected_sha, is_zip) = resolve_ort_download_spec(client).await?;
+        let target_dir = settings.runtimes_dir().join("onnxruntime");
+        fs::create_dir_all(&target_dir)?;
+
+        let id = &Uuid::new_v4().simple().to_string()[..8];
+        let ext = if is_zip { "zip" } else { "tgz" };
+        let part_path = target_dir.join(format!(".dl_{id}.{ext}.part"));
+        let stage_dir = target_dir.join(format!(".stage_{id}"));
+
+        let result = async {
+            download_to_part(
+                client,
+                &url,
+                &part_path,
+                MAX_ORT_ARCHIVE_BYTES,
+                expected_sha.as_deref(),
+            )
+            .await?;
+            fs::create_dir_all(&stage_dir)?;
+            let extracted = if is_zip {
+                extract_ort_from_zip(&part_path, &stage_dir)?
+            } else {
+                extract_ort_from_tgz(&part_path, &stage_dir)?
+            };
+            if extracted == 0 {
+                return Err(AppError::Internal(format!(
+                    "No ONNX Runtime shared library found inside downloaded archive {url}"
+                )));
+            }
+            move_dir_entries(&stage_dir, &target_dir)?;
+            resolve_ort_dylib(settings).ok_or_else(|| {
+                AppError::Internal(
+                    "ONNX Runtime extracted successfully but shared library could not be resolved"
+                        .into(),
+                )
+            })
+        }
+        .await;
+
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_dir_all(&stage_dir);
+        result
+    }
+
+    /// Ensure `libespeak-ng` and `espeak-ng-data` are available locally, downloading if absent.
+    pub async fn ensure_espeak_ng_runtime(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+    ) -> Result<(PathBuf, Option<PathBuf>), AppError> {
+        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings) {
+            return Ok((lib, data));
+        }
+        let _guard = self.espeak_lock.lock().await;
+        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings) {
+            return Ok((lib, data));
+        }
+        if runtime_downloads_disabled() {
+            return Err(AppError::Internal(
+                "libespeak-ng not found and runtime auto-download is disabled".into(),
+            ));
+        }
+
+        let (url, expected_sha) = resolve_espeak_download_spec(client).await?;
+        let target_dir = settings.runtimes_dir().join("espeak-ng");
+        fs::create_dir_all(&target_dir)?;
+
+        let id = &Uuid::new_v4().simple().to_string()[..8];
+        let part_path = target_dir.join(format!(".dl_{id}.whl.part"));
+        let stage_dir = target_dir.join(format!(".stage_{id}"));
+
+        let result = async {
+            download_to_part(
+                client,
+                &url,
+                &part_path,
+                MAX_ESPEAK_WHEEL_BYTES,
+                expected_sha.as_deref(),
+            )
+            .await?;
+            fs::create_dir_all(&stage_dir)?;
+            let (has_lib, has_data) = extract_espeak_from_wheel(&part_path, &stage_dir)?;
+            if !has_lib || !has_data {
+                return Err(AppError::Internal(format!(
+                    "Downloaded espeakng-loader wheel missing library ({has_lib}) or espeak-ng-data ({has_data})"
+                )));
+            }
+            move_dir_entries(&stage_dir, &target_dir)?;
+            let (lib_opt, data_opt) = resolve_espeak_ng_dylib(settings);
+            let lib = lib_opt.ok_or_else(|| {
+                AppError::Internal(
+                    "espeak-ng runtime extracted successfully but library could not be resolved"
+                        .into(),
+                )
+            })?;
+            Ok((lib, data_opt))
+        }
+        .await;
+
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_dir_all(&stage_dir);
+        result
+    }
+}
+
+fn runtime_downloads_disabled() -> bool {
+    env::var("VOICE_STUDIO_DISABLE_RUNTIME_DOWNLOAD")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn safe_rel_path(raw: &Path) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in raw.components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!clean.as_os_str().is_empty()).then_some(clean)
+}
+
+fn is_ort_library_filename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("onnxruntime")
+        && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
+}
+
+fn is_zip_symlink(unix_mode: Option<u32>) -> bool {
+    unix_mode.is_some_and(|m| (m & 0o170_000) == 0o120_000)
+}
+
+#[cfg(unix)]
+fn set_shared_lib_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let low = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if (low.ends_with(".dylib") || low.contains(".so"))
+        && let Ok(meta) = fs::metadata(path)
+    {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(unix))]
+fn set_shared_lib_executable(_path: &Path) {}
+
+fn extract_ort_from_tgz(archive_path: &Path, stage_dir: &Path) -> Result<usize, AppError> {
+    let file = File::open(archive_path)?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = Archive::new(decoder);
+    let mut count = 0usize;
+
+    let entries = archive
+        .entries()
+        .map_err(|e| AppError::Internal(format!("Failed to read ORT tgz archive: {e}")))?;
+    for entry_res in entries {
+        let mut entry = entry_res
+            .map_err(|e| AppError::Internal(format!("Corrupt ORT tgz entry: {e}")))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .map_err(|e| AppError::Internal(format!("Invalid ORT tgz entry path: {e}")))?;
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if !is_ort_library_filename(&fname) {
+            continue;
+        }
+        let dst = stage_dir.join(&fname);
+        let mut out = File::create(&dst)?;
+        io::copy(&mut entry, &mut out)?;
+        drop(out);
+        set_shared_lib_executable(&dst);
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn extract_ort_from_zip(archive_path: &Path, stage_dir: &Path) -> Result<usize, AppError> {
+    let file = File::open(archive_path)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| AppError::Internal(format!("Failed to open ORT zip archive: {e}")))?;
+    let mut count = 0usize;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Internal(format!("Corrupt ORT zip entry: {e}")))?;
+        if entry.is_dir() || is_zip_symlink(entry.unix_mode()) {
+            continue;
+        }
+        let name = entry
+            .name()
+            .map_err(|e| AppError::Internal(format!("Invalid ORT zip entry name: {e}")))?
+            .into_owned();
+        let Some(fname) = Path::new(&name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if !is_ort_library_filename(&fname) {
+            continue;
+        }
+        let dst = stage_dir.join(&fname);
+        let mut out = File::create(&dst)?;
+        io::copy(&mut entry, &mut out)?;
+        drop(out);
+        set_shared_lib_executable(&dst);
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn extract_espeak_from_wheel(
+    wheel_path: &Path,
+    stage_dir: &Path,
+) -> Result<(bool, bool), AppError> {
+    let file = File::open(wheel_path)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| AppError::Internal(format!("Failed to open espeakng-loader wheel: {e}")))?;
+    let mut has_lib = false;
+    let mut has_data = false;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Internal(format!("Corrupt wheel entry: {e}")))?;
+        if entry.is_dir() || is_zip_symlink(entry.unix_mode()) {
+            continue;
+        }
+        let raw_name = entry
+            .name()
+            .map_err(|e| AppError::Internal(format!("Invalid wheel entry name: {e}")))?
+            .into_owned();
+        let normalized = raw_name.replace('\\', "/");
+
+        if let Some(marker_idx) = normalized.find("espeak-ng-data/") {
+            let tail = &normalized[marker_idx + "espeak-ng-data/".len()..];
+            if tail.is_empty() {
+                continue;
+            }
+            let rel = safe_rel_path(Path::new(tail)).ok_or_else(|| {
+                AppError::Internal(format!(
+                    "Unsafe path traversal entry in espeak-ng wheel: {raw_name}"
+                ))
+            })?;
+            let dst = stage_dir.join("espeak-ng-data").join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = File::create(&dst)?;
+            io::copy(&mut entry, &mut out)?;
+            has_data = true;
+            continue;
+        }
+
+        let Some(fname) = Path::new(&normalized)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if ESPEAK_LIB_FILENAMES
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(&fname))
+        {
+            let dst = stage_dir.join(&fname);
+            let mut out = File::create(&dst)?;
+            io::copy(&mut entry, &mut out)?;
+            drop(out);
+            set_shared_lib_executable(&dst);
+            has_lib = true;
+        }
+    }
+    Ok((has_lib, has_data))
+}
+
+fn move_dir_entries(src_dir: &Path, dst_dir: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(dst_dir)?;
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = dst_dir.join(entry.file_name());
+        if src.is_dir() {
+            if dst.exists() {
+                fs::remove_dir_all(&dst)?;
+            }
+            fs::rename(&src, &dst)?;
+        } else {
+            if dst.exists() {
+                let _ = fs::remove_file(&dst);
+            }
+            fs::rename(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+async fn download_to_part(
+    client: &reqwest::Client,
+    url: &str,
+    part_path: &Path,
+    max_bytes: u64,
+    expected_sha256: Option<&str>,
+) -> Result<(), AppError> {
+    let resp = client
+        .get(url)
+        .header(USER_AGENT, "voice-studio-engine")
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Runtime download failed ({url}): {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "Runtime download returned HTTP {} for {url}",
+            resp.status()
+        )));
+    }
+    if let Some(len) = resp.content_length()
+        && len > max_bytes
+    {
+        return Err(AppError::Internal(format!(
+            "Runtime archive exceeds maximum allowed size ({len} > {max_bytes} bytes)"
+        )));
+    }
+
+    let mut file = File::create(part_path)?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0_u64;
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res
+            .map_err(|e| AppError::Internal(format!("Runtime stream error ({url}): {e}")))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > max_bytes {
+            drop(file);
+            let _ = fs::remove_file(part_path);
+            return Err(AppError::Internal(format!(
+                "Runtime archive exceeded maximum allowed size ({max_bytes} bytes)"
+            )));
+        }
+        if let Err(err) = file.write_all(&chunk) {
+            drop(file);
+            let _ = fs::remove_file(part_path);
+            return Err(err.into());
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    if let Some(expected) = expected_sha256
+        && !expected.trim().is_empty()
+        && !verify_file_sha256(part_path, expected)
+    {
+        let _ = fs::remove_file(part_path);
+        return Err(AppError::Internal(format!(
+            "SHA-256 verification failed for downloaded runtime {url}"
+        )));
+    }
+    Ok(())
+}
+
+fn host_ort_patterns() -> Result<(&'static [&'static str], bool, &'static str), AppError> {
+    let os = env::consts::OS;
+    let arch = env::consts::ARCH;
+    match (os, arch) {
+        ("macos", "aarch64") => Ok((
+            &["onnxruntime-osx-arm64-", "onnxruntime-osx-universal2-"],
+            false,
+            "osx-arm64",
+        )),
+        ("macos", "x86_64") => Ok((
+            &["onnxruntime-osx-x86_64-", "onnxruntime-osx-universal2-"],
+            false,
+            "osx-x86_64",
+        )),
+        ("windows", "x86_64") => Ok((&["onnxruntime-win-x64-"], true, "win-x64")),
+        ("linux", "x86_64") => Ok((&["onnxruntime-linux-x64-"], false, "linux-x64")),
+        ("linux", "aarch64") => Ok((&["onnxruntime-linux-aarch64-"], false, "linux-aarch64")),
+        _ => Err(AppError::Internal(format!(
+            "No automatic ONNX Runtime download mapping for {os}/{arch}"
+        ))),
+    }
+}
+
+async fn resolve_ort_download_spec(
+    client: &reqwest::Client,
+) -> Result<(String, Option<String>, bool), AppError> {
+    if let Some(url) = env_non_empty("VOICE_STUDIO_ORT_ARCHIVE_URL") {
+        let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+        let sha = env_non_empty("VOICE_STUDIO_ORT_ARCHIVE_SHA256");
+        return Ok((url, sha, is_zip));
+    }
+
+    let (prefixes, is_zip, fallback_plat) = host_ort_patterns()?;
+    let ext = if is_zip { ".zip" } else { ".tgz" };
+    if let Ok(resp) = client
+        .get("https://api.github.com/repos/microsoft/onnxruntime/releases/latest")
+        .header(USER_AGENT, "voice-studio-engine")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(json) = resp.json::<Value>().await
+        && let Some(assets) = json.get("assets").and_then(Value::as_array)
+    {
+        for prefix in prefixes {
+            if let Some(asset) = assets.iter().find(|a| {
+                let name = a
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                name.starts_with(prefix)
+                    && name.ends_with(ext)
+                    && !name.contains("-gpu")
+                    && !name.contains("-training")
+                    && !name.contains("-static")
+                    && !name.contains("-directml")
+                    && !name.ends_with(".sha256")
+                    && !name.ends_with(".asc")
+            }) && let Some(url) = asset.get("browser_download_url").and_then(Value::as_str)
+            {
+                let sha = asset
+                    .get("digest")
+                    .and_then(Value::as_str)
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .map(str::to_string);
+                return Ok((url.to_string(), sha, is_zip));
+            }
+        }
+    }
+
+    let fallback_url = format!(
+        "https://github.com/microsoft/onnxruntime/releases/download/v{ORT_FALLBACK_VERSION}/onnxruntime-{fallback_plat}-{ORT_FALLBACK_VERSION}{ext}"
+    );
+    Ok((fallback_url, None, is_zip))
+}
+
+fn espeak_wheel_matches_host(filename: &str) -> bool {
+    let low = filename.to_ascii_lowercase();
+    if !low.ends_with(".whl") {
+        return false;
+    }
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => {
+            low.contains("macosx") && (low.contains("arm64") || low.contains("universal2"))
+        }
+        ("macos", "x86_64") => {
+            low.contains("macosx") && (low.contains("x86_64") || low.contains("universal2"))
+        }
+        ("windows", "x86_64") => low.contains("win_amd64"),
+        ("windows", "aarch64") => low.contains("win_arm64"),
+        ("linux", "x86_64") => low.contains("linux") && low.contains("x86_64"),
+        ("linux", "aarch64") => low.contains("linux") && low.contains("aarch64"),
+        _ => false,
+    }
+}
+
+async fn resolve_espeak_download_spec(
+    client: &reqwest::Client,
+) -> Result<(String, Option<String>), AppError> {
+    if let Some(url) = env_non_empty("VOICE_STUDIO_ESPEAK_WHEEL_URL") {
+        let sha = env_non_empty("VOICE_STUDIO_ESPEAK_WHEEL_SHA256");
+        return Ok((url, sha));
+    }
+
+    let resp = client
+        .get("https://pypi.org/pypi/espeakng-loader/json")
+        .header(USER_AGENT, "voice-studio-engine")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to query PyPI for espeakng-loader: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "PyPI espeakng-loader lookup returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let meta: Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("Invalid PyPI JSON for espeakng-loader: {e}")))?;
+    let urls = meta
+        .get("urls")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::Internal("PyPI espeakng-loader metadata missing urls[]".into()))?;
+    let item = urls
+        .iter()
+        .find(|u| {
+            u.get("packagetype").and_then(Value::as_str) == Some("bdist_wheel")
+                && u.get("filename")
+                    .and_then(Value::as_str)
+                    .is_some_and(espeak_wheel_matches_host)
+        })
+        .ok_or_else(|| {
+            AppError::Internal(format!(
+                "No compatible espeakng-loader wheel found for {}/{}",
+                env::consts::OS,
+                env::consts::ARCH
+            ))
+        })?;
+    let url = item
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::Internal("Selected espeakng-loader wheel missing url".into()))?;
+    let sha = item
+        .get("digests")
+        .and_then(|d| d.get("sha256"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((url.to_string(), sha))
+}

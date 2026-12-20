@@ -12,7 +12,7 @@ use crate::hardware::HardwareProfile;
 use crate::hf::downloader::DownloadRegistry;
 use crate::queue::PriorityJobQueue;
 use crate::security::SecurityState;
-use crate::workers::{EnvProvisioner, ModelPool};
+use crate::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner};
 
 /// Shared state injected into all Axum HTTP route handlers.
 pub struct AppState {
@@ -25,6 +25,7 @@ pub struct AppState {
     pub queue: PriorityJobQueue,
     pub pool: ModelPool,
     pub provisioner: EnvProvisioner,
+    pub runtime_provisioner: RuntimeProvisioner,
     pub downloads: DownloadRegistry,
     pub http_client: reqwest::Client,
     pub shutdown: Arc<Notify>,

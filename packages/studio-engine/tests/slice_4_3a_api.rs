@@ -19,7 +19,7 @@ use studio_engine::hf::downloader::DownloadRegistry;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
-use studio_engine::workers::{EnvProvisioner, ModelPool, SlotMode};
+use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
 use tokio::sync::{Notify, RwLock};
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
@@ -123,6 +123,7 @@ async fn make_state() -> (tempfile::TempDir, Arc<AppState>) {
         queue,
         pool,
         provisioner: EnvProvisioner::new(),
+        runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::new(),
         shutdown: Arc::new(Notify::new()),

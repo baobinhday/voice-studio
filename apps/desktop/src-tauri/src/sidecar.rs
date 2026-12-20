@@ -246,11 +246,14 @@ impl BackendState {
         let bin_name = exe_filename("voice-studio-engine");
         if let Some(dir) = engine_dir {
             for ancestor in dir.ancestors().take(4) {
-                let release_cand = ancestor
-                    .join("packages/studio-engine/target/release")
-                    .join(&bin_name);
-                if release_cand.is_file() {
-                    return Some(release_cand);
+                for profile in ["release", "debug"] {
+                    let cand = ancestor
+                        .join("packages/studio-engine/target")
+                        .join(profile)
+                        .join(&bin_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
                 }
             }
         }
@@ -261,6 +264,53 @@ impl BackendState {
         let exe = std::env::current_exe().ok();
         let res_dir = self.current_resource_dir();
         Self::resolve_rust_engine_bin_from(engine_dir, exe.as_deref(), res_dir.as_deref())
+    }
+
+    /// Locate the directory holding compiled `vs-worker-*` binaries (env, bundled, or dev workspace).
+    fn resolve_native_workers_dir_from(
+        engine_dir: Option<&Path>,
+        exe: Option<&Path>,
+        resource_dir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if let Some(explicit) = std::env::var_os("VOICE_STUDIO_NATIVE_WORKERS_DIR")
+            && !explicit.is_empty()
+        {
+            let p = PathBuf::from(explicit);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        if let Some(bundled_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
+            .iter()
+            .find_map(|name| Self::resolve_bundled_bin_from(name, exe, resource_dir))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            return Some(bundled_dir);
+        }
+        if let Some(dir) = engine_dir {
+            let worker_bins = [
+                exe_filename("vs-worker-onnx"),
+                exe_filename("vs-worker-whisper"),
+                exe_filename("vs-worker-gguf"),
+            ];
+            for ancestor in dir.ancestors().take(4) {
+                for profile in ["release", "debug"] {
+                    let cand_dir = ancestor
+                        .join("packages/native-worker/target")
+                        .join(profile);
+                    if worker_bins.iter().any(|name| cand_dir.join(name).is_file()) {
+                        return Some(cand_dir);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_native_workers_dir(&self, engine_dir: Option<&Path>) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok();
+        let res_dir = self.current_resource_dir();
+        Self::resolve_native_workers_dir_from(engine_dir, exe.as_deref(), res_dir.as_deref())
     }
 
     /// Locate `uv` binary from env override, bundled sidecar, or standard installation paths.
@@ -645,11 +695,7 @@ impl BackendState {
         if let Some(bundled_ffprobe) = self.resolve_bundled_bin("voice-studio-ffprobe") {
             cmd.env("VOICE_STUDIO_FFPROBE_BIN", bundled_ffprobe);
         }
-        if let Some(native_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
-            .iter()
-            .find_map(|name| self.resolve_bundled_bin(name))
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-        {
+        if let Some(native_dir) = self.resolve_native_workers_dir(engine_dir.as_deref()) {
             cmd.env("VOICE_STUDIO_NATIVE_WORKERS_DIR", native_dir);
         }
         if let Some(ref sdk) = sdk_dir {
@@ -875,6 +921,72 @@ mod tests {
             assert!(found.is_none());
         } else {
             assert_eq!(found, Some(fake_bin));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn resolves_native_workers_dir_from_workspace_engine_dir() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "voice_studio_workers_rel_test_{}",
+            std::process::id()
+        ));
+        let engine_dir = temp_root.join("services/engine");
+        let workers_dir = temp_root.join("packages/native-worker/target/release");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::create_dir_all(&workers_dir).unwrap();
+        std::fs::write(
+            workers_dir.join(super::exe_filename("vs-worker-onnx")),
+            b"stub",
+        )
+        .unwrap();
+
+        let found = BackendState::resolve_native_workers_dir_from(Some(&engine_dir), None, None);
+        if std::env::var_os("VOICE_STUDIO_NATIVE_WORKERS_DIR").is_none() {
+            assert_eq!(found, Some(workers_dir));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn falls_back_to_debug_native_workers_and_engine_when_release_missing() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "voice_studio_debug_fallback_test_{}",
+            std::process::id()
+        ));
+        let engine_dir = temp_root.join("services/engine");
+        let studio_debug = temp_root.join("packages/studio-engine/target/debug");
+        let workers_debug = temp_root.join("packages/native-worker/target/debug");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::create_dir_all(&studio_debug).unwrap();
+        std::fs::create_dir_all(&workers_debug).unwrap();
+
+        let fake_engine = studio_debug.join(super::exe_filename("voice-studio-engine"));
+        std::fs::write(&fake_engine, b"stub").unwrap();
+        std::fs::write(
+            workers_debug.join(super::exe_filename("vs-worker-gguf")),
+            b"stub",
+        )
+        .unwrap();
+
+        let found_engine =
+            BackendState::resolve_rust_engine_bin_from(Some(&engine_dir), None, None);
+        if std::env::var("VOICE_STUDIO_ENGINE_BACKEND")
+            .ok()
+            .is_none_or(|v| !v.eq_ignore_ascii_case("python"))
+            && std::env::var_os("VOICE_STUDIO_ENGINE_BIN").is_none()
+        {
+            assert_eq!(found_engine, Some(fake_engine));
+        }
+
+        let found_workers =
+            BackendState::resolve_native_workers_dir_from(Some(&engine_dir), None, None);
+        if std::env::var_os("VOICE_STUDIO_NATIVE_WORKERS_DIR").is_none() {
+            assert_eq!(found_workers, Some(workers_debug));
         }
 
         let _ = std::fs::remove_dir_all(&temp_root);

@@ -186,7 +186,7 @@ fn resolve_engine_dir() -> Option<PathBuf> {
         .find(|p| p.join("pyproject.toml").is_file())
 }
 
-fn resolve_venv_python(venv_dir: &PathBuf) -> Option<PathBuf> {
+fn resolve_venv_python(venv_dir: &std::path::Path) -> Option<PathBuf> {
     let candidates = [
         venv_dir.join("bin/python"),
         venv_dir.join("Scripts/python.exe"),
@@ -242,11 +242,50 @@ fn resolve_rust_engine_bin(engine_dir: Option<&std::path::Path>) -> Option<PathB
     let bin_name = exe_filename("voice-studio-engine");
     if let Some(dir) = engine_dir {
         for ancestor in dir.ancestors().take(4) {
-            let cand = ancestor
-                .join("packages/studio-engine/target/release")
-                .join(&bin_name);
-            if cand.is_file() {
-                return Some(cand);
+            for profile in ["release", "debug"] {
+                let cand = ancestor
+                    .join("packages/studio-engine/target")
+                    .join(profile)
+                    .join(&bin_name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_native_workers_dir(engine_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("VOICE_STUDIO_NATIVE_WORKERS_DIR")
+        && !explicit.is_empty()
+    {
+        let p = PathBuf::from(explicit);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Some(bundled_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
+        .iter()
+        .find_map(|name| resolve_bundled_bin(name))
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    {
+        return Some(bundled_dir);
+    }
+    if let Some(dir) = engine_dir {
+        let worker_bins = [
+            exe_filename("vs-worker-onnx"),
+            exe_filename("vs-worker-whisper"),
+            exe_filename("vs-worker-gguf"),
+        ];
+        for ancestor in dir.ancestors().take(4) {
+            for profile in ["release", "debug"] {
+                let cand_dir = ancestor
+                    .join("packages/native-worker/target")
+                    .join(profile);
+                if worker_bins.iter().any(|name| cand_dir.join(name).is_file()) {
+                    return Some(cand_dir);
+                }
             }
         }
     }
@@ -276,7 +315,7 @@ pub async fn ensure_engine_running(client: &reqwest::Client, base_url: &str) -> 
         }
         c
     } else {
-        let py_dir = engine_dir.context("services/engine directory not found")?;
+        let py_dir = engine_dir.clone().context("services/engine directory not found")?;
         let prebuilt_python = resolve_venv_python(&py_dir.join(".venv")).or_else(|| {
             data_dir
                 .as_ref()
@@ -327,11 +366,7 @@ pub async fn ensure_engine_running(client: &reqwest::Client, base_url: &str) -> 
     if let Some(bundled_ffprobe) = resolve_bundled_bin("voice-studio-ffprobe") {
         cmd.env("VOICE_STUDIO_FFPROBE_BIN", bundled_ffprobe);
     }
-    if let Some(native_dir) = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"]
-        .iter()
-        .find_map(|name| resolve_bundled_bin(name))
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-    {
+    if let Some(native_dir) = resolve_native_workers_dir(engine_dir.as_deref()) {
         cmd.env("VOICE_STUDIO_NATIVE_WORKERS_DIR", native_dir);
     }
     if let Some(ref sdk) = sdk_dir {

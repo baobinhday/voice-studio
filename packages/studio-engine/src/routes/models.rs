@@ -1,29 +1,59 @@
-//! Installed model management routes (`/api/v1/models`).
+//! Installed model management and preset voice routes (`/api/v1/models`).
 
+use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::routing::{delete, get, post};
+use axum::http::{StatusCode, header};
+use axum::response::Response;
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use crate::db::{NewVoiceProfile, VoiceProfilePatch};
 use crate::error::AppError;
 use crate::hf::catalog::{
     compute_model_dependents, get_model_capabilities, get_model_estimated_ram_bytes,
     get_model_requires_tasks,
 };
-use crate::inference::{acquire_driver_worker, resolve_driver};
+use crate::inference::{
+    SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
+};
+use crate::media::wav_meta;
+use crate::model_voices::{
+    cleanup_model_preview_cache, discover_model_voices, find_bundled_voice_sample,
+    is_valid_preview_cache_key, is_vietnamese_model_hint, percent_encode_query,
+    preview_sample_text, serialize_model_preset_item, sync_model_preset_voices,
+    validate_voice_meta_fields, voice_preview_cache_dir, voice_preview_cache_key,
+};
 use crate::state::AppState;
 use crate::workers::load_driver_registry;
 
-/// Register installed model listing, loading, preset inspection, and deletion routes.
+/// Register installed model listing, loading, preset inspection/preview, and deletion routes.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/models", get(list_models))
+        .route(
+            "/api/v1/models/voice-previews/{cache_key}",
+            get(serve_model_voice_preview),
+        )
         .route("/api/v1/models/{model_id}/load", post(load_model))
         .route("/api/v1/models/{model_id}/voices", get(list_model_voices))
+        .route(
+            "/api/v1/models/{model_id}/voices/meta",
+            patch(patch_model_voice_meta),
+        )
+        .route(
+            "/api/v1/models/{model_id}/voices/bundled",
+            get(serve_bundled_voice_sample),
+        )
+        .route(
+            "/api/v1/models/{model_id}/voices/preview",
+            post(preview_model_preset_voice),
+        )
         .route("/api/v1/models/{model_id}", delete(delete_model))
 }
 
@@ -31,6 +61,37 @@ pub fn router() -> Router<Arc<AppState>> {
 struct LoadQuery {
     #[serde(rename = "async", default)]
     is_async: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct BundledVoiceQuery {
+    voice_id: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ModelVoicePreviewRequest {
+    #[serde(default = "default_voice_id")]
+    voice_id: String,
+    language: Option<String>,
+}
+
+fn default_voice_id() -> String {
+    "__default__".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelVoiceMetaPatchRequest {
+    voice_id: String,
+    name: Option<String>,
+    gender: Option<String>,
+    age: Option<String>,
+    accent: Option<String>,
+    style: Option<String>,
+    language: Option<String>,
+    description: Option<String>,
+    favorite: Option<bool>,
+    #[serde(default)]
+    reset_meta: bool,
 }
 
 async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
@@ -112,6 +173,10 @@ async fn load_model(
                     let _ = acquire_driver_worker(&st, &model, &driver, &task_type)
                         .await
                         .map_err(|e| e.to_string())?;
+                    if task_type == "tts" {
+                        let cfg = st.settings.read().await.clone();
+                        let _ = sync_model_preset_voices(&st.db, &model, &cfg, Some(&st.pool)).await;
+                    }
                     let pool = st.pool.status().await;
                     Ok(json!({ "loaded": true, "model_id": mid, "pool": pool }))
                 },
@@ -126,12 +191,44 @@ async fn load_model(
     }
 
     let _ = acquire_driver_worker(&state, &model, &driver, &model.task_type).await?;
+    if model.task_type == "tts" {
+        let cfg = state.settings.read().await.clone();
+        let _ = sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await;
+    }
     let pool = state.pool.status().await;
     Ok(Json(json!({
         "loaded": true,
         "model_id": model.id,
         "pool": pool,
     })))
+}
+
+async fn serve_model_voice_preview(
+    AxumPath(cache_key): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, AppError> {
+    if !is_valid_preview_cache_key(&cache_key) {
+        return Err(AppError::BadRequest(
+            "Invalid voice preview cache key".into(),
+        ));
+    }
+    let cfg = state.settings.read().await.clone();
+    let cache_root = voice_preview_cache_dir(&cfg)
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Voice preview not found".into()))?;
+    let target = cache_root
+        .join(format!("{cache_key}.wav"))
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Voice preview not found".into()))?;
+    if target.parent() != Some(cache_root.as_path()) || !target.is_file() {
+        return Err(AppError::NotFound("Voice preview not found".into()));
+    }
+    let bytes = fs::read(&target)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 async fn list_model_voices(
@@ -143,57 +240,323 @@ async fn list_model_voices(
         .get_model(&model_id)
         .await?
         .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+    let (source, synced) =
+        sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await?;
+    let voices: Vec<Value> = synced
+        .iter()
+        .map(|row| serialize_model_preset_item(row, &model, &cfg))
+        .collect();
+    Ok(Json(json!({
+        "model_id": model.id,
+        "hf_repo_id": model.hf_repo_id,
+        "driver_id": model.driver_id,
+        "source": source,
+        "voices": voices,
+    })))
+}
 
-    let db_presets = state
-        .db
-        .list_voice_profiles(Some("preset"), Some(&model.id))
-        .await?;
-    if !db_presets.is_empty() {
-        let voices: Vec<Value> = db_presets
-            .into_iter()
-            .map(|p| {
-                let tags: Value = serde_json::from_str(&p.tags_json).unwrap_or_else(|_| json!([]));
-                json!({
-                    "id": p.preset_voice_id.as_deref().unwrap_or(&p.id),
-                    "profile_id": p.id,
-                    "name": p.name,
-                    "description": p.description,
-                    "language": p.language,
-                    "gender": p.gender,
-                    "age": p.age,
-                    "accent": p.accent,
-                    "style": p.style,
-                    "tags": tags,
-                    "favorite": p.favorite,
-                    "is_default": p.is_default,
-                })
-            })
-            .collect();
-        return Ok(Json(json!({ "voices": voices })));
+async fn patch_model_voice_meta(
+    AxumPath(model_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ModelVoiceMetaPatchRequest>,
+) -> Result<Json<Value>, AppError> {
+    let raw_vid = payload.voice_id.trim();
+    if raw_vid.is_empty() || raw_vid.len() > 255 {
+        return Err(AppError::BadRequest(
+            "voice_id must be between 1 and 255 characters".into(),
+        ));
     }
+    let validated = validate_voice_meta_fields(
+        payload.name.as_deref(),
+        payload.gender.as_deref(),
+        payload.age.as_deref(),
+        payload.accent.as_deref(),
+        payload.style.as_deref(),
+        payload.language.as_deref(),
+        payload.description.as_deref(),
+    )?;
 
-    if let Some(worker) = state.pool.get_loaded_worker(&model.id).await
-        && let Ok(res) = worker
-            .call("list_voices", json!({}), Duration::from_secs(15), None)
-            .await
+    let model = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+    let (_, synced) = sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await?;
+
+    let target = match synced
+        .into_iter()
+        .find(|r| r.preset_voice_id.as_deref() == Some(raw_vid))
     {
+        Some(row) => row,
+        None => {
+            state
+                .db
+                .create_voice_profile(NewVoiceProfile {
+                    voice_type: "preset",
+                    source_model_id: Some(&model.id),
+                    preset_voice_id: Some(raw_vid),
+                    name: raw_vid,
+                    language: "en",
+                    description: "",
+                    default_model_id: Some(&model.id),
+                    design_prompt: None,
+                    tags_json: "[]",
+                    gender: "",
+                    age: "",
+                    accent: "",
+                    style: "",
+                    favorite: false,
+                    is_default: false,
+                })
+                .await?
+        }
+    };
+
+    let patch = if payload.reset_meta {
+        let (_, defaults) = discover_model_voices(&model, &cfg, Some(&state.pool)).await;
+        if let Some(def) = defaults.into_iter().find(|v| v.id == raw_vid) {
+            VoiceProfilePatch {
+                name: Some(def.name),
+                gender: Some(def.gender),
+                age: Some(def.age),
+                accent: Some(def.accent),
+                style: Some(def.style),
+                language: Some(def.language),
+                description: Some(def.description),
+                favorite: payload.favorite,
+                is_customized: Some(false),
+                ..Default::default()
+            }
+        } else {
+            VoiceProfilePatch {
+                favorite: payload.favorite,
+                is_customized: Some(false),
+                ..Default::default()
+            }
+        }
+    } else {
+        let name_edit = validated.name.filter(|n| !n.is_empty());
+        let has_meta_edit = name_edit.is_some()
+            || validated.gender.is_some()
+            || validated.age.is_some()
+            || validated.accent.is_some()
+            || validated.style.is_some()
+            || validated.language.is_some()
+            || validated.description.is_some();
+        VoiceProfilePatch {
+            name: name_edit,
+            gender: validated.gender,
+            age: validated.age,
+            accent: validated.accent,
+            style: validated.style,
+            language: validated.language,
+            description: validated.description,
+            favorite: payload.favorite,
+            is_customized: if has_meta_edit { Some(true) } else { None },
+            ..Default::default()
+        }
+    };
+
+    let updated = state
+        .db
+        .update_voice_profile(&target.id, patch)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
+    Ok(Json(json!({
+        "voice": serialize_model_preset_item(&updated, &model, &cfg),
+    })))
+}
+
+async fn serve_bundled_voice_sample(
+    AxumPath(model_id): AxumPath<String>,
+    Query(query): Query<BundledVoiceQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, AppError> {
+    let model = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+    let sample_path = find_bundled_voice_sample(&model, &cfg, &query.voice_id)
+        .ok_or_else(|| AppError::NotFound("Bundled voice sample not found".into()))?;
+    let bytes = fs::read(&sample_path)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+async fn preview_model_preset_voice(
+    AxumPath(model_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ModelVoicePreviewRequest>,
+) -> Result<Json<Value>, AppError> {
+    let model = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+
+    let raw_vid = payload.voice_id.trim().to_string();
+    let is_default_voice = raw_vid.is_empty() || raw_vid == "__default__";
+
+    if !is_default_voice
+        && let Some(bundled) = find_bundled_voice_sample(&model, &cfg, &raw_vid)
+    {
+        let duration_sec = wav_meta(&bundled).map(|(_, d)| d).unwrap_or(0.0);
+        let encoded = percent_encode_query(&raw_vid);
         return Ok(Json(json!({
-            "voices": res.get("voices").cloned().unwrap_or_else(|| json!([])),
+            "audio_url": format!("/api/v1/models/{}/voices/bundled?voice_id={encoded}", model.id),
+            "cached": true,
+            "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
         })));
     }
-    Ok(Json(json!({ "voices": [] })))
+
+    let key_vid = if is_default_voice { "__default__" } else { &raw_vid };
+    let cache_key = voice_preview_cache_key(&model.hf_repo_id, Some(key_vid));
+    let cache_dir = voice_preview_cache_dir(&cfg);
+    fs::create_dir_all(&cache_dir)?;
+    let cache_path = cache_dir.join(format!("{cache_key}.wav"));
+    let audio_url = format!("/api/v1/models/voice-previews/{cache_key}");
+
+    if cache_path.is_file() && fs::metadata(&cache_path).is_ok_and(|m| m.len() > 44) {
+        let duration_sec = wav_meta(&cache_path).map(|(_, d)| d).unwrap_or(0.0);
+        return Ok(Json(json!({
+            "audio_url": audio_url,
+            "cached": true,
+            "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
+        })));
+    }
+
+    let mut resolved_lang = payload
+        .language
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if resolved_lang.is_empty() {
+        let (_, discovered) = discover_model_voices(&model, &cfg, Some(&state.pool)).await;
+        if !is_default_voice {
+            if let Some(m) = discovered.iter().find(|v| v.id == raw_vid) {
+                resolved_lang = m.language.clone();
+            }
+        } else if let Some(def) = discovered
+            .iter()
+            .find(|v| v.is_default)
+            .or_else(|| discovered.first())
+        {
+            resolved_lang = def.language.clone();
+        }
+    }
+    if resolved_lang.is_empty() {
+        resolved_lang = if is_vietnamese_model_hint(&model) {
+            "vi"
+        } else {
+            "en"
+        }
+        .to_string();
+    }
+
+    let sample_text = preview_sample_text(&resolved_lang).to_string();
+    let tmp_path = cache_dir.join(format!(
+        ".tmp_{cache_key}_{}.wav",
+        &Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let model_id_str = model.id.clone();
+    let voice_ref = if is_default_voice {
+        None
+    } else {
+        Some(format!("preset:{raw_vid}"))
+    };
+    let st = state.clone();
+    let dst = cache_path.clone();
+    let tmp_for_job = tmp_path.clone();
+    let (_, rx) = state
+        .queue
+        .submit(
+            "voice_preview",
+            1,
+            json!({ "model_id": model_id_str }),
+            move || async move {
+                let res = synthesize_to_wav_unlocked(
+                    st,
+                    SynthesizeWavParams {
+                        model_id_or_repo: Some(model_id_str),
+                        text: sample_text,
+                        voice_id_or_name: voice_ref,
+                        speed: 1.0,
+                        language: Some(resolved_lang),
+                        extra_params: json!({ "lock_default_voice": true }),
+                        output_path: tmp_for_job.clone(),
+                        record_history: false,
+                        job_id: None,
+                        report_progress: false,
+                        voice_anchor_path: None,
+                    },
+                )
+                .await;
+                match res {
+                    Ok(outcome) => {
+                        if let Err(err) = fs::rename(&tmp_for_job, &dst) {
+                            let _ = fs::remove_file(&tmp_for_job);
+                            return Err(format!("Failed to persist preview cache: {err}"));
+                        }
+                        Ok(json!({ "duration_sec": outcome.duration_sec }))
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&tmp_for_job);
+                        Err(err.to_string())
+                    }
+                }
+            },
+        )
+        .await;
+
+    let job_res = rx
+        .await
+        .map_err(|_| AppError::Internal("Voice preview job channel dropped".into()))?
+        .map_err(|msg| AppError::Internal(format!("Voice preview failed: {msg}")))?;
+    let duration_sec = job_res
+        .get("duration_sec")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+
+    Ok(Json(json!({
+        "audio_url": audio_url,
+        "cached": false,
+        "duration_sec": duration_sec,
+    })))
 }
 
 async fn delete_model(
     AxumPath(model_id): AxumPath<String>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    let existed = state.db.get_model(&model_id).await?.is_some();
-    if !existed {
-        return Err(AppError::NotFound("Model not found".into()));
-    }
+    let model = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let preset_vids: Vec<String> = state
+        .db
+        .list_voice_profiles(Some("preset"), Some(&model_id))
+        .await?
+        .into_iter()
+        .filter_map(|p| p.preset_voice_id)
+        .collect();
     let _ = state.pool.unload_model(&model_id).await;
     let deleted = state.db.delete_model(&model_id).await?;
+    let cfg = state.settings.read().await.clone();
+    cleanup_model_preview_cache(&state.db, &model, &cfg, &preset_vids).await;
     Ok(Json(json!({
         "deleted": deleted,
         "id": model_id,

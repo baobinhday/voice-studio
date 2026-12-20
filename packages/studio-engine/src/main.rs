@@ -15,7 +15,7 @@ use studio_engine::hf::downloader::DownloadRegistry;
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
-use studio_engine::workers::{EnvProvisioner, ModelPool, SlotMode};
+use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, RwLock};
 use tracing::{info, warn};
@@ -118,6 +118,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         queue,
         pool,
         provisioner: EnvProvisioner::new(),
+        runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client,
         shutdown: shutdown.clone(),

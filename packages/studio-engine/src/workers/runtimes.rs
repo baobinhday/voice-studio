@@ -174,7 +174,8 @@ fn exe_filename(stem: &str) -> String {
     }
 }
 
-/// Locate a compiled native worker binary from env override, configured dir, or `runtimes/bin`.
+/// Locate a compiled native worker binary from env override, configured dir, bundled sibling,
+/// `runtimes/bin`, or dev workspace target directories.
 #[must_use]
 pub fn resolve_native_binary(binary_name: &str, settings: &Settings) -> Option<PathBuf> {
     let raw_name = Path::new(binary_name)
@@ -200,18 +201,52 @@ pub fn resolve_native_binary(binary_name: &str, settings: &Settings) -> Option<P
             return Some(cand);
         }
     }
+    if let Ok(cur_exe) = env::current_exe()
+        && let Some(parent) = cur_exe.parent()
+    {
+        let sibling = parent.join(&exe);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
     let runtime_cand = settings.runtimes_dir().join("bin").join(&exe);
     if runtime_cand.is_file() {
         return Some(runtime_cand);
     }
-    let repo_release = PathBuf::from("packages/native-worker/target/release").join(&exe);
-    if repo_release.is_file() {
-        return Some(repo_release);
+    for ancestor in settings.drivers_dir.ancestors().take(4) {
+        for profile in ["release", "debug"] {
+            let cand = ancestor
+                .join("packages/native-worker/target")
+                .join(profile)
+                .join(&exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    for profile in ["release", "debug"] {
+        let repo_cand = PathBuf::from("packages/native-worker/target")
+            .join(profile)
+            .join(&exe);
+        if repo_cand.is_file() {
+            return Some(repo_cand);
+        }
     }
     None
 }
 
-/// Locate dynamic ONNX Runtime shared library from `ORT_DYLIB_PATH` or `runtimes/onnxruntime`.
+fn is_ort_lib_file(path: &Path) -> bool {
+    let low = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    low.contains("onnxruntime")
+        && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
+}
+
+/// Locate dynamic ONNX Runtime shared library from `ORT_DYLIB_PATH`, `runtimes/onnxruntime`,
+/// or next to the current executable.
 #[must_use]
 pub fn resolve_ort_dylib(settings: &Settings) -> Option<PathBuf> {
     if let Ok(explicit) = env::var("ORT_DYLIB_PATH") {
@@ -221,21 +256,51 @@ pub fn resolve_ort_dylib(settings: &Settings) -> Option<PathBuf> {
         }
     }
     let ort_dir = settings.runtimes_dir().join("onnxruntime");
-    if !ort_dir.is_dir() {
-        return None;
+    if ort_dir.is_dir() {
+        let mut files = Vec::new();
+        collect_files_bounded(&ort_dir, 0, &mut files);
+        files.sort();
+        if let Some(found) = files.into_iter().find(|p| is_ort_lib_file(p)) {
+            return Some(found);
+        }
     }
-    let mut files = Vec::new();
-    collect_files_bounded(&ort_dir, 0, &mut files);
-    files.sort();
-    files.into_iter().find(|p| {
-        let low = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        low.contains("onnxruntime")
-            && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
-    })
+    if let Ok(cur_exe) = env::current_exe()
+        && let Some(parent) = cur_exe.parent()
+    {
+        let mut files = Vec::new();
+        collect_files_bounded(parent, 0, &mut files);
+        files.sort();
+        if let Some(found) = files.into_iter().find(|p| is_ort_lib_file(p)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn standard_os_espeak_paths() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "/opt/homebrew/lib/libespeak-ng.dylib",
+            "/usr/local/lib/libespeak-ng.dylib",
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            r"C:\Program Files\eSpeak NG\libespeak-ng.dll",
+            r"C:\Program Files\eSpeak NG\espeak-ng.dll",
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        &[
+            "/usr/lib/x86_64-linux-gnu/libespeak-ng.so.1",
+            "/usr/lib/aarch64-linux-gnu/libespeak-ng.so.1",
+            "/usr/lib/libespeak-ng.so.1",
+            "/usr/lib64/libespeak-ng.so.1",
+        ]
+    }
 }
 
 /// Locate dynamic `libespeak-ng` shared library and optional `espeak-ng-data` parent dir.
@@ -277,6 +342,19 @@ pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<
             if cand.is_file() {
                 return (Some(cand), data_dir);
             }
+        }
+    }
+
+    for sys_path in standard_os_espeak_paths() {
+        let p = Path::new(sys_path);
+        if p.is_file() {
+            if data_dir.is_none()
+                && let Some(parent) = p.parent()
+                && parent.join("espeak-ng-data").is_dir()
+            {
+                data_dir = Some(parent.to_path_buf());
+            }
+            return (Some(p.to_path_buf()), data_dir);
         }
     }
     (None, data_dir)

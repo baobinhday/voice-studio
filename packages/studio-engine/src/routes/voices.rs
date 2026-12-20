@@ -1,5 +1,6 @@
 //! Voice profile and reference sample management routes (`/api/v1/voices`).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,9 +15,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::db::{NewVoiceProfile, VoiceProfilePatch, VoiceProfileRow};
+use crate::config::Settings;
+use crate::db::{ModelRow, NewVoiceProfile, VoiceProfilePatch, VoiceProfileRow};
 use crate::error::AppError;
 use crate::media::wav_meta;
+use crate::model_voices::{
+    compute_preset_preview_info, discover_model_voices, sync_model_preset_voices,
+    validate_voice_meta_fields,
+};
 use crate::state::AppState;
 
 /// Register voice profile, reference sample, and static sample serving routes.
@@ -81,6 +87,8 @@ struct UpdateVoiceRequest {
     style: Option<String>,
     favorite: Option<bool>,
     is_default: Option<bool>,
+    #[serde(default)]
+    reset_meta: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,7 +96,12 @@ struct UpdateSampleRequest {
     transcript: String,
 }
 
-async fn serialize_voice(state: &AppState, row: VoiceProfileRow) -> Result<Value, AppError> {
+async fn serialize_voice(
+    state: &AppState,
+    row: VoiceProfileRow,
+    models_by_id: &HashMap<String, ModelRow>,
+    cfg: &Settings,
+) -> Result<Value, AppError> {
     let samples = state.db.list_voice_samples(&row.id).await?;
     let sample_values: Vec<Value> = samples
         .into_iter()
@@ -109,8 +122,9 @@ async fn serialize_voice(state: &AppState, row: VoiceProfileRow) -> Result<Value
         })
         .collect();
     let tags: Value = serde_json::from_str(&row.tags_json).unwrap_or_else(|_| json!([]));
-    Ok(json!({
+    let mut payload = json!({
         "id": row.id,
+        "type": row.voice_type,
         "voice_type": row.voice_type,
         "source_model_id": row.source_model_id,
         "preset_voice_id": row.preset_voice_id,
@@ -129,20 +143,71 @@ async fn serialize_voice(state: &AppState, row: VoiceProfileRow) -> Result<Value
         "is_customized": row.is_customized,
         "created_at": row.created_at,
         "samples": sample_values,
-    }))
+    });
+    if row.voice_type == "preset"
+        && let Some(obj) = payload.as_object_mut()
+    {
+        let raw_vid = row.preset_voice_id.as_deref().unwrap_or("").trim();
+        let model_id = row
+            .source_model_id
+            .as_deref()
+            .or(row.default_model_id.as_deref());
+        let model_ref = model_id.and_then(|mid| models_by_id.get(mid));
+        let scoped_id = match (model_id, raw_vid.is_empty()) {
+            (Some(mid), false) => Some(format!("preset:{mid}:{raw_vid}")),
+            _ => None,
+        };
+        let (preview_url, preview_cached) = match (model_ref, raw_vid.is_empty()) {
+            (Some(m), false) => compute_preset_preview_info(m, cfg, raw_vid),
+            _ => (None, false),
+        };
+        obj.insert("model_id".to_string(), json!(model_id));
+        obj.insert("voice_id".to_string(), json!(raw_vid));
+        obj.insert("scoped_id".to_string(), json!(scoped_id));
+        obj.insert(
+            "hf_repo_id".to_string(),
+            json!(model_ref.map(|m| m.hf_repo_id.as_str())),
+        );
+        obj.insert(
+            "driver_id".to_string(),
+            json!(model_ref.map(|m| m.driver_id.as_str())),
+        );
+        obj.insert("preview_audio_url".to_string(), json!(preview_url));
+        obj.insert("preview_cached".to_string(), json!(preview_cached));
+    }
+    Ok(payload)
+}
+
+async fn load_models_map(state: &AppState) -> Result<HashMap<String, ModelRow>, AppError> {
+    let models = state.db.list_models().await?;
+    Ok(models.into_iter().map(|m| (m.id.clone(), m)).collect())
 }
 
 async fn list_voices(
     Query(query): Query<VoicesQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
+    let cfg = state.settings.read().await.clone();
+    if query.voice_type.as_deref() != Some("cloned") {
+        let tts_models = state.db.list_models_by_task("tts").await?;
+        for model in tts_models {
+            let existing = state
+                .db
+                .list_voice_profiles(Some("preset"), Some(&model.id))
+                .await?;
+            if existing.is_empty() {
+                let _ = sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await;
+            }
+        }
+    }
+    let models_by_id = load_models_map(&state).await?;
     let rows = state
         .db
         .list_voice_profiles(query.voice_type.as_deref(), query.model_id.as_deref())
         .await?;
     let mut voices = Vec::with_capacity(rows.len());
     for row in rows {
-        voices.push(serialize_voice(&state, row).await?);
+        voices.push(serialize_voice(&state, row, &models_by_id, &cfg).await?);
     }
     Ok(Json(json!({ "voices": voices })))
 }
@@ -176,7 +241,9 @@ async fn create_voice(
             is_default: false,
         })
         .await?;
-    Ok(Json(serialize_voice(&state, row).await?))
+    let cfg = state.settings.read().await.clone();
+    let models_by_id = load_models_map(&state).await?;
+    Ok(Json(serialize_voice(&state, row, &models_by_id, &cfg).await?))
 }
 
 async fn update_voice(
@@ -184,31 +251,103 @@ async fn update_voice(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateVoiceRequest>,
 ) -> Result<Json<Value>, AppError> {
+    let existing = state
+        .db
+        .get_voice_profile(&voice_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+    let models_by_id = load_models_map(&state).await?;
+
+    let validated = validate_voice_meta_fields(
+        payload.name.as_deref(),
+        payload.gender.as_deref(),
+        payload.age.as_deref(),
+        payload.accent.as_deref(),
+        payload.style.as_deref(),
+        payload.language.as_deref(),
+        payload.description.as_deref(),
+    )?;
     let tags_json = payload
         .tags
         .map(|t| serde_json::to_string(&t).unwrap_or_else(|_| "[]".to_string()));
-    let updated = state
-        .db
-        .update_voice_profile(
-            &voice_id,
+
+    let patch = if payload.reset_meta && existing.voice_type == "preset" {
+        let model_opt = existing
+            .source_model_id
+            .as_deref()
+            .and_then(|mid| models_by_id.get(mid));
+        let raw_vid = existing.preset_voice_id.as_deref().unwrap_or(&existing.id);
+        let default_opt = if let Some(model) = model_opt {
+            let (_, defaults) = discover_model_voices(model, &cfg, Some(&state.pool)).await;
+            defaults.into_iter().find(|v| v.id == raw_vid)
+        } else {
+            None
+        };
+        if let Some(def) = default_opt {
             VoiceProfilePatch {
-                name: payload.name.map(|s| s.trim().to_string()),
-                language: payload.language,
-                description: payload.description,
+                name: Some(def.name),
+                language: Some(def.language),
+                description: Some(def.description),
                 default_model_id: payload.default_model_id,
                 design_prompt: payload.design_prompt,
                 tags_json,
-                gender: payload.gender,
-                age: payload.age,
-                accent: payload.accent,
-                style: payload.style,
+                gender: Some(def.gender),
+                age: Some(def.age),
+                accent: Some(def.accent),
+                style: Some(def.style),
                 favorite: payload.favorite,
                 is_default: payload.is_default,
-            },
-        )
+                is_customized: Some(false),
+            }
+        } else {
+            VoiceProfilePatch {
+                default_model_id: payload.default_model_id,
+                design_prompt: payload.design_prompt,
+                tags_json,
+                favorite: payload.favorite,
+                is_default: payload.is_default,
+                is_customized: Some(false),
+                ..Default::default()
+            }
+        }
+    } else {
+        let name_edit = validated.name.filter(|n| !n.is_empty());
+        let has_meta_edit = name_edit.is_some()
+            || validated.language.is_some()
+            || validated.description.is_some()
+            || validated.gender.is_some()
+            || validated.age.is_some()
+            || validated.accent.is_some()
+            || validated.style.is_some();
+        let is_customized = if existing.voice_type == "preset" && has_meta_edit {
+            Some(true)
+        } else {
+            None
+        };
+        VoiceProfilePatch {
+            name: name_edit,
+            language: validated.language,
+            description: validated.description,
+            default_model_id: payload.default_model_id,
+            design_prompt: payload.design_prompt,
+            tags_json,
+            gender: validated.gender,
+            age: validated.age,
+            accent: validated.accent,
+            style: validated.style,
+            favorite: payload.favorite,
+            is_default: payload.is_default,
+            is_customized,
+        }
+    };
+
+    let updated = state
+        .db
+        .update_voice_profile(&voice_id, patch)
         .await?
         .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
-    Ok(Json(serialize_voice(&state, updated).await?))
+    Ok(Json(serialize_voice(&state, updated, &models_by_id, &cfg).await?))
 }
 
 async fn delete_voice(
