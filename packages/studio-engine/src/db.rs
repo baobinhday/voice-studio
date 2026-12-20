@@ -762,6 +762,23 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Count local generations and music tracks per `model_id`.
+    pub async fn get_model_usage_counts(&self) -> Result<HashMap<String, u64>, AppError> {
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        for sql in [
+            "SELECT model_id, COUNT(*) AS cnt FROM generations WHERE model_id IS NOT NULL GROUP BY model_id",
+            "SELECT model_id, COUNT(*) AS cnt FROM music_tracks WHERE model_id IS NOT NULL GROUP BY model_id",
+        ] {
+            let rows = sqlx::query(sql).fetch_all(&self.pool).await?;
+            for row in rows {
+                let model_id: String = row.try_get("model_id")?;
+                let cnt: i64 = row.try_get("cnt")?;
+                *counts.entry(model_id).or_insert(0) += cnt.max(0) as u64;
+            }
+        }
+        Ok(counts)
+    }
+
     /// List voice profiles filtered optionally by `voice_type` (`all|cloned|preset`) and `source_model_id`.
     pub async fn list_voice_profiles(
         &self,

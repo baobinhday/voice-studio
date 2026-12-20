@@ -471,3 +471,89 @@ async fn rest_and_mcp_expose_supported_expression_tags() {
     state.queue.stop().await;
     state.db.close().await;
 }
+
+#[tokio::test]
+async fn hf_catalog_includes_new_models_and_supports_usage_and_ram_sorting() {
+    unsafe {
+        std::env::set_var("VOICE_STUDIO_DISABLE_HF_METRICS", "1");
+    }
+    let (_tmp, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    let lux = state
+        .db
+        .insert_model(
+            "YatharthS/LuxTTS",
+            "main",
+            "tts",
+            "luxtts",
+            "/tmp/fake-luxtts",
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    state
+        .db
+        .insert_generation(Some(&lux.id), None, "one", "/tmp/1.wav", 24000, 1.0, "{}")
+        .await
+        .unwrap();
+    state
+        .db
+        .insert_generation(Some(&lux.id), None, "two", "/tmp/2.wav", 24000, 1.0, "{}")
+        .await
+        .unwrap();
+
+    let usage_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/hf/catalog?smooth_only=false&sort=usage")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage_resp.status(), StatusCode::OK);
+    let usage_json = read_json(usage_resp).await;
+    let items = usage_json["items"].as_array().unwrap();
+    for expected in [
+        "ResembleAI/chatterbox-turbo",
+        "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+        "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        "YatharthS/LuxTTS",
+    ] {
+        assert!(
+            items.iter().any(|it| it["repo_id"] == expected),
+            "missing catalog item {expected}"
+        );
+    }
+    assert_eq!(items[0]["repo_id"], "YatharthS/LuxTTS");
+    assert_eq!(items[0]["usage_count"], 2);
+    assert_eq!(items[0]["featured"], true);
+
+    let ram_resp = app
+        .oneshot(
+            Request::get("/api/v1/hf/catalog?smooth_only=false&sort=ram")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ram_resp.status(), StatusCode::OK);
+    let ram_json = read_json(ram_resp).await;
+    let ram_items = ram_json["items"].as_array().unwrap();
+    for pair in ram_items.windows(2) {
+        let a = pair[0]["estimated_ram_bytes"].as_u64().unwrap();
+        let b = pair[1]["estimated_ram_bytes"].as_u64().unwrap();
+        assert!(a <= b, "expected RAM ascending, got {a} > {b}");
+    }
+
+    unsafe {
+        std::env::remove_var("VOICE_STUDIO_DISABLE_HF_METRICS");
+    }
+    state.queue.stop().await;
+    state.db.close().await;
+}

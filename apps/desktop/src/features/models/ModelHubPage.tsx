@@ -224,6 +224,15 @@ function formatCatalogLang(tag: string, locale: Locale): string {
   return tag;
 }
 
+type CatalogSortOption = "recommended" | "downloads" | "usage" | "ram";
+
+function tierSortRank(tier: string): number {
+  if (tier === "optimal") return 0;
+  if (tier === "compatible") return 1;
+  if (tier === "heavy") return 2;
+  return 3;
+}
+
 type CatalogLanguageFilter = "all" | "VI" | "EN" | "ZH" | "JA" | "KO" | "ES" | "FR" | "DE";
 
 const CATALOG_LANGUAGE_OPTIONS: ReadonlyArray<{ id: Exclude<CatalogLanguageFilter, "all">; label: string }> = [
@@ -368,6 +377,7 @@ export function ModelHubPage() {
   const [taskFilter, setTaskFilter] = useState<"all" | CatalogTaskFilter>("all");
   const [downloadBusyRepo, setDownloadBusyRepo] = useState<string | null>(null);
   const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
+  const [sortBy, setSortBy] = useState<CatalogSortOption>("recommended");
   const [smoothOnly, setSmoothOnly] = useState(true);
   const [viewMode, setViewMode] = useState<ModelsViewMode>(readSavedViewMode);
   const [bundlePromptRepos, setBundlePromptRepos] = useState<{
@@ -753,13 +763,35 @@ export function ModelHubPage() {
   const downloads = Object.values(activeDownloads);
   const hardware = catalogQuery.data?.hardware ?? searchQuery.data?.hardware;
   const catalogItems = catalogQuery.data?.items ?? [];
-  const filteredCatalogItems = catalogItems.filter((item) =>
-    matchesCatalogLanguage(item.languages, langFilter),
-  );
-  const searchItems = searchQuery.data?.items ?? [];
-
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
   const installedById = new Map(installedModels.map((m) => [m.id, m]));
+  const filteredCatalogItems = [...catalogItems]
+    .filter((item) => matchesCatalogLanguage(item.languages, langFilter))
+    .sort((a, b) => {
+      const dlA = a.downloads ?? 0;
+      const dlB = b.downloads ?? 0;
+      const useA = a.usage_count ?? 0;
+      const useB = b.usage_count ?? 0;
+      const instA = findInstalledModel(a.repo_id, a.aliases, a.installed_model_id) || a.installed ? 0 : 1;
+      const instB = findInstalledModel(b.repo_id, b.aliases, b.installed_model_id) || b.installed ? 0 : 1;
+      const featA = a.featured ? 0 : 1;
+      const featB = b.featured ? 0 : 1;
+      const tierA = tierSortRank(a.compatibility.tier);
+      const tierB = tierSortRank(b.compatibility.tier);
+      const ramA = a.estimated_ram_bytes;
+      const ramB = b.estimated_ram_bytes;
+      if (sortBy === "downloads") {
+        return dlB - dlA || featA - featB || tierA - tierB || ramA - ramB;
+      }
+      if (sortBy === "usage") {
+        return useB - useA || instA - instB || dlB - dlA || tierA - tierB;
+      }
+      if (sortBy === "ram") {
+        return ramA - ramB || tierA - tierB || dlB - dlA;
+      }
+      return featA - featB || tierA - tierB || dlB - dlA || ramA - ramB;
+    });
+  const searchItems = searchQuery.data?.items ?? [];
   const catalogByRepo = new Map<string, CatalogModelItem>();
   for (const item of catalogItems) {
     catalogByRepo.set(item.repo_id.toLowerCase(), item);
@@ -1019,7 +1051,7 @@ export function ModelHubPage() {
                       onChange={(val) =>
                         setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
                       }
-                      className="w-44 shrink-0"
+                      className="w-40 shrink-0"
                     >
                       <Select.Trigger>
                         <Select.Value />
@@ -1037,6 +1069,43 @@ export function ModelHubPage() {
                               <ListBox.ItemIndicator />
                             </ListBox.Item>
                           ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  )}
+
+                  {submittedSearch === null && (
+                    <Select
+                      variant="secondary"
+                      aria-label={t("modelsSortLabel")}
+                      value={sortBy}
+                      onChange={(val) =>
+                        setSortBy((val ? String(val) : "recommended") as CatalogSortOption)
+                      }
+                      className="w-44 shrink-0"
+                    >
+                      <Select.Trigger>
+                        <Select.Value />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          {(
+                            [
+                              ["recommended", "modelsSortRecommended"],
+                              ["downloads", "modelsSortDownloads"],
+                              ["usage", "modelsSortUsage"],
+                              ["ram", "modelsSortRam"],
+                            ] as const
+                          ).map(([id, key]) => {
+                            const label = t(key);
+                            return (
+                              <ListBox.Item key={id} id={id} textValue={label}>
+                                {label}
+                                <ListBox.ItemIndicator />
+                              </ListBox.Item>
+                            );
+                          })}
                         </ListBox>
                       </Select.Popover>
                     </Select>
@@ -1467,13 +1536,30 @@ export function ModelHubPage() {
                           </div>
 
                           <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <span className="inline-flex items-center gap-1">
                                 <HardDrive className="h-3 w-3" />~
                                 {formatBytes(item.estimated_disk_bytes)}
                               </span>
                               <span>·</span>
                               <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                              {(item.downloads ?? 0) > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="inline-flex items-center gap-0.5 tabular-nums">
+                                    <Download className="h-3 w-3" />
+                                    {formatCompactCount(item.downloads ?? 0)}
+                                  </span>
+                                </>
+                              )}
+                              {(item.usage_count ?? 0) > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-medium text-accent tabular-nums">
+                                    {item.usage_count} {t("modelsUsageCountSuffix")}
+                                  </span>
+                                </>
+                              )}
                             </div>
                             <ModelExternalLinks
                               repoId={item.repo_id}
@@ -1580,6 +1666,23 @@ export function ModelHubPage() {
                             </span>
                             <span>·</span>
                             <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+                            {(item.downloads ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-0.5 tabular-nums">
+                                  <Download className="h-3 w-3" />
+                                  {formatCompactCount(item.downloads ?? 0)}
+                                </span>
+                              </>
+                            )}
+                            {(item.usage_count ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="font-medium text-accent tabular-nums">
+                                  {item.usage_count} {t("modelsUsageCountSuffix")}
+                                </span>
+                              </>
+                            )}
                             {reasonKey && (
                               <>
                                 <span>·</span>

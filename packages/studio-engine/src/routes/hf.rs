@@ -1,13 +1,18 @@
 //! Hugging Face Model Hub inspection, catalog, bundle, search, download, and rescan routes.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{RwLock, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::hf::catalog::{
@@ -42,6 +47,7 @@ struct CatalogQuery {
     task: Option<String>,
     #[serde(default)]
     smooth_only: bool,
+    sort: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -101,7 +107,135 @@ struct DownloadActionRequest {
     repo_id: String,
 }
 
-async fn installed_repo_map(state: &AppState) -> Result<HashMap<String, (String, bool)>, AppError> {
+const HF_METRICS_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+struct HfMetricsCache {
+    fetched_at: Option<Instant>,
+    entries: HashMap<String, (u64, u64)>,
+}
+
+fn hf_metrics_cache() -> &'static RwLock<HfMetricsCache> {
+    static CACHE: OnceLock<RwLock<HfMetricsCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        RwLock::new(HfMetricsCache {
+            fetched_at: None,
+            entries: HashMap::new(),
+        })
+    })
+}
+
+fn hf_metrics_in_flight() -> &'static AtomicBool {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    &FLAG
+}
+
+fn tier_sort_rank(tier: &str) -> u8 {
+    match tier {
+        "optimal" => 0,
+        "compatible" => 1,
+        "heavy" => 2,
+        _ => 3,
+    }
+}
+
+async fn get_cached_hf_metrics(
+    client: reqwest::Client,
+    endpoint: String,
+    repo_ids: Vec<String>,
+    token: Option<String>,
+) -> HashMap<String, (u64, u64)> {
+    if std::env::var("VOICE_STUDIO_DISABLE_HF_METRICS")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return HashMap::new();
+    }
+    let cache = hf_metrics_cache();
+    {
+        let guard = cache.read().await;
+        let fresh = guard
+            .fetched_at
+            .is_some_and(|t| t.elapsed() < HF_METRICS_TTL);
+        let covers_all = repo_ids
+            .iter()
+            .all(|id| guard.entries.contains_key(&id.to_ascii_lowercase()));
+        if fresh && covers_all {
+            return guard.entries.clone();
+        }
+    }
+
+    let missing_repos: Vec<String> = {
+        let guard = cache.read().await;
+        let fresh = guard
+            .fetched_at
+            .is_some_and(|t| t.elapsed() < HF_METRICS_TTL);
+        if fresh {
+            repo_ids
+                .into_iter()
+                .filter(|id| !guard.entries.contains_key(&id.to_ascii_lowercase()))
+                .collect()
+        } else {
+            repo_ids
+        }
+    };
+
+    if !missing_repos.is_empty()
+        && hf_metrics_in_flight()
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        let handle = tokio::spawn(async move {
+            let sem = Arc::new(Semaphore::new(8));
+            let mut set = JoinSet::new();
+            let base = endpoint.trim_end_matches('/').to_string();
+            for repo_id in missing_repos {
+                let permit_sem = sem.clone();
+                let cli = client.clone();
+                let base_url = base.clone();
+                let tok = token.clone();
+                set.spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire_owned().await else {
+                        return None;
+                    };
+                    let url = format!("{base_url}/api/models/{repo_id}");
+                    let mut req = cli.get(&url).timeout(Duration::from_secs(3));
+                    if let Some(t) = tok.as_deref().filter(|s| !s.trim().is_empty()) {
+                        req = req.bearer_auth(t.trim());
+                    }
+                    let resp = req.send().await.ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let body: Value = resp.json().await.ok()?;
+                    let downloads = body.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+                    let likes = body.get("likes").and_then(Value::as_u64).unwrap_or(0);
+                    Some((repo_id.to_ascii_lowercase(), (downloads, likes)))
+                });
+            }
+            let mut updates = Vec::new();
+            while let Some(res) = set.join_next().await {
+                if let Ok(Some(pair)) = res {
+                    updates.push(pair);
+                }
+            }
+            {
+                let mut guard = cache.write().await;
+                for (k, v) in updates {
+                    guard.entries.insert(k, v);
+                }
+                guard.fetched_at = Some(Instant::now());
+            }
+            hf_metrics_in_flight().store(false, Ordering::Release);
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(1800), handle).await;
+    }
+
+    cache.read().await.entries.clone()
+}
+
+async fn installed_repo_map_and_usage(
+    state: &AppState,
+) -> Result<(HashMap<String, (String, bool)>, HashMap<String, u64>), AppError> {
     let pool_status = state.pool.status().await;
     let loaded_ids: HashSet<String> = pool_status
         .get("slots")
@@ -111,14 +245,97 @@ async fn installed_repo_map(state: &AppState) -> Result<HashMap<String, (String,
         .filter_map(|s| s.get("model_id").and_then(Value::as_str).map(str::to_string))
         .collect();
     let rows = state.db.list_models().await?;
+    let usage_by_id = state.db.get_model_usage_counts().await?;
     let mut map = HashMap::new();
+    let mut usage_by_variant = HashMap::new();
     for row in rows {
         let info = (row.id.clone(), loaded_ids.contains(&row.id));
+        let usage = usage_by_id.get(&row.id).copied().unwrap_or(0);
         for variant in repo_id_variants(&row.hf_repo_id) {
-            map.insert(variant, info.clone());
+            map.insert(variant.clone(), info.clone());
+            *usage_by_variant.entry(variant).or_insert(0) += usage;
         }
     }
-    Ok(map)
+    Ok((map, usage_by_variant))
+}
+
+async fn installed_repo_map(state: &AppState) -> Result<HashMap<String, (String, bool)>, AppError> {
+    Ok(installed_repo_map_and_usage(state).await?.0)
+}
+
+fn annotate_catalog_items(
+    mut items: Vec<Value>,
+    installed: &HashMap<String, (String, bool)>,
+    usage_by_variant: &HashMap<String, u64>,
+    hf_metrics: &HashMap<String, (u64, u64)>,
+) -> Vec<Value> {
+    for item in &mut items {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        let repo_id = obj
+            .get("repo_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut candidates: Vec<String> = repo_id_variants(&repo_id).into_iter().collect();
+        if let Some(aliases) = obj.get("aliases").and_then(Value::as_array) {
+            for a in aliases {
+                if let Some(s) = a.as_str() {
+                    candidates.push(s.to_ascii_lowercase());
+                }
+            }
+        }
+        let matched = candidates.iter().find_map(|c| installed.get(c));
+        let mut seen_variants = HashSet::new();
+        let usage_count: u64 = candidates
+            .iter()
+            .filter(|c| seen_variants.insert((*c).clone()))
+            .filter_map(|c| usage_by_variant.get(c))
+            .sum();
+        let (downloads, likes) = hf_metrics
+            .get(&repo_id.to_ascii_lowercase())
+            .copied()
+            .unwrap_or((0, 0));
+        obj.insert("installed".to_string(), json!(matched.is_some()));
+        obj.insert(
+            "installed_model_id".to_string(),
+            matched.map_or(Value::Null, |(id, _)| json!(id)),
+        );
+        obj.insert(
+            "loaded".to_string(),
+            json!(matched.is_some_and(|(_, loaded)| *loaded)),
+        );
+        obj.insert("downloads".to_string(), json!(downloads));
+        obj.insert("likes".to_string(), json!(likes));
+        obj.insert("usage_count".to_string(), json!(usage_count));
+    }
+    items
+}
+
+fn sort_catalog_items(items: &mut [Value], sort: &str) {
+    items.sort_by_key(|v| {
+        let downloads = v.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+        let usage = v.get("usage_count").and_then(Value::as_u64).unwrap_or(0);
+        let installed = u8::from(!v.get("installed").and_then(Value::as_bool).unwrap_or(false));
+        let featured = u8::from(!v.get("featured").and_then(Value::as_bool).unwrap_or(false));
+        let tier = tier_sort_rank(
+            v.get("compatibility")
+                .and_then(|c| c.get("tier"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let ram = v
+            .get("estimated_ram_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        match sort {
+            "downloads" => (Reverse(downloads), featured as u64, tier as u64, ram),
+            "usage" => (Reverse(usage), installed as u64, downloads ^ u64::MAX, tier as u64),
+            "ram" => (Reverse(0), ram, tier as u64, downloads ^ u64::MAX),
+            _ => (Reverse(0), featured as u64, tier as u64, downloads ^ u64::MAX),
+        }
+    });
 }
 
 fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String, bool)>) -> Vec<Value> {
@@ -162,10 +379,20 @@ async fn hf_catalog(
         query.task.as_deref(),
         query.smooth_only,
     );
-    let installed = installed_repo_map(&state).await?;
+    let repo_ids: Vec<String> = items
+        .iter()
+        .filter_map(|v| v.get("repo_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let cfg = state.settings.read().await.clone();
+    let endpoint = resolve_hf_endpoint(cfg.hf_endpoint.as_deref());
+    let hf_metrics =
+        get_cached_hf_metrics(state.http_client.clone(), endpoint, repo_ids, cfg.hf_token).await;
+    let (installed, usage_by_variant) = installed_repo_map_and_usage(&state).await?;
+    let mut annotated = annotate_catalog_items(items, &installed, &usage_by_variant, &hf_metrics);
+    sort_catalog_items(&mut annotated, query.sort.as_deref().unwrap_or("recommended"));
     Ok(Json(json!({
         "hardware": summarize_hardware(&state.hardware),
-        "items": annotate_installed(items, &installed),
+        "items": annotated,
     })))
 }
 

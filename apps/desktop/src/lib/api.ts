@@ -116,6 +116,9 @@ export interface CatalogModelItem {
   installed: boolean;
   installed_model_id: string | null;
   loaded: boolean;
+  downloads?: number;
+  likes?: number;
+  usage_count?: number;
 }
 
 export interface BundleCandidateItem {

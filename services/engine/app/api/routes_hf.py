@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import time
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
@@ -27,7 +30,7 @@ from ..core.model_voices import (
     voice_preview_cache_dir,
     voice_preview_cache_key,
 )
-from ..db.models import ModelRecord, VoiceProfile
+from ..db.models import GenerationRecord, ModelRecord, MusicTrackRecord, VoiceProfile
 from ..hf.catalog import (
     FEATURE_BUNDLES,
     CatalogTaskFilter,
@@ -118,19 +121,138 @@ class InstallBundleRequest(BaseModel):
     hf_token: str | None = None
 
 
+_HF_METRICS_TTL_SEC = 6 * 60 * 60
+_HF_METRICS_CACHE: dict[str, tuple[int, int]] = {}
+_HF_METRICS_FETCHED_AT: float = 0.0
+_HF_METRICS_IN_FLIGHT = False
+
+
+def _tier_sort_rank(tier: str) -> int:
+    return {"optimal": 0, "compatible": 1, "heavy": 2}.get(tier, 3)
+
+
+async def _get_cached_hf_metrics(
+    repo_ids: list[str],
+    endpoint: str,
+    token: str | None,
+) -> dict[str, tuple[int, int]]:
+    global _HF_METRICS_FETCHED_AT, _HF_METRICS_IN_FLIGHT
+    if os.environ.get("VOICE_STUDIO_DISABLE_HF_METRICS", "").lower() in {"1", "true"}:
+        return {}
+    now = time.monotonic()
+    fresh = _HF_METRICS_FETCHED_AT > 0 and (now - _HF_METRICS_FETCHED_AT) < _HF_METRICS_TTL_SEC
+    if fresh and all(r.lower() in _HF_METRICS_CACHE for r in repo_ids):
+        return dict(_HF_METRICS_CACHE)
+
+    missing = [r for r in repo_ids if not fresh or r.lower() not in _HF_METRICS_CACHE]
+    if missing and not _HF_METRICS_IN_FLIGHT:
+        _HF_METRICS_IN_FLIGHT = True
+        base = endpoint.rstrip("/")
+        headers = {"Authorization": f"Bearer {token.strip()}"} if (token and token.strip()) else {}
+
+        async def _fetch_all() -> None:
+            global _HF_METRICS_FETCHED_AT, _HF_METRICS_IN_FLIGHT
+            sem = asyncio.Semaphore(8)
+            try:
+                async with httpx.AsyncClient(timeout=3.0, headers=headers) as client:
+                    async def _one(rid: str) -> None:
+                        async with sem:
+                            try:
+                                resp = await client.get(f"{base}/api/models/{rid}")
+                                if resp.status_code == 200:
+                                    data = resp.json()
+                                    _HF_METRICS_CACHE[rid.lower()] = (
+                                        int(data.get("downloads") or 0),
+                                        int(data.get("likes") or 0),
+                                    )
+                            except Exception:
+                                pass
+
+                    await asyncio.gather(*(_one(r) for r in missing))
+                _HF_METRICS_FETCHED_AT = time.monotonic()
+            finally:
+                _HF_METRICS_IN_FLIGHT = False
+
+        task = asyncio.create_task(_fetch_all())
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.8)
+        except TimeoutError:
+            pass
+    return dict(_HF_METRICS_CACHE)
+
+
+async def _model_usage_counts_by_repo(request: Request) -> dict[str, int]:
+    state = request.app.state
+    usage_by_id: dict[str, int] = {}
+    async with state.db.session_factory() as session:
+        for model_cls in (GenerationRecord, MusicTrackRecord):
+            rows = (
+                await session.execute(
+                    select(model_cls.model_id, func.count())
+                    .where(model_cls.model_id.is_not(None))
+                    .group_by(model_cls.model_id)
+                )
+            ).all()
+            for model_id, cnt in rows:
+                if model_id:
+                    usage_by_id[str(model_id)] = usage_by_id.get(str(model_id), 0) + int(cnt or 0)
+        models = (await session.execute(select(ModelRecord))).scalars().all()
+
+    by_variant: dict[str, int] = {}
+    for m in models:
+        cnt = usage_by_id.get(m.id, 0)
+        for variant in repo_id_variants(m.hf_repo_id):
+            by_variant[variant] = by_variant.get(variant, 0) + cnt
+    return by_variant
+
+
 @router.get("/hf/catalog")
 async def hf_catalog(
     request: Request,
     task: Annotated[CatalogTaskFilter | None, Query()] = None,
     smooth_only: bool = Query(default=False),
+    sort: str = Query(default="recommended"),
 ) -> dict[str, object]:
     """Return popular curated models compatible with host hardware."""
     state = request.app.state
     items = get_compatible_catalog(state.hardware, task=task, smooth_only=smooth_only)
     installed_map = await _installed_repo_map(request)
+    usage_map = await _model_usage_counts_by_repo(request)
+    endpoint = os.environ.get("HF_ENDPOINT") or "https://huggingface.co"
+    repo_ids = [str(it.get("repo_id") or "") for it in items if it.get("repo_id")]
+    metrics = await _get_cached_hf_metrics(repo_ids, endpoint, state.settings.hf_token)
+
+    annotated = _annotate_installed(items, installed_map)
+    for item in annotated:
+        rid = str(item.get("repo_id") or "")
+        candidates = set(repo_id_variants(rid))
+        for alias in item.get("aliases") or []:
+            candidates.add(str(alias).lower())
+        dl, likes = metrics.get(rid.lower(), (0, 0))
+        item["downloads"] = dl
+        item["likes"] = likes
+        item["usage_count"] = sum(usage_map.get(c, 0) for c in candidates)
+
+    def _sort_key(it: dict[str, Any]) -> tuple[int, int, int, int]:
+        downloads = int(it.get("downloads") or 0)
+        usage = int(it.get("usage_count") or 0)
+        installed_rank = 0 if it.get("installed") else 1
+        feat_rank = 0 if it.get("featured") else 1
+        compat = it.get("compatibility") or {}
+        tier = _tier_sort_rank(str(compat.get("tier") or ""))
+        ram = int(it.get("estimated_ram_bytes") or 0)
+        if sort == "downloads":
+            return (-downloads, feat_rank, tier, ram)
+        if sort == "usage":
+            return (-usage, installed_rank, -downloads, tier)
+        if sort == "ram":
+            return (ram, tier, -downloads, feat_rank)
+        return (feat_rank, tier, -downloads, ram)
+
+    annotated.sort(key=_sort_key)
     return {
         "hardware": summarize_hardware(state.hardware),
-        "items": _annotate_installed(items, installed_map),
+        "items": annotated,
     }
 
 
