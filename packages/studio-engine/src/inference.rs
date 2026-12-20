@@ -19,10 +19,17 @@ use crate::media::{
 use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
-    AcquireRequest, DriverSpec, NotificationCallback, WorkerProcess, build_sanitized_env,
-    load_driver_registry, resolve_espeak_ng_dylib, resolve_native_binary_for_driver,
-    resolve_ort_dylib,
+    AcquireRequest, DriverSpec, ModelFormat, NotificationCallback, WorkerProcess,
+    build_sanitized_env, detect_local_model_format, load_driver_registry,
+    resolve_espeak_ng_dylib, resolve_native_binary_for_driver, resolve_ort_dylib,
 };
+
+fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
+    !matches!(
+        (driver_id, fmt),
+        ("kokoro", ModelFormat::Onnx) | ("faster-whisper", ModelFormat::GgmlWhisper)
+    )
+}
 
 /// Input parameters for [`run_tts_pipeline`].
 pub struct TtsPipelineRequest {
@@ -242,6 +249,8 @@ pub async fn acquire_driver_worker_opts(
 
     let cfg = state.settings.read().await.clone();
     let model_dir_path = Path::new(&model.local_path);
+    let local_fmt = detect_local_model_format(model_dir_path);
+    let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt);
     let native_bin = resolve_native_binary_for_driver(driver, Some(model_dir_path), &cfg);
     let initial_stage = if native_bin.is_some()
         || state
@@ -280,7 +289,8 @@ pub async fn acquire_driver_worker_opts(
                     || repo_low.contains("kokoro")
                     || driver_low.contains("vieneu")
                     || repo_low.contains("vieneu")));
-        let can_fallback_python = driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some();
+        let can_fallback_python =
+            driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some() && python_compatible;
 
         let mut runtime_err: Option<AppError> = None;
         if needs_ort
@@ -315,7 +325,7 @@ pub async fn acquire_driver_worker_opts(
         } else {
             let env = build_sanitized_env(&cfg);
             let pinned = task_type == "stt";
-            let res = state
+            let mut res = state
                 .pool
                 .acquire(AcquireRequest {
                     model_id: model.id.clone(),
@@ -326,7 +336,7 @@ pub async fn acquire_driver_worker_opts(
                     device: device.clone(),
                     python_exe: None,
                     adapter_path: None,
-                    native_binary: Some(bin),
+                    native_binary: Some(bin.clone()),
                     runtime_kind: "native".to_string(),
                     pinned,
                     config: load_config.clone(),
@@ -335,6 +345,49 @@ pub async fn acquire_driver_worker_opts(
                     env,
                 })
                 .await;
+
+            let ort_env_unset = std::env::var("ORT_DYLIB_PATH")
+                .ok()
+                .is_none_or(|v| v.trim().is_empty());
+            if let Err(ref err) = res
+                && needs_ort
+                && ort_env_unset
+                && err
+                    .to_string()
+                    .contains("not compatible with the ONNX Runtime binary")
+            {
+                warn!(
+                    "Cached ONNX Runtime incompatible for {} ({}): {}; refreshing ORT runtime and retrying once",
+                    model.hf_repo_id, driver.manifest.id, err
+                );
+                if let Ok(_updated) = state
+                    .runtime_provisioner
+                    .refresh_ort_dylib(&state.http_client, &cfg, Some(&state.event_bus))
+                    .await
+                {
+                    let refreshed_env = build_sanitized_env(&cfg);
+                    res = state
+                        .pool
+                        .acquire(AcquireRequest {
+                            model_id: model.id.clone(),
+                            hf_repo_id: model.hf_repo_id.clone(),
+                            task_type: task_type.to_string(),
+                            driver_id: driver.manifest.id.clone(),
+                            model_dir: model.local_path.clone(),
+                            device: device.clone(),
+                            python_exe: None,
+                            adapter_path: None,
+                            native_binary: Some(bin),
+                            runtime_kind: "native".to_string(),
+                            pinned,
+                            config: load_config.clone(),
+                            exclusive,
+                            estimated_ram_bytes: model.size_bytes.max(0) as u64,
+                            env: refreshed_env,
+                        })
+                        .await;
+                }
+            }
 
             match res {
                 Ok(worker) => return Ok(worker),
@@ -347,6 +400,16 @@ pub async fn acquire_driver_worker_opts(
                 Err(err) => return Err(err),
             }
         }
+    } else if driver.manifest.runtime == "hybrid" && !python_compatible {
+        let bin_label = driver
+            .manifest
+            .native_binary
+            .as_deref()
+            .unwrap_or("native worker");
+        return Err(AppError::Internal(format!(
+            "Model '{}' ({local_fmt:?}) requires native worker binary '{bin_label}', which was not found",
+            model.hf_repo_id
+        )));
     }
 
     let env = build_sanitized_env(&cfg);
@@ -947,4 +1010,24 @@ pub async fn run_stt_pipeline(
         obj.insert("job_id".to_string(), json!(job_state.id));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_adapter_format_guard_blocks_incompatible_native_only_formats() {
+        assert!(!can_python_adapter_load_format("kokoro", ModelFormat::Onnx));
+        assert!(!can_python_adapter_load_format(
+            "faster-whisper",
+            ModelFormat::GgmlWhisper
+        ));
+        assert!(can_python_adapter_load_format("kokoro", ModelFormat::PyTorch));
+        assert!(can_python_adapter_load_format("zerotts", ModelFormat::Onnx));
+        assert!(can_python_adapter_load_format(
+            "vieneu-tts",
+            ModelFormat::Gguf
+        ));
+    }
 }

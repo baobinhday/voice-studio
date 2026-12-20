@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 use crate::error::AppError;
 use crate::hardware::process_rss_bytes;
+
+const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
 /// One-way JSON-RPC notification callback (`method`, `params`).
 pub type NotificationCallback = Box<dyn FnMut(&str, &Value) + Send>;
@@ -21,6 +24,7 @@ struct RpcTransport {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
 /// Manages one isolated native Rust or Python worker subprocess.
@@ -90,7 +94,7 @@ impl WorkerProcess {
         cmd.envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         let mut child = cmd
@@ -104,11 +108,30 @@ impl WorkerProcess {
             .stdout
             .take()
             .ok_or_else(|| AppError::Internal("worker stdout unavailable".into()))?;
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let tail_buf = Arc::clone(&stderr_tail);
+            tokio::spawn(async move {
+                let mut chunk = [0_u8; 1024];
+                while let Ok(n) = stderr.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut guard = tail_buf.lock().await;
+                    guard.extend_from_slice(&chunk[..n]);
+                    if guard.len() > MAX_STDERR_TAIL_BYTES {
+                        let excess = guard.len() - MAX_STDERR_TAIL_BYTES;
+                        guard.drain(..excess);
+                    }
+                }
+            });
+        }
 
         *self.transport.lock().await = Some(RpcTransport {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            stderr_tail,
         });
 
         let _ = self.call("ping", json!({}), Duration::from_secs(30), None).await?;
@@ -189,9 +212,16 @@ impl WorkerProcess {
                 .map_err(|_| AppError::Internal(format!("worker RPC call '{method}' timed out")))?
                 .map_err(|e| AppError::Internal(format!("worker stdout read failed: {e}")))?;
             if read_len == 0 {
-                return Err(AppError::Internal(format!(
-                    "worker exited unexpectedly during '{method}'"
-                )));
+                // Allow the stderr reader task a brief moment to flush final lines on crash.
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                let tail_bytes = tr.stderr_tail.lock().await.clone();
+                let tail_text = String::from_utf8_lossy(&tail_bytes).trim().to_string();
+                let msg = if tail_text.is_empty() {
+                    format!("worker exited unexpectedly during '{method}'")
+                } else {
+                    format!("worker exited unexpectedly during '{method}': {tail_text}")
+                };
+                return Err(AppError::Internal(msg));
             }
 
             let msg: Value = serde_json::from_str(buf.trim())

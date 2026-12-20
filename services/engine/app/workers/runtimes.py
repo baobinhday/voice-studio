@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -139,6 +140,18 @@ def resolve_native_binary(binary_name: str, settings: Settings) -> Path | None:
     return Path(found) if found else None
 
 
+def _parse_ort_semver(path: Path) -> tuple[int, int, int]:
+    low = path.name.lower()
+    idx = low.find("onnxruntime")
+    if idx < 0:
+        return (0, 0, 0)
+    tail = low[idx + len("onnxruntime") :]
+    nums = [int(n) for n in re.findall(r"\d+", tail)[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
 def resolve_ort_dylib(settings: Settings) -> Path | None:
     """Locate dynamic ONNX Runtime shared library from ORT_DYLIB_PATH or runtimes/onnxruntime."""
     explicit = os.environ.get("ORT_DYLIB_PATH", "").strip()
@@ -158,12 +171,32 @@ def resolve_ort_dylib(settings: Settings) -> Path | None:
     else:
         patterns = ("libonnxruntime.so*", "libonnxruntime*.so*")
 
+    candidates: list[Path] = []
+    seen: set[Path] = set()
     for pattern in patterns:
-        matches = sorted(ort_dir.rglob(pattern))
-        for match in matches:
-            if match.is_file():
-                return match
-    return None
+        for match in ort_dir.rglob(pattern):
+            low = match.name.lower()
+            if (
+                match.is_file()
+                and match not in seen
+                and "onnxruntime" in low
+                and "providers" not in low
+            ):
+                seen.add(match)
+                candidates.append(match)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: (-_parse_ort_semver(p)[0], -_parse_ort_semver(p)[1], -_parse_ort_semver(p)[2], str(p)))
+    return candidates[0]
+
+
+def _is_espeak_lib_file(path: Path) -> bool:
+    low = path.name.lower()
+    if low.endswith((".a", ".lib", ".py")):
+        return False
+    return (low.startswith("libespeak-ng") or low.startswith("espeak-ng")) and (
+        low.endswith((".dylib", ".dll")) or ".so" in low
+    )
 
 
 def resolve_espeak_ng_dylib(settings: Settings) -> tuple[Path | None, Path | None]:
@@ -211,6 +244,16 @@ def resolve_espeak_ng_dylib(settings: Settings) -> tuple[Path | None, Path | Non
             cand = espeak_dir / name
             if cand.is_file():
                 return cand, data_path
+        fallback_libs = [p for p in _iter_files_bounded(espeak_dir) if _is_espeak_lib_file(p)]
+        if fallback_libs:
+            fallback_libs.sort(
+                key=lambda p: (
+                    not p.name.lower().startswith("libespeak-ng"),
+                    len(p.name),
+                    str(p),
+                )
+            )
+            return fallback_libs[0], data_path
 
     for cand in os_paths:
         if cand.is_file():

@@ -27,15 +27,6 @@ const MAX_ORT_ARCHIVE_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_ESPEAK_WHEEL_BYTES: u64 = 100 * 1024 * 1024;
 const ORT_FALLBACK_VERSION: &str = "1.22.0";
 
-const ESPEAK_LIB_FILENAMES: &[&str] = &[
-    "libespeak-ng.dylib",
-    "libespeak-ng.1.dylib",
-    "libespeak-ng.so",
-    "libespeak-ng.so.1",
-    "espeak-ng.dll",
-    "libespeak-ng.dll",
-];
-
 /// Thread-safe on-demand provisioner for native shared library runtimes.
 #[derive(Clone, Default)]
 pub struct RuntimeProvisioner {
@@ -91,6 +82,32 @@ impl RuntimeProvisioner {
         if let Some(found) = resolve_ort_dylib(settings) {
             return Ok(found);
         }
+        self.download_and_install_ort_locked(client, settings, event_bus)
+            .await
+    }
+
+    /// Force-replace cached `onnxruntime` shared libraries with a fresh download.
+    pub async fn refresh_ort_dylib(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+        event_bus: Option<&EventBus>,
+    ) -> Result<PathBuf, AppError> {
+        let _guard = self.ort_lock.lock().await;
+        let target_dir = settings.runtimes_dir().join("onnxruntime");
+        if target_dir.is_dir() {
+            remove_existing_ort_libs(&target_dir);
+        }
+        self.download_and_install_ort_locked(client, settings, event_bus)
+            .await
+    }
+
+    async fn download_and_install_ort_locked(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+        event_bus: Option<&EventBus>,
+    ) -> Result<PathBuf, AppError> {
         if runtime_downloads_disabled() {
             return Err(AppError::Internal(
                 "ONNX Runtime shared library not found and runtime auto-download is disabled".into(),
@@ -139,6 +156,7 @@ impl RuntimeProvisioner {
                     "No ONNX Runtime shared library found inside downloaded archive {url}"
                 )));
             }
+            remove_existing_ort_libs(&target_dir);
             move_dir_entries(&stage_dir, &target_dir)?;
             let resolved = resolve_ort_dylib(settings).ok_or_else(|| {
                 AppError::Internal(
@@ -305,6 +323,32 @@ fn is_ort_library_filename(name: &str) -> bool {
         && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
 }
 
+fn is_espeak_library_filename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if low.ends_with(".a") || low.ends_with(".lib") || low.ends_with(".py") {
+        return false;
+    }
+    (low.starts_with("libespeak-ng") || low.starts_with("espeak-ng"))
+        && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
+}
+
+fn remove_existing_ort_libs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_ort_library_filename)
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn is_zip_symlink(unix_mode: Option<u32>) -> bool {
     unix_mode.is_some_and(|m| (m & 0o170_000) == 0o120_000)
 }
@@ -450,10 +494,7 @@ fn extract_espeak_from_wheel(
         else {
             continue;
         };
-        if ESPEAK_LIB_FILENAMES
-            .iter()
-            .any(|cand| cand.eq_ignore_ascii_case(&fname))
-        {
+        if is_espeak_library_filename(&fname) {
             let dst = stage_dir.join(&fname);
             let mut out = File::create(&dst)?;
             io::copy(&mut entry, &mut out)?;
@@ -744,4 +785,22 @@ async fn resolve_espeak_download_spec(
         .and_then(Value::as_str)
         .map(str::to_string);
     Ok((url.to_string(), sha))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn espeak_library_filename_matches_versioned_and_rejects_unrelated() {
+        assert!(is_espeak_library_filename("libespeak-ng.dylib"));
+        assert!(is_espeak_library_filename("libespeak-ng.1.52.0.1.dylib"));
+        assert!(is_espeak_library_filename("libespeak-ng.so.1.1.52"));
+        assert!(is_espeak_library_filename("espeak-ng.dll"));
+        assert!(is_espeak_library_filename("libespeak-ng.dll"));
+        assert!(!is_espeak_library_filename("libespeak-ng.a"));
+        assert!(!is_espeak_library_filename("espeak-ng.lib"));
+        assert!(!is_espeak_library_filename("loader.py"));
+        assert!(!is_espeak_library_filename("libonnxruntime.dylib"));
+    }
 }

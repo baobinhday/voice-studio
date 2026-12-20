@@ -485,6 +485,13 @@ class WorkerProcess:
                     await proc.wait()
 
 
+def _can_python_adapter_load_format(driver_id: str, fmt: str) -> bool:
+    return (driver_id, fmt) not in {
+        ("kokoro", "onnx"),
+        ("faster-whisper", "ggml_whisper"),
+    }
+
+
 async def acquire_driver_worker(
     state: Any,
     record: Any,
@@ -506,6 +513,8 @@ async def acquire_driver_worker(
         "hf_repo_id": record.hf_repo_id,
         "trust_remote_code": record.trust_remote_code_approved,
     }
+    local_fmt = detect_local_model_format(record.local_path)
+    python_compatible = _can_python_adapter_load_format(driver.manifest.id, local_fmt)
     native_bin = resolve_native_binary_for_driver(driver, record.local_path, state.settings)
     already_loaded = state.pool.get_loaded_worker(record.id) is not None
     event_bus = getattr(state, "event_bus", None)
@@ -549,7 +558,11 @@ async def acquire_driver_worker(
                     estimated_ram_bytes=estimated_ram_bytes,
                 )
             except Exception as native_exc:
-                if driver.manifest.runtime != "hybrid" or driver.adapter_path is None:
+                if (
+                    driver.manifest.runtime != "hybrid"
+                    or driver.adapter_path is None
+                    or not python_compatible
+                ):
                     raise
                 logger.warning(
                     "Native worker '%s' failed for %s; falling back to Python worker: %s",
@@ -557,6 +570,11 @@ async def acquire_driver_worker(
                     record.hf_repo_id,
                     native_exc,
                 )
+        elif driver.manifest.runtime == "hybrid" and not python_compatible:
+            raise RuntimeError(
+                f"Model '{record.hf_repo_id}' ({local_fmt}) requires native worker binary "
+                f"'{driver.manifest.native_binary or 'unknown'}', which was not found"
+            )
 
         if driver.adapter_path is None:
             raise RuntimeError(

@@ -242,7 +242,41 @@ fn is_ort_lib_file(path: &Path) -> bool {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     low.contains("onnxruntime")
+        && !low.contains("providers")
         && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
+}
+
+fn parse_ort_semver(path: &Path) -> (u32, u32, u32) {
+    let low = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let Some(idx) = low.find("onnxruntime") else {
+        return (0, 0, 0);
+    };
+    let tail = &low[idx + "onnxruntime".len()..];
+    let nums: Vec<u32> = tail
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .filter_map(|s| s.parse::<u32>().ok())
+        .collect();
+    (
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+        nums.get(2).copied().unwrap_or(0),
+    )
+}
+
+fn pick_best_ort_lib(mut files: Vec<PathBuf>) -> Option<PathBuf> {
+    files.retain(|p| is_ort_lib_file(p));
+    files.sort_by(|a, b| {
+        parse_ort_semver(b)
+            .cmp(&parse_ort_semver(a))
+            .then_with(|| a.cmp(b))
+    });
+    files.into_iter().next()
 }
 
 /// Locate dynamic ONNX Runtime shared library from `ORT_DYLIB_PATH`, `runtimes/onnxruntime`,
@@ -259,8 +293,7 @@ pub fn resolve_ort_dylib(settings: &Settings) -> Option<PathBuf> {
     if ort_dir.is_dir() {
         let mut files = Vec::new();
         collect_files_bounded(&ort_dir, 0, &mut files);
-        files.sort();
-        if let Some(found) = files.into_iter().find(|p| is_ort_lib_file(p)) {
+        if let Some(found) = pick_best_ort_lib(files) {
             return Some(found);
         }
     }
@@ -269,12 +302,24 @@ pub fn resolve_ort_dylib(settings: &Settings) -> Option<PathBuf> {
     {
         let mut files = Vec::new();
         collect_files_bounded(parent, 0, &mut files);
-        files.sort();
-        if let Some(found) = files.into_iter().find(|p| is_ort_lib_file(p)) {
+        if let Some(found) = pick_best_ort_lib(files) {
             return Some(found);
         }
     }
     None
+}
+
+fn is_espeak_lib_file(path: &Path) -> bool {
+    let low = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if low.ends_with(".a") || low.ends_with(".lib") || low.ends_with(".py") {
+        return false;
+    }
+    (low.starts_with("libespeak-ng") || low.starts_with("espeak-ng"))
+        && (low.ends_with(".dylib") || low.ends_with(".dll") || low.contains(".so"))
 }
 
 fn standard_os_espeak_paths() -> &'static [&'static str] {
@@ -342,6 +387,23 @@ pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<
             if cand.is_file() {
                 return (Some(cand), data_dir);
             }
+        }
+        let mut files = Vec::new();
+        collect_files_bounded(&espeak_dir, 0, &mut files);
+        let mut candidates: Vec<PathBuf> =
+            files.into_iter().filter(|p| is_espeak_lib_file(p)).collect();
+        candidates.sort_by(|a, b| {
+            let a_name = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let b_name = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let a_pref = !a_name.to_ascii_lowercase().starts_with("libespeak-ng");
+            let b_pref = !b_name.to_ascii_lowercase().starts_with("libespeak-ng");
+            a_pref
+                .cmp(&b_pref)
+                .then_with(|| a_name.len().cmp(&b_name.len()))
+                .then_with(|| a.cmp(b))
+        });
+        if let Some(found) = candidates.into_iter().next() {
+            return (Some(found), data_dir);
         }
     }
 
@@ -445,4 +507,46 @@ pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
         );
     }
     env_map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn resolve_ort_dylib_ignores_providers_and_picks_highest_version() {
+        let root = env::temp_dir().join(format!("vs_rt_ort_{}", Uuid::new_v4().simple()));
+        let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let ort_dir = cfg.runtimes_dir().join("onnxruntime");
+        fs::create_dir_all(&ort_dir).unwrap();
+
+        let providers = ort_dir.join("libonnxruntime_providers_shared.dylib");
+        let old_lib = ort_dir.join("libonnxruntime.1.22.0.dylib");
+        let new_lib = ort_dir.join("libonnxruntime.1.24.4.dylib");
+        fs::write(&providers, b"prov").unwrap();
+        fs::write(&old_lib, b"old").unwrap();
+        fs::write(&new_lib, b"new").unwrap();
+
+        assert_eq!(resolve_ort_dylib(&cfg), Some(new_lib));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_espeak_ng_dylib_finds_versioned_shared_libs() {
+        let root = env::temp_dir().join(format!("vs_rt_espeak_{}", Uuid::new_v4().simple()));
+        let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let espeak_dir = cfg.runtimes_dir().join("espeak-ng");
+        fs::create_dir_all(espeak_dir.join("espeak-ng-data")).unwrap();
+
+        let versioned = espeak_dir.join("libespeak-ng.1.52.0.1.dylib");
+        fs::write(&versioned, b"espeak").unwrap();
+        fs::write(espeak_dir.join("libespeak-ng.a"), b"static").unwrap();
+
+        let (lib, data) = resolve_espeak_ng_dylib(&cfg);
+        assert_eq!(lib, Some(versioned));
+        assert_eq!(data, Some(espeak_dir));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
