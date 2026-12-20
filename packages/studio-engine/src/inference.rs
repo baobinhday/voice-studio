@@ -31,6 +31,7 @@ const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
     "onnx-gguf",
     "zerotts",
     "coqui-tts",
+    "chatterbox",
 ];
 
 fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {

@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import gc
 import inspect
+import math
+import tempfile
 import wave
 from pathlib import Path
 from typing import Any
@@ -67,6 +69,62 @@ def _ensure_perth_watermarker() -> None:
             perth.PerthImplicitWatermarker = _NoopWatermarker
 
 
+def _prepare_turbo_prompt(
+    sample_path: str,
+    min_duration_sec: float = 5.05,
+    target_duration_sec: float = 5.5,
+) -> tuple[str, Path | None]:
+    """Ensure a Chatterbox Turbo reference prompt exceeds the model's 5-second hard limit.
+
+    Short clips are smoothly faded and looped as complete copies separated by brief silence
+    so natural phrasing is preserved without mutating the original reference file.
+    """
+    import numpy as np
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    try:
+        arr, sr_raw = sf.read(sample_path, dtype="float32", always_2d=False)
+        sr = int(sr_raw)
+    except Exception:
+        import librosa  # type: ignore[import-not-found]
+
+        arr, sr_raw = librosa.load(sample_path, sr=24000, mono=True)
+        sr = int(sr_raw)
+
+    if getattr(arr, "ndim", 1) > 1:
+        arr = arr.mean(axis=1)
+    arr = np.asarray(arr, dtype=np.float32).squeeze()
+    dur = float(len(arr) / max(sr, 1))
+    if dur > min_duration_sec:
+        return sample_path, None
+    if arr.size == 0 or dur < 0.1:
+        raise RuntimeError("Reference audio clip is empty or too short (minimum 0.1s).")
+
+    fade_len = min(int(0.01 * sr), len(arr) // 4)
+    if fade_len > 0:
+        arr = arr.copy()
+        ramp = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+        arr[:fade_len] *= ramp
+        arr[-fade_len:] *= ramp[::-1]
+
+    gap = np.zeros(int(0.15 * sr), dtype=np.float32)
+    target_samples = int(math.ceil(target_duration_sec * sr))
+    pieces: list[Any] = [arr]
+    total_len = len(arr)
+    while total_len < target_samples:
+        pieces.append(gap)
+        pieces.append(arr)
+        total_len += len(gap) + len(arr)
+
+    padded = np.clip(np.concatenate(pieces), -1.0, 1.0)
+    with tempfile.NamedTemporaryFile(
+        prefix="chatterbox_turbo_ref_", suffix=".wav", delete=False
+    ) as tmp_f:
+        tmp_path = Path(tmp_f.name)
+    sf.write(str(tmp_path), padded, sr, subtype="PCM_16")
+    return str(tmp_path), tmp_path
+
+
 def _clear_torch_cache() -> None:
     with contextlib.suppress(ImportError, RuntimeError):
         import torch  # type: ignore[import-not-found]
@@ -83,6 +141,8 @@ class Adapter(BaseTTSAdapter):
     def __init__(self) -> None:
         self._model: Any = None
         self._mtl_model: Any = None
+        self._default_conds: Any = None
+        self._default_mtl_conds: Any = None
         self._model_dir: str = ""
         self._device: str = "cpu"
         self._variant: str = "english"
@@ -93,6 +153,8 @@ class Adapter(BaseTTSAdapter):
         self._device = device
         self._model = None
         self._mtl_model = None
+        self._default_conds = None
+        self._default_mtl_conds = None
 
         repo_id = str((config or {}).get("hf_repo_id") or "")
         repo_hint = f"{repo_id} {model_dir}".lower()
@@ -120,6 +182,9 @@ class Adapter(BaseTTSAdapter):
             self._variant = "english"
             self._model = ChatterboxTTS.from_local(model_dir, device=device)
 
+        self._default_conds = getattr(self._model, "conds", None)
+        self._default_mtl_conds = getattr(self._mtl_model, "conds", None)
+
     def _ensure_mtl_model(self) -> Any:
         if self._mtl_model is None:
             from chatterbox.mtl_tts import (  # type: ignore[import-not-found]
@@ -130,6 +195,7 @@ class Adapter(BaseTTSAdapter):
                 self._model_dir,
                 device=self._device,
             )
+            self._default_mtl_conds = getattr(self._mtl_model, "conds", None)
         return self._mtl_model
 
     def synthesize(self, req: SynthesisRequest) -> SynthesisResult:
@@ -151,23 +217,37 @@ class Adapter(BaseTTSAdapter):
             and self._has_mtl_ckpt
         )
 
-        with ctx:
-            if use_mtl:
-                target_model = self._ensure_mtl_model()
-                wav_tensor = _call_filtered(
-                    target_model.generate,
-                    req.text,
-                    language_id=(lang if lang in _MTL_LANGUAGES else "en"),
-                    audio_prompt_path=req.voice_sample_path,
-                )
-                sr = int(getattr(target_model, "sr", 24000))
-            else:
-                wav_tensor = _call_filtered(
-                    self._model.generate,
-                    req.text,
-                    audio_prompt_path=req.voice_sample_path,
-                )
-                sr = int(getattr(self._model, "sr", 24000))
+        effective_prompt: str | None = req.voice_sample_path or None
+        tmp_prompt_path: Path | None = None
+        if self._variant == "turbo" and effective_prompt:
+            effective_prompt, tmp_prompt_path = _prepare_turbo_prompt(effective_prompt)
+
+        try:
+            with ctx:
+                if use_mtl:
+                    target_model = self._ensure_mtl_model()
+                    if not effective_prompt and self._default_mtl_conds is not None:
+                        target_model.conds = self._default_mtl_conds
+                    wav_tensor = _call_filtered(
+                        target_model.generate,
+                        req.text,
+                        language_id=(lang if lang in _MTL_LANGUAGES else "en"),
+                        audio_prompt_path=effective_prompt,
+                    )
+                    sr = int(getattr(target_model, "sr", 24000))
+                else:
+                    if not effective_prompt and self._default_conds is not None:
+                        self._model.conds = self._default_conds
+                    wav_tensor = _call_filtered(
+                        self._model.generate,
+                        req.text,
+                        audio_prompt_path=effective_prompt,
+                    )
+                    sr = int(getattr(self._model, "sr", 24000))
+        finally:
+            if tmp_prompt_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_prompt_path.unlink()
 
         arr = wav_tensor.detach().cpu().numpy().squeeze().astype(np.float32)
         arr = np.clip(arr, -1.0, 1.0)
@@ -188,5 +268,7 @@ class Adapter(BaseTTSAdapter):
     def unload(self) -> None:
         self._model = None
         self._mtl_model = None
+        self._default_conds = None
+        self._default_mtl_conds = None
         gc.collect()
         _clear_torch_cache()
