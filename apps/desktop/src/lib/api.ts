@@ -1573,6 +1573,34 @@ export function useEngineEvents() {
       queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
     });
 
+    es.addEventListener("model.loading", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          data: {
+            model_id?: string;
+            repo_id?: string;
+            stage?: string;
+            loading?: boolean;
+          };
+        };
+        const data = parsed.data;
+        const modelId = data?.model_id;
+        if (!modelId) return;
+        if (data.loading) {
+          useModelLoadStore.getState().setLoading(modelId, {
+            jobId: "pool",
+            modelId,
+            repoId: data.repo_id || "",
+            stage: data.stage === "provisioning" ? "provisioning" : "loading",
+          });
+        } else if (data.loading === false) {
+          useModelLoadStore.getState().clearLoading(modelId);
+        }
+      } catch {
+        // ignore malformed model.loading payloads
+      }
+    });
+
     es.addEventListener("job.status", (ev) => {
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       try {
@@ -1618,12 +1646,20 @@ export function useEngineEvents() {
                 repoId: job.meta?.repo_id || "",
                 stage,
               });
-            } else if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+            } else if (
+              modelId &&
+              (useModelLoadStore.getState().active[modelId]?.jobId === job.id ||
+                useModelLoadStore.getState().active[modelId]?.jobId === "pending")
+            ) {
               useModelLoadStore.getState().clearLoading(modelId);
             }
           } else {
             useTtsProgressStore.getState().clear();
-            if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+            if (
+              modelId &&
+              (useModelLoadStore.getState().active[modelId]?.jobId === job.id ||
+                useModelLoadStore.getState().active[modelId]?.jobId === "pending")
+            ) {
               useModelLoadStore.getState().clearLoading(modelId);
             }
           }
@@ -1649,12 +1685,20 @@ export function useEngineEvents() {
                 repoId: job.meta?.repo_id || "",
                 stage,
               });
-            } else if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+            } else if (
+              modelId &&
+              (useModelLoadStore.getState().active[modelId]?.jobId === job.id ||
+                useModelLoadStore.getState().active[modelId]?.jobId === "pending")
+            ) {
               useModelLoadStore.getState().clearLoading(modelId);
             }
           } else {
             useSttProgressStore.getState().clear();
-            if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+            if (
+              modelId &&
+              (useModelLoadStore.getState().active[modelId]?.jobId === job.id ||
+                useModelLoadStore.getState().active[modelId]?.jobId === "pending")
+            ) {
               useModelLoadStore.getState().clearLoading(modelId);
             }
           }

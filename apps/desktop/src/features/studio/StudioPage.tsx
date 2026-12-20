@@ -41,6 +41,7 @@ import {
   type InstalledModel,
   type ModelVoicesResponse,
   useEngineUrlStore,
+  useModelLoadStore,
   useTtsProgressStore,
   type VoiceProfile,
 } from "../../lib/api";
@@ -108,6 +109,7 @@ export function StudioPage() {
   const openVoiceCloneCreator = useNavStore((s) => s.openVoiceCloneCreator);
   const queryClient = useQueryClient();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const optimisticLoadModelIdRef = useRef<string | null>(null);
 
   const [rightTab, setRightTab] = useState<"settings" | "history">("settings");
   const selectedModelId = useNavStore((s) => s.selectedTtsModelId);
@@ -169,6 +171,9 @@ export function StudioPage() {
     ttsModels[0] ??
     null;
   const activeModelId = activeModel?.id ?? "";
+  const activeModelLoad = useModelLoadStore((s) =>
+    activeModelId ? s.active[activeModelId] : undefined,
+  );
   const activeDriver =
     (driversQuery.data?.drivers ?? []).find((d) => d.id === activeModel?.driver_id) ?? null;
   const supportedEmotionSet = new Set(
@@ -201,6 +206,19 @@ export function StudioPage() {
   const historyItems = historyQuery.data?.generations ?? [];
 
   const generateMutation = useMutation({
+    onMutate: () => {
+      if (activeModel && !activeModel.loaded) {
+        optimisticLoadModelIdRef.current = activeModel.id;
+        useModelLoadStore.getState().setLoading(activeModel.id, {
+          jobId: "pending",
+          modelId: activeModel.id,
+          repoId: activeModel.hf_repo_id,
+          stage: "loading",
+        });
+      } else {
+        optimisticLoadModelIdRef.current = null;
+      }
+    },
     mutationFn: async () => {
       const extraParams: Record<string, string | number | boolean> = {};
       if (emotion !== "neutral") extraParams.emotion = emotion;
@@ -244,6 +262,11 @@ export function StudioPage() {
     },
     onSettled: () => {
       useTtsProgressStore.getState().clear();
+      const optId = optimisticLoadModelIdRef.current;
+      optimisticLoadModelIdRef.current = null;
+      if (optId && useModelLoadStore.getState().active[optId]?.jobId === "pending") {
+        useModelLoadStore.getState().clearLoading(optId);
+      }
     },
   });
 
@@ -392,13 +415,22 @@ export function StudioPage() {
                   onPress={() => generateMutation.mutate()}
                 >
                   {({ isPending }) => {
-                    const generatingLabel = ttsProgress?.recycling
-                      ? t("recyclingMemoryHint")
-                      : ttsProgress?.totalChunks && ttsProgress.totalChunks > 1
-                        ? t("generatingChunks")
-                            .replace("{chunk}", String(ttsProgress.chunk ?? 0))
-                            .replace("{total}", String(ttsProgress.totalChunks))
-                        : t("generating");
+                    const isProvisioningModel =
+                      activeModelLoad?.stage === "provisioning" ||
+                      ttsProgress?.stage === "provisioning";
+                    const isLoadingModel =
+                      Boolean(activeModelLoad) || ttsProgress?.stage === "loading";
+                    const generatingLabel = isProvisioningModel
+                      ? t("modelsProvisioningEnv")
+                      : isLoadingModel
+                        ? t("modelsLoadingWeights")
+                        : ttsProgress?.recycling
+                          ? t("recyclingMemoryHint")
+                          : ttsProgress?.totalChunks && ttsProgress.totalChunks > 1
+                            ? t("generatingChunks")
+                                .replace("{chunk}", String(ttsProgress.chunk ?? 0))
+                                .replace("{total}", String(ttsProgress.totalChunks))
+                            : t("generating");
                     return (
                       <>
                         {isPending ? (

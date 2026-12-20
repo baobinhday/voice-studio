@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
+use crate::events::EventBus;
 use crate::media::{TranscriptSegment, extract_stt_wav, prepare_speech_segments, stitch_wav_files, wav_meta};
 use crate::queue::JobPriority;
 use crate::state::AppState;
@@ -171,6 +172,59 @@ pub async fn acquire_driver_worker(
     acquire_driver_worker_opts(state, model, driver, task_type, task_type == "music").await
 }
 
+struct ModelLoadingGuard {
+    event_bus: EventBus,
+    model_id: String,
+    repo_id: String,
+    task_type: String,
+}
+
+impl ModelLoadingGuard {
+    fn start(
+        event_bus: EventBus,
+        model_id: &str,
+        repo_id: &str,
+        task_type: &str,
+        initial_stage: &str,
+    ) -> Self {
+        let guard = Self {
+            event_bus,
+            model_id: model_id.to_string(),
+            repo_id: repo_id.to_string(),
+            task_type: task_type.to_string(),
+        };
+        guard.set_stage(initial_stage);
+        guard
+    }
+
+    fn set_stage(&self, stage: &str) {
+        self.event_bus.publish(
+            "model.loading",
+            json!({
+                "model_id": self.model_id,
+                "repo_id": self.repo_id,
+                "task_type": self.task_type,
+                "stage": stage,
+                "loading": true,
+            }),
+        );
+    }
+}
+
+impl Drop for ModelLoadingGuard {
+    fn drop(&mut self) {
+        self.event_bus.publish(
+            "model.loading",
+            json!({
+                "model_id": self.model_id,
+                "repo_id": self.repo_id,
+                "task_type": self.task_type,
+                "loading": false,
+            }),
+        );
+    }
+}
+
 /// Acquire a warm worker with explicit `exclusive` slot control.
 pub async fn acquire_driver_worker_opts(
     state: &AppState,
@@ -186,6 +240,22 @@ pub async fn acquire_driver_worker_opts(
     let cfg = state.settings.read().await.clone();
     let model_dir_path = Path::new(&model.local_path);
     let native_bin = resolve_native_binary_for_driver(driver, Some(model_dir_path), &cfg);
+    let initial_stage = if native_bin.is_some()
+        || state
+            .provisioner
+            .is_env_ready(driver, Some(model_dir_path), &cfg)
+    {
+        "loading"
+    } else {
+        "provisioning"
+    };
+    let loading_guard = ModelLoadingGuard::start(
+        state.event_bus.clone(),
+        &model.id,
+        &model.hf_repo_id,
+        task_type,
+        initial_stage,
+    );
     let load_config = json!({
         "hf_repo_id": model.hf_repo_id,
         "trust_remote_code": model.trust_remote_code_approved,
@@ -284,10 +354,14 @@ pub async fn acquire_driver_worker_opts(
             driver.manifest.id
         ))
     })?;
+    if !state.provisioner.is_env_ready(driver, None, &cfg) {
+        loading_guard.set_stage("provisioning");
+    }
     let python_exe = state
         .provisioner
         .ensure_env(driver, &state.hardware, None, &cfg)
         .await?;
+    loading_guard.set_stage("loading");
 
     state
         .pool

@@ -41,8 +41,6 @@ import {
   type SystemStatus,
   useDownloadStore,
   useModelLoadStore,
-  useSttProgressStore,
-  useTtsProgressStore,
 } from "../lib/api";
 import { checkLatestRelease } from "../lib/updateCheck";
 
@@ -80,8 +78,6 @@ export function TopNavBar() {
   const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
   const activeDownloads = useDownloadStore((s) => s.active);
   const activeModelLoads = useModelLoadStore((s) => s.active);
-  const activeTts = useTtsProgressStore((s) => s.active);
-  const activeStt = useSttProgressStore((s) => s.active);
   const queryClient = useQueryClient();
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -270,10 +266,6 @@ export function TopNavBar() {
     sys?.jobs.filter(
       (j) => j.job_type !== "hf_install" && (j.status === "running" || j.status === "queued"),
     ).length ?? 0;
-  const liveTaskCount = Math.max(
-    nonDownloadJobsCount,
-    (activeTts ? 1 : 0) + (activeStt ? 1 : 0),
-  );
 
   useEffect(() => {
     if (!sys || downloadsList.length === 0) return;
@@ -702,34 +694,12 @@ export function TopNavBar() {
             </Popover>
           );
         })()}
-        {activeTts ? (
-          <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
-            <Spinner size="sm" />
-            <span className="tabular-nums">
-              {activeTts.stage === "loading" || activeTts.stage === "provisioning"
-                ? `TTS · ${
-                    activeTts.stage === "provisioning"
-                      ? t("modelsProvisioningEnv")
-                      : t("modelsLoadingWeights")
-                  }`
-                : `TTS · ${Math.max(0, Math.min(100, Math.round(activeTts.progress * 100)))}%${
-                    activeTts.totalChunks && activeTts.totalChunks > 1 && activeTts.chunk && activeTts.chunk > 0
-                      ? ` (${activeTts.chunk}/${activeTts.totalChunks})`
-                      : ""
-                  }`}
-            </span>
-            {liveTaskCount > 1 && (
-              <span className="rounded bg-background/60 px-1 font-mono text-[10px] text-foreground">
-                +{liveTaskCount - 1}
-              </span>
-            )}
-          </Chip>
-        ) : liveTaskCount > 0 ? (
+        {nonDownloadJobsCount > 0 && (
           <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
             <Activity className="h-3.5 w-3.5 animate-pulse" />
-            <span>{t("navBarTasksRunning").replace("{count}", String(liveTaskCount))}</span>
+            <span>{t("navBarTasksRunning").replace("{count}", String(nonDownloadJobsCount))}</span>
           </Chip>
-        ) : null}
+        )}
       </div>
 
       {/* Right Cluster: RAM & CPU Telemetry Popover + Language & Theme Toggles */}

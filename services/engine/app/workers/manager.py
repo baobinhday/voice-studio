@@ -507,57 +507,85 @@ async def acquire_driver_worker(
         "trust_remote_code": record.trust_remote_code_approved,
     }
     native_bin = resolve_native_binary_for_driver(driver, record.local_path, state.settings)
-    if native_bin is not None:
-        if job_id and state.pool.get_loaded_worker(record.id) is None:
-            state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
-        try:
-            return await state.pool.acquire(
-                model_id=record.id,
-                hf_repo_id=record.hf_repo_id,
-                task_type=task_type,
-                driver_id=record.driver_id,
-                model_dir=record.local_path,
-                device=state.hardware.preferred_device,
-                native_binary=native_bin,
-                runtime_kind="native",
-                pinned=(pin_native_stt and task_type == "stt"),
-                config=config,
-                exclusive=exclusive,
-                estimated_ram_bytes=estimated_ram_bytes,
-            )
-        except Exception as native_exc:
-            if driver.manifest.runtime != "hybrid" or driver.adapter_path is None:
-                raise
-            logger.warning(
-                "Native worker '%s' failed for %s; falling back to Python worker: %s",
-                native_bin.name,
-                record.hf_repo_id,
-                native_exc,
-            )
+    already_loaded = state.pool.get_loaded_worker(record.id) is not None
+    event_bus = getattr(state, "event_bus", None)
 
-    if driver.adapter_path is None:
-        raise RuntimeError(
-            f"Native driver '{driver.manifest.id}' requires binary "
-            f"'{driver.manifest.native_binary or 'unknown'}' (not found)"
-        )
+    def _emit_model_loading(loading: bool, stage: str | None = None) -> None:
+        if event_bus is None or already_loaded:
+            return
+        payload: dict[str, Any] = {
+            "model_id": record.id,
+            "repo_id": record.hf_repo_id,
+            "task_type": task_type,
+            "loading": loading,
+        }
+        if stage is not None:
+            payload["stage"] = stage
+        event_bus.publish("model.loading", payload)
 
-    if job_id and not state.provisioner.is_env_ready(driver):
-        state.queue.update_progress(job_id, provisioning_progress, {"stage": provisioning_stage})
-    python_exe = await state.provisioner.ensure_env(driver, state.hardware)
-    if job_id and state.pool.get_loaded_worker(record.id) is None:
-        state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
-
-    return await state.pool.acquire(
-        model_id=record.id,
-        hf_repo_id=record.hf_repo_id,
-        task_type=task_type,
-        driver_id=record.driver_id,
-        model_dir=record.local_path,
-        device=state.hardware.preferred_device,
-        python_exe=python_exe,
-        adapter_path=driver.adapter_path,
-        config=config,
-        extra_pythonpath=state.settings.sdk_dir / "src",
-        exclusive=exclusive,
-        estimated_ram_bytes=estimated_ram_bytes,
+    initial_stage = (
+        "loading"
+        if (native_bin is not None or state.provisioner.is_env_ready(driver))
+        else "provisioning"
     )
+    _emit_model_loading(True, initial_stage)
+    try:
+        if native_bin is not None:
+            if job_id and not already_loaded:
+                state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
+            try:
+                return await state.pool.acquire(
+                    model_id=record.id,
+                    hf_repo_id=record.hf_repo_id,
+                    task_type=task_type,
+                    driver_id=record.driver_id,
+                    model_dir=record.local_path,
+                    device=state.hardware.preferred_device,
+                    native_binary=native_bin,
+                    runtime_kind="native",
+                    pinned=(pin_native_stt and task_type == "stt"),
+                    config=config,
+                    exclusive=exclusive,
+                    estimated_ram_bytes=estimated_ram_bytes,
+                )
+            except Exception as native_exc:
+                if driver.manifest.runtime != "hybrid" or driver.adapter_path is None:
+                    raise
+                logger.warning(
+                    "Native worker '%s' failed for %s; falling back to Python worker: %s",
+                    native_bin.name,
+                    record.hf_repo_id,
+                    native_exc,
+                )
+
+        if driver.adapter_path is None:
+            raise RuntimeError(
+                f"Native driver '{driver.manifest.id}' requires binary "
+                f"'{driver.manifest.native_binary or 'unknown'}' (not found)"
+            )
+
+        if not state.provisioner.is_env_ready(driver):
+            _emit_model_loading(True, "provisioning")
+            if job_id:
+                state.queue.update_progress(job_id, provisioning_progress, {"stage": provisioning_stage})
+        python_exe = await state.provisioner.ensure_env(driver, state.hardware)
+        _emit_model_loading(True, "loading")
+        if job_id and not already_loaded:
+            state.queue.update_progress(job_id, loading_progress, {"stage": loading_stage})
+
+        return await state.pool.acquire(
+            model_id=record.id,
+            hf_repo_id=record.hf_repo_id,
+            task_type=task_type,
+            driver_id=record.driver_id,
+            model_dir=record.local_path,
+            device=state.hardware.preferred_device,
+            python_exe=python_exe,
+            adapter_path=driver.adapter_path,
+            config=config,
+            extra_pythonpath=state.settings.sdk_dir / "src",
+            exclusive=exclusive,
+            estimated_ram_bytes=estimated_ram_bytes,
+        )
+    finally:
+        _emit_model_loading(False)
