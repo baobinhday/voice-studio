@@ -14,7 +14,7 @@ import urllib.request
 import wave
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from voice_studio_sdk import BaseTTSAdapter, SynthesisRequest, SynthesisResult
 
@@ -33,6 +33,38 @@ def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     except (ValueError, TypeError):
         filtered = {k: v for k, v in kwargs.items() if v is not None}
     return fn(*args, **filtered)
+
+
+def _patch_torch_jit_compat() -> None:
+    """Restore eager-mode no-op shims for torch.jit APIs removed in PyTorch 2.16+."""
+    try:
+        import torch  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    jit = getattr(torch, "jit", None)
+    if jit is None:
+        return
+
+    def _identity(obj: Any = None, *_args: Any, **_kwargs: Any) -> Any:
+        return obj if obj is not None else (lambda fn: fn)
+
+    shims: dict[str, Any] = {
+        "script": _identity,
+        "script_method": lambda fn: fn,
+        "ignore": _identity,
+        "unused": lambda fn: fn,
+        "export": lambda fn: fn,
+        "annotate": lambda _typ, val: val,
+        "is_scripting": lambda: False,
+        "is_tracing": lambda: False,
+        "Final": Final,
+    }
+    if hasattr(torch, "nn") and hasattr(torch.nn, "Module"):
+        shims["ScriptModule"] = torch.nn.Module
+
+    for name, fallback in shims.items():
+        if not hasattr(jit, name):
+            setattr(jit, name, fallback)
 
 
 def _clear_torch_cache() -> None:
@@ -127,6 +159,7 @@ class Adapter(BaseTTSAdapter):
         self._prompt_cache: dict[tuple[str, int], Any] = {}
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
+        _patch_torch_jit_compat()
         _ensure_luxtts_repo()
         from zipvoice.luxvoice import LuxTTS  # type: ignore[import-not-found]
 
