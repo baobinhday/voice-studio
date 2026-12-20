@@ -55,3 +55,23 @@ def test_patch_torch_jit_compat_fills_missing_apis_without_overwriting(
     assert fake_jit.is_tracing() is False
     assert fake_jit.annotate(int, 42) == 42
     assert fake_jit.ScriptModule is fake_nn.Module
+
+
+def test_global_worker_runner_torch_jit_shim(monkeypatch: pytest.MonkeyPatch) -> None:
+    import voice_studio_sdk.worker_runner as wr
+
+    fake_jit = types.SimpleNamespace()
+    fake_torch = types.ModuleType("torch")
+    fake_torch.jit = fake_jit  # type: ignore[attr-defined]
+    fake_torch.nn = types.SimpleNamespace(Module=type("FakeBaseModule", (), {}))  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    wr._patch_torch_jit_compat()
+
+    @fake_jit.script
+    def double(n: int) -> int:
+        return n * 2
+
+    assert double(6) == 12
+    assert fake_jit.is_scripting() is False
+    assert fake_jit.ScriptModule is fake_torch.nn.Module

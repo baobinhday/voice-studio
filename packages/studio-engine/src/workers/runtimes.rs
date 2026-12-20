@@ -492,6 +492,19 @@ pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
         "VOICE_STUDIO_RUNTIMES_DIR".to_string(),
         settings.runtimes_dir().to_string_lossy().into_owned(),
     );
+    let sdk_src = settings.sdk_dir.join("src");
+    if sdk_src.is_dir() {
+        let mut paths = vec![sdk_src];
+        if let Some(existing) = env::var_os("PYTHONPATH").filter(|v| !v.is_empty()) {
+            paths.extend(env::split_paths(&existing));
+        }
+        if let Ok(joined) = env::join_paths(paths) {
+            env_map.insert(
+                "PYTHONPATH".to_string(),
+                joined.to_string_lossy().into_owned(),
+            );
+        }
+    }
     if let Some(ort) = resolve_ort_dylib(settings) {
         env_map.insert(
             "ORT_DYLIB_PATH".to_string(),
@@ -595,6 +608,22 @@ mod tests {
         fs::write(&real_dylib, dylib_hdr).unwrap();
         assert!(!is_macho_dsym(&real_dylib));
         assert_eq!(resolve_ort_dylib(&cfg), Some(real_dylib));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_sanitized_env_prepends_sdk_src_to_pythonpath() {
+        let root = env::temp_dir().join(format!("vs_rt_sdk_{}", Uuid::new_v4().simple()));
+        let mut cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let sdk_src = root.join("sdk").join("src");
+        fs::create_dir_all(&sdk_src).unwrap();
+        cfg.sdk_dir = root.join("sdk");
+
+        let env_map = build_sanitized_env(&cfg);
+        let pythonpath = env_map.get("PYTHONPATH").expect("PYTHONPATH should be set");
+        let first_entry = env::split_paths(pythonpath).next().unwrap();
+        assert_eq!(first_entry, sdk_src);
 
         let _ = fs::remove_dir_all(&root);
     }

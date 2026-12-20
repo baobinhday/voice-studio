@@ -267,6 +267,53 @@ async fn run_cmd(program: &Path, args: &[String]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Adjust driver dependency specs for platform constraints (e.g. macOS Intel PyTorch).
+#[must_use]
+pub fn adapt_packages_for_hardware(
+    packages: Vec<String>,
+    hardware: &HardwareProfile,
+) -> Vec<String> {
+    let is_macos_intel = hardware.os.eq_ignore_ascii_case("darwin")
+        && matches!(hardware.arch.to_ascii_lowercase().as_str(), "x86_64" | "amd64");
+    if !is_macos_intel {
+        return packages;
+    }
+
+    let mut adapted = Vec::with_capacity(packages.len() + 1);
+    let mut has_torch = false;
+    let mut has_numpy = false;
+    for pkg in packages {
+        let stripped = pkg.trim();
+        let lowered = stripped.to_ascii_lowercase();
+        if lowered == "torch" {
+            adapted.push("torch==2.2.2".to_string());
+            has_torch = true;
+        } else if lowered == "torchaudio" {
+            adapted.push("torchaudio==2.2.2".to_string());
+            has_torch = true;
+        } else if lowered == "numpy" {
+            adapted.push("numpy<2".to_string());
+            has_numpy = true;
+        } else {
+            if lowered.starts_with("torch==")
+                || lowered.starts_with("torch>=")
+                || lowered.starts_with("torch<=")
+                || lowered.starts_with("torchaudio")
+            {
+                has_torch = true;
+            }
+            if lowered.starts_with("numpy") {
+                has_numpy = true;
+            }
+            adapted.push(stripped.to_string());
+        }
+    }
+    if has_torch && !has_numpy {
+        adapted.push("numpy<2".to_string());
+    }
+    adapted
+}
+
 /// Manages isolated `uv` Python virtual environments for Tier-2 Python driver fallback.
 #[derive(Default)]
 pub struct EnvProvisioner {
@@ -358,6 +405,7 @@ impl EnvProvisioner {
                 break;
             }
         }
+        let packages = adapt_packages_for_hardware(packages, hardware);
 
         let mut install_args = vec![
             "pip".to_string(),
@@ -381,5 +429,40 @@ impl EnvProvisioner {
         run_cmd(&uv_bin, &install_args).await?;
         fs::write(&marker, &driver.manifest.version)?;
         Ok(python_exe)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hw(os: &str, arch: &str) -> HardwareProfile {
+        HardwareProfile {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            accelerators: vec!["cpu".to_string()],
+            preferred_device: "cpu".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 8 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        }
+    }
+
+    #[test]
+    fn adapt_packages_for_hardware_pins_macos_intel_torch_and_numpy() {
+        let pkgs = vec!["torch".into(), "torchaudio".into(), "soundfile".into()];
+        let intel = adapt_packages_for_hardware(pkgs.clone(), &hw("darwin", "x86_64"));
+        assert_eq!(
+            intel,
+            vec!["torch==2.2.2", "torchaudio==2.2.2", "soundfile", "numpy<2"]
+        );
+
+        let arm = adapt_packages_for_hardware(pkgs.clone(), &hw("darwin", "arm64"));
+        assert_eq!(arm, pkgs);
+
+        let win = adapt_packages_for_hardware(pkgs.clone(), &hw("windows", "x86_64"));
+        assert_eq!(win, pkgs);
     }
 }

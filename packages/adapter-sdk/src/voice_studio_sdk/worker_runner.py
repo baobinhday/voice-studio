@@ -14,7 +14,7 @@ import json
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from .schemas import (
     MusicGenerationRequest,
@@ -25,7 +25,40 @@ from .schemas import (
 )
 
 
+def _patch_torch_jit_compat() -> None:
+    """Restore eager-mode no-op shims for torch.jit APIs removed in PyTorch 2.16+."""
+    try:
+        import torch  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    jit = getattr(torch, "jit", None)
+    if jit is None:
+        return
+
+    def _identity(obj: Any = None, *_args: Any, **_kwargs: Any) -> Any:
+        return obj if obj is not None else (lambda fn: fn)
+
+    shims: dict[str, Any] = {
+        "script": _identity,
+        "script_method": lambda fn: fn,
+        "ignore": _identity,
+        "unused": lambda fn: fn,
+        "export": lambda fn: fn,
+        "annotate": lambda _typ, val: val,
+        "is_scripting": lambda: False,
+        "is_tracing": lambda: False,
+        "Final": Final,
+    }
+    if hasattr(torch, "nn") and hasattr(torch.nn, "Module"):
+        shims["ScriptModule"] = torch.nn.Module
+
+    for name, fallback in shims.items():
+        if not hasattr(jit, name):
+            setattr(jit, name, fallback)
+
+
 def _load_adapter_instance(adapter_path: Path) -> Any:
+    _patch_torch_jit_compat()
     spec = importlib.util.spec_from_file_location("voice_studio_user_adapter", adapter_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load adapter module from {adapter_path}")
@@ -80,6 +113,7 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
         return {"status": "ok"}, False
 
     if method == "load":
+        _patch_torch_jit_compat()
         adapter.load(
             model_dir=params["model_dir"],
             device=params.get("device", "cpu"),

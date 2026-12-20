@@ -24,6 +24,27 @@ use crate::workers::{
     resolve_espeak_ng_dylib, resolve_native_binary_for_driver, resolve_ort_dylib,
 };
 
+const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
+    "vieneu-tts",
+    "kokoro",
+    "transformers",
+    "onnx-gguf",
+    "zerotts",
+    "coqui-tts",
+];
+
+fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {
+    match value {
+        Some(Value::Bool(b)) => b,
+        Some(Value::String(s)) => !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
+        _ => default,
+    }
+}
+
 fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
     !matches!(
         (driver_id, fmt),
@@ -269,6 +290,7 @@ pub async fn acquire_driver_worker_opts(
         initial_stage,
     );
     let load_config = json!({
+        "task_type": task_type,
         "hf_repo_id": model.hf_repo_id,
         "trust_remote_code": model.trust_remote_code_approved,
     });
@@ -526,7 +548,11 @@ pub async fn synthesize_to_wav_unlocked(
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0)
         .clamp(0.0, 5.0);
-    extra_map.remove("lock_default_voice");
+    let lock_default_voice = coerce_bool_opt(extra_map.remove("lock_default_voice"), true);
+
+    let has_explicit_voice = voice_sample.is_some() || extra_map.contains_key("preset_voice_id");
+    let can_auto_anchor = driver.manifest.capabilities.voice_cloning
+        && !AUTO_ANCHOR_EXCLUDED_DRIVERS.contains(&driver.manifest.id.as_str());
 
     if let Some(pid) = preset_id {
         extra_map
@@ -595,6 +621,19 @@ pub async fn synthesize_to_wav_unlocked(
         fs::create_dir_all(parent)?;
     }
     fs::create_dir_all(&outputs_dir)?;
+
+    let ephemeral_anchor_path = if lock_default_voice
+        && !has_explicit_voice
+        && can_auto_anchor
+        && segments.len() > 1
+        && ref_audio_path.is_none()
+    {
+        Some(outputs_dir.join(format!(".anchor_{}.wav", &Uuid::new_v4().simple().to_string()[..10])))
+    } else {
+        None
+    };
+    let mut anchor_ready = false;
+    let mut anchor_ref_text: Option<String> = None;
 
     let job_id = params.job_id.unwrap_or_default();
     let total = segments.len();
@@ -665,6 +704,17 @@ pub async fn synthesize_to_wav_unlocked(
                 None
             };
             let mut seg_extra_map = extra_map.clone();
+            let (seg_ref_audio, seg_ref_text) = if anchor_ready
+                && let Some(ref anchor_path) = ephemeral_anchor_path
+            {
+                seg_extra_map.remove("voice_design_prompt");
+                (
+                    Some(anchor_path.to_string_lossy().to_string()),
+                    anchor_ref_text.clone(),
+                )
+            } else {
+                (ref_audio_path.clone(), ref_text.clone())
+            };
             if can_instruct {
                 let seg_inst = seg
                     .delivery_tag
@@ -682,8 +732,8 @@ pub async fn synthesize_to_wav_unlocked(
             let rpc_params = json!({
                 "text": seg.text,
                 "output_path": chunk_path.to_string_lossy(),
-                "voice_sample_path": ref_audio_path,
-                "reference_text": ref_text,
+                "voice_sample_path": seg_ref_audio,
+                "reference_text": seg_ref_text,
                 "language": lang,
                 "speed": speed,
                 "extra_params": seg_extra_map,
@@ -691,6 +741,15 @@ pub async fn synthesize_to_wav_unlocked(
             worker
                 .call("synthesize", rpc_params, Duration::from_secs(300), cb)
                 .await?;
+            if !anchor_ready
+                && let Some(ref anchor_path) = ephemeral_anchor_path
+                && let Ok((_, dur)) = wav_meta(&chunk_path)
+                && dur > 0.15
+                && fs::copy(&chunk_path, anchor_path).is_ok()
+            {
+                anchor_ready = true;
+                anchor_ref_text = Some(seg.text.clone());
+            }
             chunk_files.push((chunk_path, seg.pause_after_sec));
 
             if params.report_progress && !job_id.is_empty() {
@@ -732,6 +791,9 @@ pub async fn synthesize_to_wav_unlocked(
         let _ = fs::copy(src_chunk, anchor_dst);
     }
 
+    if let Some(ref anchor_path) = ephemeral_anchor_path {
+        let _ = fs::remove_file(anchor_path);
+    }
     for (path, _) in &chunk_files {
         let _ = fs::remove_file(path);
     }
