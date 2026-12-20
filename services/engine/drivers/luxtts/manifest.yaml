@@ -7,6 +7,7 @@ capabilities:
   voice_cloning: true
   voice_design: false
   streaming: false
+  requires_reference_audio: true
   emotions: []
 hardware:
   darwin_arm64: ["mps", "cpu"]

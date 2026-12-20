@@ -728,6 +728,8 @@ export const viDict: LocaleDict = {
   voiceEditBtn: "Sửa tên & thuộc tính",
   voicePickerFavoritesFilter: "Yêu thích",
   voicePickerNoVoicesHint: "Model này chưa có giọng mẫu sẵn. Hãy tạo Voice Clone để thêm giọng đọc của riêng bạn.",
+  selectClonedVoicePlaceholder: "Chọn giọng mẫu (Voice Clone)",
+  voiceCloneRequiredHint: "Model này không có giọng mặc định. Hãy chọn hoặc tạo 1 giọng mẫu (Voice Clone) để tạo âm thanh.",
   aboutUpdateToastDesc: "Nhấn để xem thông tin phiên bản mới và tải về.",
   aboutUpdateToastAction: "Xem",
 

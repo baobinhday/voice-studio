@@ -94,6 +94,26 @@ struct ModelVoiceMetaPatchRequest {
     reset_meta: bool,
 }
 
+fn model_requires_reference_audio(
+    repo_id: &str,
+    driver_id: &str,
+    driver_requires_ref: bool,
+) -> bool {
+    if driver_requires_ref {
+        return true;
+    }
+    let repo_low = repo_id.to_ascii_lowercase();
+    if repo_low.contains("qwen3-tts")
+        && repo_low.contains("-base")
+        && !repo_low.contains("customvoice")
+        && !repo_low.contains("voicedesign")
+    {
+        return true;
+    }
+    driver_id == "cosyvoice"
+        && (repo_low.contains("cosyvoice2") || repo_low.contains("cosyvoice3"))
+}
+
 async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
     let cfg = state.settings.read().await.clone();
     let registry = load_driver_registry(&cfg);
@@ -126,6 +146,11 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 .get(&m.driver_id)
                 .map(|d| d.manifest.capabilities.emotions.clone())
                 .unwrap_or_default();
+            let driver_requires_ref = registry
+                .get(&m.driver_id)
+                .is_some_and(|d| d.manifest.capabilities.requires_reference_audio);
+            let requires_reference_audio =
+                model_requires_reference_audio(&m.hf_repo_id, &m.driver_id, driver_requires_ref);
             let supported_tags = resolve_model_supported_tags(
                 &m.hf_repo_id,
                 &m.driver_id,
@@ -148,6 +173,7 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 "runtime": runtime,
                 "estimated_ram_bytes": estimated_ram_bytes,
                 "capabilities": caps,
+                "requires_reference_audio": requires_reference_audio,
                 "supported_tags": supported_tags,
                 "requires_tasks": requires_tasks,
                 "dependents": dependents,
@@ -572,4 +598,45 @@ async fn delete_model(
         "deleted": deleted,
         "id": model_id,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_requires_reference_audio_identifies_clone_only_models() {
+        assert!(model_requires_reference_audio("SWivid/F5-TTS", "f5-tts", true));
+        assert!(model_requires_reference_audio("YatharthS/LuxTTS", "luxtts", true));
+        assert!(model_requires_reference_audio(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            "qwen3-tts",
+            false
+        ));
+        assert!(model_requires_reference_audio(
+            "FunAudioLLM/CosyVoice2-0.5B",
+            "cosyvoice",
+            false
+        ));
+        assert!(!model_requires_reference_audio(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "qwen3-tts",
+            false
+        ));
+        assert!(!model_requires_reference_audio(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "qwen3-tts",
+            false
+        ));
+        assert!(!model_requires_reference_audio(
+            "onnx-community/Kokoro-82M-v1.0-ONNX",
+            "kokoro",
+            false
+        ));
+        assert!(!model_requires_reference_audio(
+            "ResembleAI/chatterbox",
+            "chatterbox",
+            false
+        ));
+    }
 }

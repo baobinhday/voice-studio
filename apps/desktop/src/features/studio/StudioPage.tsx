@@ -175,6 +175,8 @@ export function StudioPage() {
 
   const presetVoices = modelVoicesQuery.data?.voices ?? [];
   const voices = voicesQuery.data?.voices ?? [];
+  const requiresReferenceVoice =
+    Boolean(activeModel?.requires_reference_audio) && presetVoices.length === 0;
 
   useEffect(() => {
     if (!selectedVoiceId.startsWith("preset:")) return;
@@ -184,12 +186,31 @@ export function StudioPage() {
     }
   }, [activeModelId, modelVoicesQuery.isSuccess, presetVoices, selectedVoiceId]);
 
+  useEffect(() => {
+    if (!requiresReferenceVoice || modelVoicesQuery.isFetching || voicesQuery.isFetching) return;
+    const hasValidClone = voices.some((v) => v.id === selectedVoiceId);
+    if (hasValidClone) return;
+    if (voices.length > 0) {
+      setSelectedVoiceId(voices[0].id);
+    } else if (selectedVoiceId !== "") {
+      setSelectedVoiceId("");
+    }
+  }, [
+    modelVoicesQuery.isFetching,
+    requiresReferenceVoice,
+    selectedVoiceId,
+    voices,
+    voicesQuery.isFetching,
+  ]);
+
   const activePreset = selectedVoiceId.startsWith("preset:")
     ? presetVoices.find((pv) => `preset:${pv.id}` === selectedVoiceId) ?? null
     : null;
   const activeVoice = voices.find((v) => v.id === selectedVoiceId) ?? null;
   const activeVoiceLabel =
-    activePreset?.name ?? activeVoice?.name ?? t("defaultVoiceOption");
+    activePreset?.name ??
+    activeVoice?.name ??
+    (requiresReferenceVoice ? t("selectClonedVoicePlaceholder") : t("defaultVoiceOption"));
   const historyItems = historyQuery.data?.generations ?? [];
 
   const generateMutation = useMutation({
@@ -456,7 +477,7 @@ export function StudioPage() {
                 )}
                 <Button
                   variant="primary"
-                  isDisabled={!activeModelId || !text.trim()}
+                  isDisabled={!activeModelId || !text.trim() || (requiresReferenceVoice && !activeVoice)}
                   isPending={generateMutation.isPending}
                   onPress={() => generateMutation.mutate()}
                 >
@@ -588,11 +609,27 @@ export function StudioPage() {
                   }
                   value={selectedVoiceId}
                   onChange={setSelectedVoiceId}
+                  allowDefaultOption={!requiresReferenceVoice}
                   modelId={activeModelId}
                   presetVoices={presetVoices}
                   savedVoices={voices}
                   isLoadingVoices={modelVoicesQuery.isFetching}
                 />
+                {requiresReferenceVoice && !activeVoice && (
+                  <div className="space-y-2 rounded-xl border border-warning/40 bg-warning/10 p-3">
+                    <p className="text-[11px] leading-relaxed text-foreground">
+                      {t("voiceCloneRequiredHint")}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={openVoiceCloneCreator}
+                    >
+                      {t("addVoiceBtn")}
+                    </Button>
+                  </div>
+                )}
 
                 {/* Spoken Language */}
                 <div className="flex flex-col gap-1.5">
@@ -713,19 +750,21 @@ export function StudioPage() {
                 </div>
 
                 {/* Voice Consistency Lock */}
-                <div className="flex flex-col gap-1.5">
-                  <Switch isSelected={voiceLock} onChange={setVoiceLock}>
-                    <Switch.Content>
-                      <Switch.Control>
-                        <Switch.Thumb />
-                      </Switch.Control>
-                      {t("voiceLockLabel")}
-                    </Switch.Content>
-                  </Switch>
-                  <p className="text-[11px] leading-relaxed text-muted">
-                    {t("voiceLockHint")}
-                  </p>
-                </div>
+                {!requiresReferenceVoice && (
+                  <div className="flex flex-col gap-1.5">
+                    <Switch isSelected={voiceLock} onChange={setVoiceLock}>
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                        {t("voiceLockLabel")}
+                      </Switch.Content>
+                    </Switch>
+                    <p className="text-[11px] leading-relaxed text-muted">
+                      {t("voiceLockHint")}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Bottom Action */}

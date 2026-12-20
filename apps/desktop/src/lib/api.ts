@@ -223,6 +223,7 @@ export interface InstalledModel {
   loaded: boolean;
   estimated_ram_bytes?: number;
   capabilities?: string[];
+  requires_reference_audio?: boolean;
   supported_tags?: SupportedExpressionTags;
   requires_tasks?: string[];
   dependents?: {
@@ -241,6 +242,7 @@ export interface DriverSummary {
     voice_cloning?: boolean;
     voice_design?: boolean;
     streaming?: boolean;
+    requires_reference_audio?: boolean;
     emotions?: string[];
   };
 }

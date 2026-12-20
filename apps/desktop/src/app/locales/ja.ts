@@ -710,6 +710,8 @@ export const jaDict: LocaleDict = {
   voiceEditBtn: "ボイス情報を編集",
   voicePickerFavoritesFilter: "お気に入り",
   voicePickerNoVoicesHint: "このモデルにはプリセット音声がありません。ボイスクローンを作成して追加してください。",
+  selectClonedVoicePlaceholder: "クローン音声を選択",
+  voiceCloneRequiredHint: "このモデルにはデフォルト音声がありません。クローン音声を選択または作成してください。",
   aboutUpdateToastDesc: "クリックして詳細とダウンロードリンクを表示します。",
   aboutUpdateToastAction: "詳細",
 

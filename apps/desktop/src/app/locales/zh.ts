@@ -710,6 +710,8 @@ export const zhDict: LocaleDict = {
   voiceEditBtn: "编辑声音信息",
   voicePickerFavoritesFilter: "收藏",
   voicePickerNoVoicesHint: "此模型暂无内置预设声音，请创建克隆声音以添加到此处。",
+  selectClonedVoicePlaceholder: "选择克隆音色",
+  voiceCloneRequiredHint: "此模型无默认音色，请先选择或创建一个克隆音色。",
   aboutUpdateToastDesc: "点击查看更新详情并下载新版本。",
   aboutUpdateToastAction: "查看",
 

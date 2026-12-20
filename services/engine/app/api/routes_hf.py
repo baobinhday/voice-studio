@@ -570,6 +570,24 @@ async def list_drivers(request: Request) -> dict[str, object]:
     }
 
 
+def _model_requires_reference_audio(
+    repo_id: str,
+    driver_id: str,
+    driver_requires_ref: bool,
+) -> bool:
+    if driver_requires_ref:
+        return True
+    repo_low = repo_id.lower()
+    if (
+        "qwen3-tts" in repo_low
+        and "-base" in repo_low
+        and "customvoice" not in repo_low
+        and "voicedesign" not in repo_low
+    ):
+        return True
+    return driver_id == "cosyvoice" and ("cosyvoice2" in repo_low or "cosyvoice3" in repo_low)
+
+
 @router.get("/models")
 async def list_models(request: Request) -> dict[str, object]:
     """List all installed models along with active pool slot, capabilities, and dependent info."""
@@ -605,6 +623,14 @@ async def list_models(request: Request) -> dict[str, object]:
                         metadata_json=m.metadata_json,
                         driver_registry=registry,
                     )
+                ),
+                "requires_reference_audio": _model_requires_reference_audio(
+                    m.hf_repo_id,
+                    m.driver_id,
+                    bool(
+                        m.driver_id in registry
+                        and registry[m.driver_id].manifest.capabilities.requires_reference_audio
+                    ),
                 ),
                 "supported_tags": resolve_model_supported_tags(
                     repo_id=m.hf_repo_id,

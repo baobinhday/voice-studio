@@ -28,6 +28,8 @@ pub struct DriverCapabilities {
     #[serde(default)]
     pub streaming: bool,
     #[serde(default)]
+    pub requires_reference_audio: bool,
+    #[serde(default)]
     pub emotions: Vec<String>,
 }
 

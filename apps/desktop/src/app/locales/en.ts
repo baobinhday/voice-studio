@@ -715,6 +715,8 @@ export const enDict = {
   voiceEditBtn: "Edit voice details",
   voicePickerFavoritesFilter: "Favorites",
   voicePickerNoVoicesHint: "This model has no built-in presets yet. Clone a voice to add custom voices here.",
+  selectClonedVoicePlaceholder: "Select a cloned voice",
+  voiceCloneRequiredHint: "This model has no default voice. Select or create a Voice Clone to generate.",
   aboutUpdateToastDesc: "Click to view release details and download the update.",
   aboutUpdateToastAction: "View",
 

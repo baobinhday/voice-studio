@@ -14,6 +14,7 @@ class AdapterCapabilities(BaseModel):
     voice_cloning: bool = False
     voice_design: bool = False
     streaming: bool = False
+    requires_reference_audio: bool = False
     emotions: list[str] = Field(default_factory=list)
     vocals: bool = False
     instrumental: bool = False

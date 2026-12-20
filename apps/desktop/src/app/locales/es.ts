@@ -719,6 +719,8 @@ export const esDict: LocaleDict = {
   voiceEditBtn: "Editar detalles de la voz",
   voicePickerFavoritesFilter: "Favoritas",
   voicePickerNoVoicesHint: "Este modelo no tiene voces predefinidas. Clona una voz para añadir voces personalizadas aquí.",
+  selectClonedVoicePlaceholder: "Seleccionar voz clonada",
+  voiceCloneRequiredHint: "Este modelo no tiene voz predeterminada. Selecciona o crea una voz clonada.",
   aboutUpdateToastDesc: "Haz clic para ver los detalles y descargar la nueva versión.",
   aboutUpdateToastAction: "Ver",
 

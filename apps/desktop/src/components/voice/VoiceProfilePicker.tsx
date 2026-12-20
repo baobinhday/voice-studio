@@ -39,6 +39,7 @@ interface VoiceProfilePickerProps {
   onChange: (nextValue: string) => void;
   defaultOptionValue?: string;
   defaultOptionLabel?: string;
+  allowDefaultOption?: boolean;
   inheritedVoiceValue?: string;
   modelId: string;
   presetVoices: ModelPresetVoice[];
@@ -56,6 +57,7 @@ export function VoiceProfilePicker({
   onChange,
   defaultOptionValue = "",
   defaultOptionLabel,
+  allowDefaultOption = true,
   inheritedVoiceValue,
   modelId,
   presetVoices,
@@ -101,8 +103,21 @@ export function VoiceProfilePicker({
     return map;
   }, [unifiedPresets, unifiedSaved]);
 
+  const placeholderOption: UnifiedVoiceOption = useMemo(
+    () => ({
+      ...defaultOption,
+      value: defaultOptionValue,
+      displayName: t("selectClonedVoicePlaceholder"),
+      description: t("voiceCloneRequiredHint"),
+    }),
+    [defaultOption, defaultOptionValue, t],
+  );
+
   const activeOption: UnifiedVoiceOption = useMemo(() => {
     if (!value || value === defaultOptionValue) {
+      if (!allowDefaultOption) {
+        return placeholderOption;
+      }
       if (inheritedVoiceValue) {
         const inherited = findByValue.get(inheritedVoiceValue);
         if (inherited) {
@@ -115,8 +130,20 @@ export function VoiceProfilePicker({
       }
       return { ...defaultOption, value: defaultOptionValue };
     }
-    return findByValue.get(value) ?? { ...defaultOption, value: defaultOptionValue };
-  }, [defaultLabel, defaultOption, defaultOptionValue, findByValue, inheritedVoiceValue, value]);
+    return (
+      findByValue.get(value) ??
+      (allowDefaultOption ? { ...defaultOption, value: defaultOptionValue } : placeholderOption)
+    );
+  }, [
+    allowDefaultOption,
+    defaultLabel,
+    defaultOption,
+    defaultOptionValue,
+    findByValue,
+    inheritedVoiceValue,
+    placeholderOption,
+    value,
+  ]);
 
   const defaultPreviewTarget: UnifiedVoiceOption = useMemo(() => {
     if (inheritedVoiceValue) {
@@ -170,6 +197,7 @@ export function VoiceProfilePicker({
   const filteredSaved = sortFavoritesFirst(unifiedSaved.filter(matchesSearchAndFilters));
 
   const showDefaultRow =
+    allowDefaultOption &&
     !favoritesOnly &&
     genderFilter === "all" &&
     (!search.trim() || defaultLabel.toLowerCase().includes(search.trim().toLowerCase()));
