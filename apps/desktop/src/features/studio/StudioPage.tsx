@@ -8,6 +8,7 @@ import {
   Input,
   Label,
   ListBox,
+  Popover,
   Select,
   Slider,
   Spinner,
@@ -19,8 +20,10 @@ import {
 } from "@heroui/react";
 import {
   AudioLines,
+  ChevronDown,
   Download,
   Eraser,
+  Info,
   Play,
   RotateCcw,
   Sparkles,
@@ -36,7 +39,6 @@ import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
 import {
   apiFetch,
   downloadEngineFile,
-  type DriverSummary,
   type GenerationItem,
   type InstalledModel,
   type ModelVoicesResponse,
@@ -46,28 +48,22 @@ import {
   type VoiceProfile,
 } from "../../lib/api";
 
-const EXPRESSION_TAGS = [
-  { key: "tagPauseShort", tag: "[pause 0.5s]", kind: "pause" as const, aliases: [] as readonly string[] },
-  { key: "tagPauseLong", tag: "[pause 1.0s]", kind: "pause" as const, aliases: [] as readonly string[] },
-  {
-    key: "tagLaugh",
-    tag: "[laugh]",
-    kind: "emotion" as const,
-    aliases: ["[laugh]", "[laughter]", "[chuckle]", "(laughing)", "[cười]"],
-  },
-  {
-    key: "tagSigh",
-    tag: "[sigh]",
-    kind: "emotion" as const,
-    aliases: ["[sigh]", "[thở dài]"],
-  },
-  {
-    key: "tagClearThroat",
-    tag: "[clear throat]",
-    kind: "emotion" as const,
-    aliases: ["[clear throat]", "[cough]", "[hắng giọng]"],
-  },
+const PAUSE_TAGS = [
+  { key: "tagPauseShort", tag: "[pause 0.5s]" },
+  { key: "tagPauseLong", tag: "[pause 1.0s]" },
 ] as const;
+
+const TAG_LABEL_KEY_MAP: Record<string, "tagLaugh" | "tagSigh" | "tagClearThroat"> = {
+  "[laugh]": "tagLaugh",
+  "[sigh]": "tagSigh",
+  "[clear throat]": "tagClearThroat",
+};
+
+function formatTagLabel(tag: string, t: (k: "tagLaugh" | "tagSigh" | "tagClearThroat") => string): string {
+  const key = TAG_LABEL_KEY_MAP[tag];
+  if (key) return t(key);
+  return tag.replace(/^\[|\]$/g, "");
+}
 
 const EMOTION_PRESETS = [
   { id: "neutral", key: "emotionNeutral" },
@@ -148,12 +144,6 @@ export function StudioPage() {
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
   });
 
-  const driversQuery = useQuery({
-    queryKey: ["drivers"],
-    queryFn: () => apiFetch<{ drivers: DriverSummary[] }>("/api/v1/drivers"),
-    staleTime: 60_000,
-  });
-
   const voicesQuery = useQuery({
     queryKey: ["voices", "cloned"],
     queryFn: () => apiFetch<{ voices: VoiceProfile[] }>("/api/v1/voices?type=cloned"),
@@ -174,11 +164,8 @@ export function StudioPage() {
   const activeModelLoad = useModelLoadStore((s) =>
     activeModelId ? s.active[activeModelId] : undefined,
   );
-  const activeDriver =
-    (driversQuery.data?.drivers ?? []).find((d) => d.id === activeModel?.driver_id) ?? null;
-  const supportedEmotionSet = new Set(
-    (activeDriver?.capabilities?.emotions ?? []).map((e) => e.trim().toLowerCase()),
-  );
+  const supportedSounds = activeModel?.supported_tags?.sounds ?? [];
+  const supportedDelivery = activeModel?.supported_tags?.delivery ?? [];
 
   const modelVoicesQuery = useQuery({
     queryKey: ["model-voices", activeModelId],
@@ -319,43 +306,102 @@ export function StudioPage() {
         <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator px-6 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-xs font-medium text-muted">{t("quickTags")}:</span>
-            {EXPRESSION_TAGS.map((item) => {
-              const isSupported =
-                item.kind === "pause" ||
-                !activeModel ||
-                !activeDriver ||
-                item.aliases.some((a) => supportedEmotionSet.has(a));
-              if (isSupported) {
-                return (
-                  <Button
-                    key={item.tag}
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => insertTag(item.tag)}
-                    className="h-7 px-2.5 text-xs"
-                  >
-                    {t(item.key)}
-                  </Button>
-                );
-              }
-              return (
-                <Tooltip key={item.tag} delay={150}>
-                  <Tooltip.Trigger className="inline-flex cursor-not-allowed">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      isDisabled
-                      className="pointer-events-none h-7 px-2.5 text-xs opacity-50"
-                    >
-                      {t(item.key)}
-                    </Button>
-                  </Tooltip.Trigger>
-                  <Tooltip.Content placement="bottom">
-                    {t("tagUnsupportedByModel").replace("{model}", shortRepoName(activeModel.hf_repo_id))}
-                  </Tooltip.Content>
-                </Tooltip>
-              );
-            })}
+            {PAUSE_TAGS.map((item) => (
+              <Button
+                key={item.tag}
+                size="sm"
+                variant="secondary"
+                onPress={() => insertTag(item.tag)}
+                className="h-7 px-2.5 text-xs"
+              >
+                {t(item.key)}
+              </Button>
+            ))}
+
+            {supportedSounds.length > 0 && supportedSounds.length <= 3 ? (
+              supportedSounds.map((tag) => (
+                <Button
+                  key={tag}
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => insertTag(tag)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {formatTagLabel(tag, t)}
+                </Button>
+              ))
+            ) : supportedSounds.length > 3 ? (
+              <Popover>
+                <Popover.Trigger className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-surface-secondary px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary/80">
+                  <span>
+                    {t("tagGroupSounds")} ({supportedSounds.length})
+                  </span>
+                  <ChevronDown className="h-3 w-3 text-muted" />
+                </Popover.Trigger>
+                <Popover.Content placement="bottom start" offset={6} className="w-[300px] max-w-[calc(100vw-2rem)]">
+                  <Popover.Dialog className="space-y-2 p-3">
+                    <Popover.Heading className="text-xs font-semibold text-muted">
+                      {t("tagGroupSounds")}
+                    </Popover.Heading>
+                    <div className="flex flex-wrap gap-1.5">
+                      {supportedSounds.map((tag) => (
+                        <Button
+                          key={tag}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => insertTag(tag)}
+                          className="h-7 px-2.5 text-xs font-mono"
+                        >
+                          {tag}
+                        </Button>
+                      ))}
+                    </div>
+                  </Popover.Dialog>
+                </Popover.Content>
+              </Popover>
+            ) : null}
+
+            {supportedDelivery.length > 0 && (
+              <Popover>
+                <Popover.Trigger className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-surface-secondary px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary/80">
+                  <span>
+                    {t("tagGroupDelivery")} ({supportedDelivery.length})
+                  </span>
+                  <ChevronDown className="h-3 w-3 text-muted" />
+                </Popover.Trigger>
+                <Popover.Content placement="bottom start" offset={6} className="w-[320px] max-w-[calc(100vw-2rem)]">
+                  <Popover.Dialog className="space-y-2 p-3">
+                    <Popover.Heading className="text-xs font-semibold text-muted">
+                      {t("tagGroupDelivery")}
+                    </Popover.Heading>
+                    <div className="flex flex-wrap gap-1.5">
+                      {supportedDelivery.map((tag) => (
+                        <Button
+                          key={tag}
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => insertTag(tag)}
+                          className="h-7 px-2.5 text-xs font-mono"
+                        >
+                          {tag}
+                        </Button>
+                      ))}
+                    </div>
+                  </Popover.Dialog>
+                </Popover.Content>
+              </Popover>
+            )}
+
+            {activeModel && supportedSounds.length === 0 && supportedDelivery.length === 0 && (
+              <Tooltip delay={150}>
+                <Tooltip.Trigger className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted hover:text-foreground">
+                  <Info className="h-3.5 w-3.5" />
+                </Tooltip.Trigger>
+                <Tooltip.Content placement="bottom">
+                  {t("tagPauseOnlyHint")}
+                </Tooltip.Content>
+              </Tooltip>
+            )}
           </div>
           {text.length > 0 && (
             <Button size="sm" variant="ghost" onPress={() => setText("")}>

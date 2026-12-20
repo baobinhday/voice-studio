@@ -68,7 +68,12 @@ class Adapter(BaseTTSAdapter):
 
             ctx = torch.inference_mode()
 
-        design_prompt = (req.extra_params or {}).get("voice_design_prompt")
+        extra = req.extra_params or {}
+        design_prompt = str(extra.get("voice_design_prompt") or "").strip() or None
+        if design_prompt is None:
+            raw_emo = str(extra.get("emotion") or "").strip().lower()
+            if raw_emo and raw_emo != "neutral":
+                design_prompt = f"Speak with a {raw_emo} tone."
         with ctx:
             wav_out = _call_filtered(
                 self._model.generate,

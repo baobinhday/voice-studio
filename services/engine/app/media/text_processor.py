@@ -20,12 +20,275 @@ DEFAULT_PARAGRAPH_BREAK_PAUSE_SEC = 0.45
 DEFAULT_OVERFLOW_PAUSE_SEC = 0.08
 MIN_ORPHAN_CHUNK_CHARS = 24
 
-# Map common Vietnamese and English paralinguistic tags to canonical equivalents
+# Canonical Voice Studio inline sound and delivery expression tags
+CANONICAL_SOUND_TAGS: tuple[str, ...] = (
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+    "[sniff]",
+    "[shush]",
+    "[clear throat]",
+)
+
+CANONICAL_DELIVERY_TAGS: tuple[str, ...] = (
+    "[angry]",
+    "[crying]",
+    "[dramatic]",
+    "[fear]",
+    "[happy]",
+    "[narration]",
+    "[sarcastic]",
+    "[surprised]",
+    "[whispering]",
+    "[advertisement]",
+)
+
+_FISH_SOUND_CANONICAL: tuple[str, ...] = (
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+)
+_FISH_DELIVERY_CANONICAL: tuple[str, ...] = (
+    "[angry]",
+    "[crying]",
+    "[dramatic]",
+    "[fear]",
+    "[happy]",
+    "[sarcastic]",
+    "[surprised]",
+    "[whispering]",
+)
+_FISH_NATIVE_TAGS: tuple[str, ...] = (
+    "(laughing)",
+    "(chuckling)",
+    "(gasping)",
+    "(coughing)",
+    "(sighing)",
+    "(groaning)",
+    "(angry)",
+    "(crying loudly)",
+    "(dramatic)",
+    "(scared)",
+    "(happy)",
+    "(sarcastic)",
+    "(surprised)",
+    "(whispering)",
+)
+
+_COSYVOICE_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[gasp]", "[cough]", "[sigh]")
+_COSYVOICE_NATIVE_TAGS: tuple[str, ...] = ("<laughter>", "<gasp>", "<cough>", "<sigh>")
+
+_OMNIVOICE_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[gasp]", "[sigh]")
+_OMNIVOICE_NATIVE_TAGS: tuple[str, ...] = ("[laughter]", "[gasp]", "[sigh]")
+
+_VIENEU_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[sigh]", "[clear throat]")
+_VIENEU_NATIVE_TAGS: tuple[str, ...] = ("[cười]", "[thở dài]", "[hắng giọng]")
+
+DELIVERY_INSTRUCTIONS: dict[str, str] = {
+    "angry": "Speak in an angry, sharp, intense tone.",
+    "furious": "Speak in an angry, sharp, intense tone.",
+    "crying": "Speak in a tearful, sorrowful, trembling voice as if crying.",
+    "sobbing": "Speak in a tearful, sorrowful, trembling voice as if crying.",
+    "sad": "Speak in a tearful, sorrowful, trembling voice as if crying.",
+    "dramatic": "Speak in a dramatic, theatrical, emotionally heightened tone.",
+    "fear": "Speak in a fearful, anxious, tense voice.",
+    "scared": "Speak in a fearful, anxious, tense voice.",
+    "afraid": "Speak in a fearful, anxious, tense voice.",
+    "happy": "Speak in a happy, bright, upbeat, cheerful tone.",
+    "cheerful": "Speak in a happy, bright, upbeat, cheerful tone.",
+    "excited": "Speak in a happy, bright, upbeat, cheerful tone.",
+    "narration": "Speak in a smooth, clear, engaging audiobook narration style.",
+    "story": "Speak in a smooth, clear, engaging audiobook narration style.",
+    "storytelling": "Speak in a smooth, clear, engaging audiobook narration style.",
+    "sarcastic": "Speak in a dry, ironic, sarcastic tone.",
+    "surprised": "Speak in a surprised, astonished, wide-eyed tone.",
+    "shocked": "Speak in a surprised, astonished, wide-eyed tone.",
+    "whispering": "Speak softly in a quiet, intimate whisper.",
+    "whisper": "Speak softly in a quiet, intimate whisper.",
+    "advertisement": "Speak in an energetic, persuasive, upbeat commercial advertisement voice.",
+    "promo": "Speak in an energetic, persuasive, upbeat commercial advertisement voice.",
+    "ad": "Speak in an energetic, persuasive, upbeat commercial advertisement voice.",
+    "warm": "Speak in a warm, gentle, friendly, reassuring tone.",
+    "serious": "Speak in a serious, calm, composed, authoritative tone.",
+    "energetic": "Speak in a lively, energetic, dynamic tone.",
+}
+
+# Map common Vietnamese, English, and model-native tags to canonical equivalents
 EMOTION_GROUPS: list[tuple[str, ...]] = [
-    ("[laugh]", "[laughter]", "[chuckle]", "(laughing)", "[cười]"),
-    ("[sigh]", "[thở dài]"),
-    ("[clear throat]", "[cough]", "[hắng giọng]"),
+    # Canonical Sounds (9)
+    ("[laugh]", "[laughter]", "(laughing)", "<laughter>", "[cười]"),
+    ("[chuckle]", "(chuckling)", "[cười nhẹ]"),
+    ("[gasp]", "(gasping)", "<gasp>"),
+    ("[cough]", "(coughing)", "<cough>"),
+    ("[sigh]", "(sighing)", "<sigh>", "[thở dài]"),
+    ("[groan]", "(groaning)"),
+    ("[sniff]", "(sniffing)"),
+    ("[shush]", "(shushing)"),
+    ("[clear throat]", "(clearing throat)", "[hắng giọng]"),
+    # Canonical Delivery (10)
+    ("[angry]", "(angry)", "(furious)", "[tức giận]"),
+    ("[crying]", "(crying loudly)", "(sobbing)", "(crying)", "[khóc]"),
+    ("[dramatic]", "(dramatic)", "[kịch tính]"),
+    ("[fear]", "(scared)", "(fear)", "(fearful)", "[sợ hãi]"),
+    ("[happy]", "(happy)", "(cheerful)", "[vui vẻ]"),
+    ("[narration]", "(narration)", "[dẫn chuyện]"),
+    ("[sarcastic]", "(sarcastic)", "[mỉa mai]"),
+    ("[surprised]", "(surprised)", "[ngạc nhiên]"),
+    ("[whispering]", "(whispering)", "(whisper)", "[thì thầm]"),
+    ("[advertisement]", "(advertisement)", "[quảng cáo]"),
 ]
+
+
+def supports_delivery_instruct(repo_id: str, driver_id: str) -> bool:
+    """Return True when the model accepts natural-language delivery instructions."""
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    is_qwen3_instruct = (
+        (driver == "qwen3-tts" or "qwen3-tts" in repo)
+        and "-base" not in repo
+        and "/base" not in repo
+        and not repo.endswith("base")
+    )
+    is_cosyvoice = driver == "cosyvoice" or "cosyvoice" in repo
+    is_omnivoice = driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo)
+    return is_qwen3_instruct or is_cosyvoice or is_omnivoice
+
+
+def resolve_model_native_inline_tags(
+    repo_id: str,
+    driver_id: str,
+    driver_emotions: list[str] | None = None,
+) -> list[str]:
+    """Return exact native inline tags understood by the model tokenizer."""
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    if driver == "chatterbox":
+        return list(CANONICAL_SOUND_TAGS) if "turbo" in repo else []
+    if driver == "fish-speech":
+        return list(_FISH_NATIVE_TAGS)
+    if driver == "cosyvoice":
+        return list(_COSYVOICE_NATIVE_TAGS)
+    if driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo):
+        return list(_OMNIVOICE_NATIVE_TAGS)
+    if driver == "vieneu-tts":
+        return list(_VIENEU_NATIVE_TAGS)
+    return list(driver_emotions or [])
+
+
+def resolve_model_supported_tags(
+    repo_id: str,
+    driver_id: str,
+    task_type: str,
+    driver_emotions: list[str] | None = None,
+) -> dict[str, object]:
+    """Resolve canonical sounds, delivery, and pause tags supported by a model."""
+    if (task_type or "").lower() != "tts":
+        return {"sounds": [], "delivery": [], "pause": None, "syntax": "none"}
+
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    pause = "[pause Xs]"
+
+    if driver == "chatterbox":
+        if "turbo" in repo:
+            return {
+                "sounds": list(CANONICAL_SOUND_TAGS),
+                "delivery": [],
+                "pause": pause,
+                "syntax": "brackets",
+            }
+        return {"sounds": [], "delivery": [], "pause": pause, "syntax": "pause_only"}
+    if driver == "fish-speech":
+        return {
+            "sounds": list(_FISH_SOUND_CANONICAL),
+            "delivery": list(_FISH_DELIVERY_CANONICAL),
+            "pause": pause,
+            "syntax": "parentheses",
+        }
+    if driver == "cosyvoice":
+        return {
+            "sounds": list(_COSYVOICE_SOUND_CANONICAL),
+            "delivery": list(CANONICAL_DELIVERY_TAGS),
+            "pause": pause,
+            "syntax": "angle_and_instruct",
+        }
+    if driver == "qwen3-tts" or "qwen3-tts" in repo:
+        if supports_delivery_instruct(repo_id, driver_id):
+            return {
+                "sounds": [],
+                "delivery": list(CANONICAL_DELIVERY_TAGS),
+                "pause": pause,
+                "syntax": "instruct",
+            }
+        return {"sounds": [], "delivery": [], "pause": pause, "syntax": "pause_only"}
+    if driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo):
+        return {
+            "sounds": list(_OMNIVOICE_SOUND_CANONICAL),
+            "delivery": list(CANONICAL_DELIVERY_TAGS),
+            "pause": pause,
+            "syntax": "brackets_and_instruct",
+        }
+    if driver == "vieneu-tts":
+        return {
+            "sounds": list(_VIENEU_SOUND_CANONICAL),
+            "delivery": [],
+            "pause": pause,
+            "syntax": "brackets_vi",
+        }
+
+    sounds: list[str] = []
+    delivery: list[str] = []
+    for raw in driver_emotions or []:
+        low = raw.strip().lower()
+        for group in EMOTION_GROUPS:
+            if low in group:
+                canon = group[0]
+                if canon in CANONICAL_SOUND_TAGS and canon not in sounds:
+                    sounds.append(canon)
+                elif canon in CANONICAL_DELIVERY_TAGS and canon not in delivery:
+                    delivery.append(canon)
+                break
+    return {
+        "sounds": sounds,
+        "delivery": delivery,
+        "pause": pause,
+        "syntax": "brackets" if (sounds or delivery) else "pause_only",
+    }
+
+
+def delivery_tag_to_instruction(tag_or_name: str | None) -> str | None:
+    """Map a canonical delivery tag or preset emotion name to natural-language instructions."""
+    if not tag_or_name:
+        return None
+    key = tag_or_name.strip().lstrip("[(<").rstrip("])>").strip().lower()
+    return DELIVERY_INSTRUCTIONS.get(key)
+
+
+def delivery_instructions_map() -> dict[str, str]:
+    """Return canonical delivery tag -> instruction text mapping for API/MCP discovery."""
+    return {
+        tag: DELIVERY_INSTRUCTIONS[tag.strip("[]")]
+        for tag in CANONICAL_DELIVERY_TAGS
+        if tag.strip("[]") in DELIVERY_INSTRUCTIONS
+    }
+
+
+def _extract_delivery_tag(text: str) -> str | None:
+    for match in ANY_TAG_RE.finditer(text):
+        lowered = f"[{match.group(1).strip().lower()}]"
+        if lowered in CANONICAL_DELIVERY_TAGS:
+            return lowered
+        for group in EMOTION_GROUPS:
+            canon = group[0]
+            if canon in CANONICAL_DELIVERY_TAGS and lowered in group:
+                return canon
+    return None
 
 
 @dataclass(frozen=True)
@@ -34,6 +297,13 @@ class SpeechSegment:
 
     text: str
     pause_after_sec: float = 0.0
+    delivery_tag: str | None = None
+
+
+_EMOTION_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "[clear throat]": ("[cough]", "(coughing)", "<cough>", "[hắng giọng]"),
+    "[chuckle]": ("[laugh]", "[laughter]", "(laughing)", "<laughter>", "[cười]"),
+}
 
 
 def _map_emotion_tags(text: str, supported_emotions: list[str]) -> str:
@@ -50,6 +320,9 @@ def _map_emotion_tags(text: str, supported_emotions: list[str]) -> str:
                 for candidate in group:
                     if candidate in supported_lower:
                         return supported_lower[candidate]
+        for candidate in _EMOTION_FALLBACKS.get(lowered, ()):
+            if candidate in supported_lower:
+                return supported_lower[candidate]
         # Strip unsupported bracketed tags so models do not speak them verbatim
         return ""
 
@@ -191,10 +464,10 @@ def _split_lines_with_pauses(
     emotions: list[str],
     nl_pause: float,
     outer_pause: float,
-) -> list[tuple[str, float]]:
+) -> list[tuple[str, float, str | None]]:
     """Split text at line breaks and assign natural or custom trailing pauses."""
     tokens = LINE_BREAK_CAPTURE_RE.split(raw_text)
-    result: list[tuple[str, float]] = []
+    result: list[tuple[str, float, str | None]] = []
     pending_pause = 0.0
 
     for idx, token in enumerate(tokens):
@@ -211,13 +484,14 @@ def _split_lines_with_pauses(
             pending_pause = max(pending_pause, sep_pause)
             continue
 
+        delivery_tag = _extract_delivery_tag(token)
         cleaned = _map_emotion_tags(token, emotions)
         if not cleaned:
             continue
         if result and pending_pause > 0.0:
-            prev_text, _ = result[-1]
-            result[-1] = (prev_text, pending_pause)
-        result.append((cleaned, outer_pause))
+            prev_text, _, prev_delivery = result[-1]
+            result[-1] = (prev_text, pending_pause, prev_delivery)
+        result.append((cleaned, outer_pause, delivery_tag))
         pending_pause = 0.0
 
     return result
@@ -227,6 +501,7 @@ def _split_chunked_with_trailing_pause(
     cleaned_text: str,
     trailing_pause: float,
     max_chars: int,
+    delivery_tag: str | None = None,
 ) -> list[SpeechSegment]:
     sub_chunks = _chunk_text(cleaned_text, max_chars=max_chars)
     total = len(sub_chunks)
@@ -234,6 +509,7 @@ def _split_chunked_with_trailing_pause(
         SpeechSegment(
             text=chunk,
             pause_after_sec=trailing_pause if idx == total - 1 else DEFAULT_OVERFLOW_PAUSE_SEC,
+            delivery_tag=delivery_tag,
         )
         for idx, chunk in enumerate(sub_chunks)
     ]
@@ -274,7 +550,7 @@ def prepare_speech_segments(
     final_segments: list[SpeechSegment] = []
     for raw_text, outer_pause in raw_parts:
         lines_with_pauses = _split_lines_with_pauses(raw_text, emotions, nl_pause, outer_pause)
-        for clean_line, line_trailing_pause in lines_with_pauses:
+        for clean_line, line_trailing_pause, delivery_tag in lines_with_pauses:
             sentences = (
                 [s.strip() for s in SENTENCE_BOUNDARY_RE.split(clean_line) if s.strip()]
                 if sent_pause > 0.0
@@ -285,7 +561,12 @@ def prepare_speech_segments(
                     line_trailing_pause if sent_idx == len(sentences) - 1 else sent_pause
                 )
                 final_segments.extend(
-                    _split_chunked_with_trailing_pause(sentence, sent_trailing_pause, max_chars)
+                    _split_chunked_with_trailing_pause(
+                        sentence,
+                        sent_trailing_pause,
+                        max_chars,
+                        delivery_tag=delivery_tag,
+                    )
                 )
 
     return final_segments

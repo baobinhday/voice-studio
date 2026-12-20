@@ -59,7 +59,12 @@ class Adapter(BaseTTSAdapter):
             raise RuntimeError("CosyVoice model is not loaded")
         import numpy as np
 
-        design_prompt = (req.extra_params or {}).get("voice_design_prompt")
+        extra = req.extra_params or {}
+        design_prompt = str(extra.get("voice_design_prompt") or "").strip()
+        if not design_prompt:
+            raw_emo = str(extra.get("emotion") or "").strip().lower()
+            if raw_emo and raw_emo != "neutral":
+                design_prompt = f"Speak with a {raw_emo} tone."
         prompt_wav = req.voice_sample_path
         prompt_text = (req.reference_text or "").strip()
 

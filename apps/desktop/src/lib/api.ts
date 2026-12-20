@@ -200,6 +200,13 @@ export interface HFInspectResult {
   tags: string[];
 }
 
+export interface SupportedExpressionTags {
+  sounds: string[];
+  delivery: string[];
+  pause: string | null;
+  syntax?: string;
+}
+
 export interface InstalledModel {
   id: string;
   hf_repo_id: string;
@@ -213,6 +220,7 @@ export interface InstalledModel {
   loaded: boolean;
   estimated_ram_bytes?: number;
   capabilities?: string[];
+  supported_tags?: SupportedExpressionTags;
   requires_tasks?: string[];
   dependents?: {
     models: string[];

@@ -13,14 +13,21 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
-from ..db.models import GenerationRecord
+from ..db.models import GenerationRecord, ModelRecord
 from ..media.audio_ops import (
     STT_MEDIA_EXTENSIONS,
     format_segments_as_srt,
     format_segments_as_vtt,
     stream_upload_to_path,
 )
+from ..media.text_processor import (
+    CANONICAL_DELIVERY_TAGS,
+    CANONICAL_SOUND_TAGS,
+    delivery_instructions_map,
+    resolve_model_supported_tags,
+)
 from ..security import _is_loopback_client
+from ..workers.manager import load_driver_registry
 
 router = APIRouter(prefix="/api/v1")
 
@@ -32,6 +39,66 @@ class TTSGenerateRequest(BaseModel):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
     language: str | None = None
     extra_params: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/tts/tags")
+async def list_tts_tags(
+    request: Request,
+    model_id: str | None = None,
+) -> dict[str, object]:
+    """Return canonical Sound/Delivery expression tags and per-model support metadata."""
+    state = request.app.state
+    registry = load_driver_registry(state.settings)
+    pool_slots = state.pool.status()["slots"]
+    loaded_ids = {slot["model_id"] for slot in pool_slots.values()}
+    filter_ref = (model_id or "").strip().lower()
+    async with state.db.session_factory() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(ModelRecord)
+                    .where(ModelRecord.task_type == "tts")
+                    .order_by(ModelRecord.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    models = [
+        {
+            "id": m.id,
+            "hf_repo_id": m.hf_repo_id,
+            "driver_id": m.driver_id,
+            "loaded": m.id in loaded_ids,
+            "supported_tags": resolve_model_supported_tags(
+                repo_id=m.hf_repo_id,
+                driver_id=m.driver_id,
+                task_type=m.task_type,
+                driver_emotions=(
+                    registry[m.driver_id].manifest.capabilities.emotions
+                    if m.driver_id in registry
+                    else []
+                ),
+            ),
+        }
+        for m in rows
+        if not filter_ref
+        or m.id.lower() == filter_ref
+        or m.hf_repo_id.lower() == filter_ref
+    ]
+    return {
+        "canonical": {
+            "sounds": list(CANONICAL_SOUND_TAGS),
+            "delivery": list(CANONICAL_DELIVERY_TAGS),
+            "pause": {
+                "example": "[pause 0.5s]",
+                "min_sec": 0.0,
+                "max_sec": 10.0,
+            },
+        },
+        "delivery_instructions": delivery_instructions_map(),
+        "models": models,
+    }
 
 
 @router.post("/tts/generate")

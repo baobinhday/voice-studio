@@ -7,7 +7,7 @@ capabilities:
   voice_cloning: true
   voice_design: false
   streaming: false
-  emotions: ["[laugh]", "[chuckle]", "[sigh]", "[cough]", "[gasp]"]
+  emotions: ["[laugh]", "[chuckle]", "[gasp]", "[cough]", "[sigh]", "[groan]", "[sniff]", "[shush]", "[clear throat]"]
 hardware:
   darwin_arm64: ["mps", "cpu"]
   darwin_x86_64: ["cpu"]

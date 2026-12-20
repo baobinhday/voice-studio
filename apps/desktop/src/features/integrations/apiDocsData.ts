@@ -327,7 +327,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
         descVi: "Tạo giọng đọc, tự lưu lịch sử và trả về audio_url, sample_rate cùng thời lượng.",
         params: [
           { name: "model_id", type: "string", required: true, descEn: "Model UUID or HF repo ID", descVi: "UUID hoặc HF repo ID" },
-          { name: "text", type: "string", required: true, descEn: "Input text (supports [pause Xs] tags)", descVi: "Văn bản (hỗ trợ thẻ [pause Xs])" },
+          { name: "text", type: "string", required: true, descEn: "Input text (supports [pause Xs] and canonical Sounds/Delivery tags)", descVi: "Văn bản (hỗ trợ [pause Xs] và thẻ Sounds/Delivery chuẩn)" },
           { name: "voice_id", type: "string", descEn: "Cloned voice UUID or preset:<id>", descVi: "UUID giọng clone hoặc preset:<id>" },
           { name: "speed", type: "number", descEn: "0.5 – 2.0 (default 1.0)", descVi: "0.5 – 2.0 (mặc định 1.0)" },
           { name: "language", type: "string", descEn: "ISO language code or omit for auto", descVi: "Mã ngôn ngữ hoặc bỏ trống để tự động" },
@@ -339,6 +339,19 @@ export const API_GROUPS: ApiGroupDoc[] = [
             speed: 1.0,
             language: "vi",
           }),
+      },
+      {
+        id: "tts-expression-tags",
+        method: "GET",
+        path: "/api/v1/tts/tags",
+        titleEn: "List Expression Tags",
+        titleVi: "Danh sách thẻ biểu cảm TTS",
+        descEn: "Returns canonical Sound & Delivery tags, pause syntax, delivery instructions, and per-model supported_tags.",
+        descVi: "Trả về danh sách thẻ Sounds/Delivery chuẩn, cú pháp nghỉ và supported_tags theo từng model TTS.",
+        params: [
+          { name: "model_id", type: "string", descEn: "Optional model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
+        ],
+        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/tts/tags"),
       },
       {
         id: "list-generations",
@@ -501,8 +514,8 @@ export const API_GROUPS: ApiGroupDoc[] = [
         path: "/v1/models",
         titleEn: "List Models (/v1/models)",
         titleVi: "Danh sách mô hình (/v1/models)",
-        descEn: "Returns all locally installed TTS/STT models formatted in standard /v1/models schema.",
-        descVi: "Trả về các mô hình TTS/STT đã cài theo định dạng chuẩn /v1/models.",
+        descEn: "Returns all locally installed TTS/STT models formatted in standard /v1/models schema. Use GET /api/v1/models for capabilities and supported_tags.",
+        descVi: "Trả về các mô hình TTS/STT đã cài theo chuẩn /v1/models. Dùng GET /api/v1/models để xem capabilities và supported_tags.",
         openaiSupported: true,
         buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/v1/models"),
       },
@@ -693,8 +706,14 @@ export const MCP_TOOLS_REFERENCE: McpToolDoc[] = [
   {
     name: "list_models",
     params: "()",
-    descEn: "List installed TTS/STT models and active memory pool slots.",
-    descVi: "Liệt kê các mô hình TTS/STT đã cài và trạng thái RAM/VRAM hiện tại.",
+    descEn: "List installed TTS/STT models, capabilities, supported_tags, and active memory pool slots.",
+    descVi: "Liệt kê các mô hình TTS/STT đã cài kèm capabilities, supported_tags và trạng thái RAM/VRAM.",
+  },
+  {
+    name: "list_expression_tags",
+    params: "(model_id?)",
+    descEn: "List canonical Sound & Delivery expression tags, pause syntax, delivery instructions, and per-model supported_tags.",
+    descVi: "Liệt kê thẻ âm thanh/biểu cảm chuẩn, cú pháp nghỉ và danh sách supported_tags theo từng model TTS.",
   },
   {
     name: "inspect_hf_model",
@@ -722,9 +741,9 @@ export const MCP_TOOLS_REFERENCE: McpToolDoc[] = [
   },
   {
     name: "speak_text",
-    params: "(text, model_id?, voice?, speed?, language?)",
-    descEn: "Generate speech audio (supports [pause Xs] & emotion tags) to a local WAV.",
-    descVi: "Chuyển văn bản (hỗ trợ thẻ [pause Xs] & cảm xúc) thành file WAV.",
+    params: "(text, model_id?, voice?, speed?, language?, emotion?, style_prompt?)",
+    descEn: "Generate speech audio (supports [pause Xs], canonical Sounds/Delivery tags, emotion, and style_prompt) to a local WAV.",
+    descVi: "Chuyển văn bản (hỗ trợ [pause Xs], thẻ Sounds/Delivery chuẩn, emotion và style_prompt) thành file WAV.",
   },
   {
     name: "transcribe_audio",

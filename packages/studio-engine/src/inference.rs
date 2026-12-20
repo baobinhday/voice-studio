@@ -12,7 +12,10 @@ use uuid::Uuid;
 use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
 use crate::events::EventBus;
-use crate::media::{TranscriptSegment, extract_stt_wav, prepare_speech_segments, stitch_wav_files, wav_meta};
+use crate::media::{
+    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, prepare_speech_segments,
+    resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
+};
 use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
@@ -475,9 +478,26 @@ pub async fn synthesize_to_wav_unlocked(
             .or_insert(json!(dp));
     }
 
+    let native_inline_tags = resolve_model_native_inline_tags(
+        &model.hf_repo_id,
+        &model.driver_id,
+        &driver.manifest.capabilities.emotions,
+    );
+    let can_instruct = supports_delivery_instruct(&model.hf_repo_id, &model.driver_id);
+    let base_emotion = extra_map
+        .get("emotion")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let base_design_prompt = extra_map
+        .get("voice_design_prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let segments = prepare_speech_segments(
         &text,
-        &driver.manifest.capabilities.emotions,
+        &native_inline_tags,
         280,
         sentence_pause,
         newline_pause,
@@ -579,6 +599,21 @@ pub async fn synthesize_to_wav_unlocked(
             } else {
                 None
             };
+            let mut seg_extra_map = extra_map.clone();
+            if can_instruct {
+                let seg_inst = seg
+                    .delivery_tag
+                    .as_deref()
+                    .and_then(delivery_tag_to_instruction)
+                    .or_else(|| base_emotion.as_deref().and_then(delivery_tag_to_instruction));
+                if let Some(inst) = seg_inst {
+                    let merged = match base_design_prompt.as_deref() {
+                        Some(user_prompt) => format!("{user_prompt} {inst}"),
+                        None => inst.to_string(),
+                    };
+                    seg_extra_map.insert("voice_design_prompt".to_string(), json!(merged));
+                }
+            }
             let rpc_params = json!({
                 "text": seg.text,
                 "output_path": chunk_path.to_string_lossy(),
@@ -586,7 +621,7 @@ pub async fn synthesize_to_wav_unlocked(
                 "reference_text": ref_text,
                 "language": lang,
                 "speed": speed,
-                "extra_params": extra_map,
+                "extra_params": seg_extra_map,
             });
             worker
                 .call("synthesize", rpc_params, Duration::from_secs(300), cb)

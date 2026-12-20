@@ -22,7 +22,7 @@ use crate::hf::catalog::{
 use crate::inference::{
     SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
 };
-use crate::media::wav_meta;
+use crate::media::{resolve_model_supported_tags, wav_meta};
 use crate::model_voices::{
     cleanup_model_preview_cache, discover_model_voices, find_bundled_voice_sample,
     is_valid_preview_cache_key, is_vietnamese_model_hint, percent_encode_query,
@@ -122,6 +122,16 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
             let requires_tasks = get_model_requires_tasks(&m.hf_repo_id, &m.driver_id);
             let dependents = compute_model_dependents(m, &rows, &registry);
             let estimated_ram_bytes = get_model_estimated_ram_bytes(&m.hf_repo_id, m.size_bytes);
+            let driver_emotions: Vec<String> = registry
+                .get(&m.driver_id)
+                .map(|d| d.manifest.capabilities.emotions.clone())
+                .unwrap_or_default();
+            let supported_tags = resolve_model_supported_tags(
+                &m.hf_repo_id,
+                &m.driver_id,
+                &m.task_type,
+                &driver_emotions,
+            );
             json!({
                 "id": m.id,
                 "hf_repo_id": m.hf_repo_id,
@@ -138,6 +148,7 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 "runtime": runtime,
                 "estimated_ram_bytes": estimated_ram_bytes,
                 "capabilities": caps,
+                "supported_tags": supported_tags,
                 "requires_tasks": requires_tasks,
                 "dependents": dependents,
             })

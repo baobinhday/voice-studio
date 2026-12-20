@@ -23,6 +23,7 @@ from ..core.production import (
     render_dialogue_pipeline,
 )
 from ..db.models import ModelRecord, VoiceProfile, VoiceSample
+from ..hf.catalog import get_model_capabilities
 from ..hf.downloader import install_hf_model_job
 from ..hf.inspector import inspect_repo_sync
 from ..media.audio_ops import (
@@ -30,6 +31,13 @@ from ..media.audio_ops import (
     format_segments_as_vtt,
     normalize_voice_sample,
 )
+from ..media.text_processor import (
+    CANONICAL_DELIVERY_TAGS,
+    CANONICAL_SOUND_TAGS,
+    delivery_instructions_map,
+    resolve_model_supported_tags,
+)
+from ..workers.manager import load_driver_registry
 
 
 def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
@@ -38,8 +46,9 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
 
     @mcp.tool()
     async def list_models() -> dict[str, Any]:
-        """List all installed TTS/STT models and currently loaded RAM/VRAM pool slots."""
+        """List all installed TTS/STT models, capabilities, supported_tags, and loaded pool slots."""
         state = app_getter().state
+        registry = load_driver_registry(state.settings)
         pool_status = state.pool.status()
         loaded_ids = {slot["model_id"] for slot in pool_status["slots"].values()}
         async with state.db.session_factory() as session:
@@ -54,10 +63,80 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
                     "task_type": m.task_type,
                     "driver_id": m.driver_id,
                     "loaded": m.id in loaded_ids,
+                    "capabilities": sorted(
+                        get_model_capabilities(
+                            repo_id=m.hf_repo_id,
+                            driver_id=m.driver_id,
+                            metadata_json=m.metadata_json,
+                            driver_registry=registry,
+                        )
+                    ),
+                    "supported_tags": resolve_model_supported_tags(
+                        repo_id=m.hf_repo_id,
+                        driver_id=m.driver_id,
+                        task_type=m.task_type,
+                        driver_emotions=(
+                            registry[m.driver_id].manifest.capabilities.emotions
+                            if m.driver_id in registry
+                            else []
+                        ),
+                    ),
                 }
                 for m in rows
             ],
             "pool": pool_status,
+        }
+
+    @mcp.tool()
+    async def list_expression_tags(model_id: str | None = None) -> dict[str, Any]:
+        """List canonical Sound & Delivery expression tags, pause syntax, delivery instructions, and per-model supported_tags."""
+        state = app_getter().state
+        registry = load_driver_registry(state.settings)
+        pool_status = state.pool.status()
+        loaded_ids = {slot["model_id"] for slot in pool_status["slots"].values()}
+        filter_ref = (model_id or "").strip().lower()
+        async with state.db.session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(ModelRecord)
+                    .where(ModelRecord.task_type == "tts")
+                    .order_by(ModelRecord.created_at.desc())
+                )
+            ).scalars().all()
+        models = [
+            {
+                "id": m.id,
+                "hf_repo_id": m.hf_repo_id,
+                "driver_id": m.driver_id,
+                "loaded": m.id in loaded_ids,
+                "supported_tags": resolve_model_supported_tags(
+                    repo_id=m.hf_repo_id,
+                    driver_id=m.driver_id,
+                    task_type=m.task_type,
+                    driver_emotions=(
+                        registry[m.driver_id].manifest.capabilities.emotions
+                        if m.driver_id in registry
+                        else []
+                    ),
+                ),
+            }
+            for m in rows
+            if not filter_ref
+            or m.id.lower() == filter_ref
+            or m.hf_repo_id.lower() == filter_ref
+        ]
+        return {
+            "canonical": {
+                "sounds": list(CANONICAL_SOUND_TAGS),
+                "delivery": list(CANONICAL_DELIVERY_TAGS),
+                "pause": {
+                    "example": "[pause 0.5s]",
+                    "min_sec": 0.0,
+                    "max_sec": 10.0,
+                },
+            },
+            "delivery_instructions": delivery_instructions_map(),
+            "models": models,
         }
 
     @mcp.tool()
@@ -192,8 +271,15 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         voice: str | None = None,
         speed: float = 1.0,
         language: str | None = None,
+        emotion: str | None = None,
+        style_prompt: str | None = None,
     ) -> dict[str, Any]:
-        """Synthesize text ([pause Xs]/emotion tags) using cloned voices or preset:<id> / preset names."""
+        """Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions (check list_models or list_expression_tags for per-model support)."""
+        extra: dict[str, Any] = {}
+        if emotion and emotion.strip():
+            extra["emotion"] = emotion.strip()
+        if style_prompt and style_prompt.strip():
+            extra["voice_design_prompt"] = style_prompt.strip()
         return await run_tts_pipeline(
             app_getter().state,
             model_id_or_repo=model_id,
@@ -201,6 +287,7 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
             voice_id_or_name=voice,
             speed=speed,
             language=language,
+            extra_params=extra,
             priority=1,
         )
 

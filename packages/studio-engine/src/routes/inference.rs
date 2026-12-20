@@ -1,12 +1,13 @@
 //! Inference routes (`/api/v1/tts/generate`, `/api/v1/stt/transcribe*`, `/api/v1/generations`, `/api/v1/outputs/*`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Multipart, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, Multipart, Path as AxumPath, Query, State};
 use axum::http::{Extensions, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
@@ -19,15 +20,19 @@ use crate::config::expand_tilde;
 use crate::error::AppError;
 use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline, run_tts_pipeline};
 use crate::media::{
-    STT_MEDIA_EXTENSIONS, TranscriptSegment, format_segments_as_srt, format_segments_as_vtt,
+    CANONICAL_DELIVERY_TAGS, CANONICAL_SOUND_TAGS, STT_MEDIA_EXTENSIONS, TranscriptSegment,
+    delivery_instructions_map, format_segments_as_srt, format_segments_as_vtt,
+    resolve_model_supported_tags,
 };
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
+use crate::workers::load_driver_registry;
 
 /// Register TTS, STT, generation history, and output file serving routes.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/tts/generate", post(generate_tts))
+        .route("/api/v1/tts/tags", get(list_tts_tags))
         .route("/api/v1/stt/transcribe", post(transcribe_stt))
         .route("/api/v1/stt/transcribe-path", post(transcribe_stt_local_path))
         .route("/api/v1/generations", get(list_generations))
@@ -96,6 +101,76 @@ fn format_stt_response(mut raw: Value) -> Value {
         obj.insert("vtt".to_string(), json!(vtt));
     }
     raw
+}
+
+#[derive(Debug, Deserialize)]
+struct TtsTagsQuery {
+    model_id: Option<String>,
+}
+
+async fn list_tts_tags(
+    Query(query): Query<TtsTagsQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, AppError> {
+    let cfg = state.settings.read().await.clone();
+    let registry = load_driver_registry(&cfg);
+    let pool_status = state.pool.status().await;
+    let loaded_ids: HashSet<String> = pool_status
+        .get("slots")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|slot| slot.get("model_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let filter_ref = query
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let rows = state.db.list_models().await?;
+    let models: Vec<Value> = rows
+        .into_iter()
+        .filter(|m| m.task_type.eq_ignore_ascii_case("tts"))
+        .filter(|m| {
+            filter_ref.is_none_or(|f| {
+                m.id.eq_ignore_ascii_case(f) || m.hf_repo_id.eq_ignore_ascii_case(f)
+            })
+        })
+        .map(|m| {
+            let driver_emotions: Vec<String> = registry
+                .get(&m.driver_id)
+                .map(|d| d.manifest.capabilities.emotions.clone())
+                .unwrap_or_default();
+            let supported_tags = resolve_model_supported_tags(
+                &m.hf_repo_id,
+                &m.driver_id,
+                &m.task_type,
+                &driver_emotions,
+            );
+            json!({
+                "id": m.id,
+                "hf_repo_id": m.hf_repo_id,
+                "driver_id": m.driver_id,
+                "loaded": loaded_ids.contains(&m.id),
+                "supported_tags": supported_tags,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "canonical": {
+            "sounds": CANONICAL_SOUND_TAGS,
+            "delivery": CANONICAL_DELIVERY_TAGS,
+            "pause": {
+                "example": "[pause 0.5s]",
+                "min_sec": 0.0,
+                "max_sec": 10.0,
+            },
+        },
+        "delivery_instructions": delivery_instructions_map(),
+        "models": models,
+    })))
 }
 
 async fn generate_tts(

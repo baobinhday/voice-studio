@@ -27,7 +27,12 @@ from ..media.audio_ops import (
     slice_pcm16_wav_chunk,
     stitch_wav_segments,
 )
-from ..media.text_processor import prepare_speech_segments
+from ..media.text_processor import (
+    delivery_tag_to_instruction,
+    prepare_speech_segments,
+    resolve_model_native_inline_tags,
+    supports_delivery_instruct,
+)
 from ..workers.manager import DriverSpec, acquire_driver_worker, load_driver_registry
 from .model_voices import collect_installed_preset_voices
 
@@ -413,9 +418,18 @@ async def synthesize_to_wav_unlocked(
     )
     driver = await resolve_effective_driver(state, record)
 
+    native_inline_tags = resolve_model_native_inline_tags(
+        record.hf_repo_id,
+        record.driver_id,
+        driver.manifest.capabilities.emotions,
+    )
+    can_instruct = supports_delivery_instruct(record.hf_repo_id, record.driver_id)
+    base_emotion = str(worker_extra_params.get("emotion") or "").strip() or None
+    base_design_prompt = str(worker_extra_params.get("voice_design_prompt") or "").strip() or None
+
     segments = prepare_speech_segments(
         text,
-        supported_emotions=driver.manifest.capabilities.emotions,
+        supported_emotions=native_inline_tags,
         sentence_pause_sec=sentence_pause_sec,
         newline_pause_sec=newline_pause_sec,
     )
@@ -470,6 +484,21 @@ async def synthesize_to_wav_unlocked(
                     ref_audio_path = None
                     ref_text_val = None
                     chunk_extra_params = worker_extra_params
+
+                if can_instruct:
+                    seg_inst = delivery_tag_to_instruction(
+                        getattr(seg, "delivery_tag", None)
+                    ) or delivery_tag_to_instruction(base_emotion)
+                    if seg_inst:
+                        merged_prompt = (
+                            f"{base_design_prompt} {seg_inst}"
+                            if base_design_prompt
+                            else seg_inst
+                        )
+                        chunk_extra_params = {
+                            **chunk_extra_params,
+                            "voice_design_prompt": merged_prompt,
+                        }
 
                 chunk_path = state.settings.outputs_dir / f".chunk_{uuid4().hex[:10]}_{idx}.wav"
                 try:

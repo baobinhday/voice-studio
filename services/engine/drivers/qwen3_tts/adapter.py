@@ -240,6 +240,10 @@ class Adapter(BaseTTSAdapter):
         extra = req.extra_params or {}
         lang = _normalize_language(req.language)
         design_prompt = str(extra.get("voice_design_prompt") or "").strip()
+        if not design_prompt:
+            raw_emo = str(extra.get("emotion") or "").strip().lower()
+            if raw_emo and raw_emo != "neutral":
+                design_prompt = f"Speak with a {raw_emo} tone."
         preset_voice_id = str(extra.get("preset_voice_id") or "").strip()
 
         with ctx:

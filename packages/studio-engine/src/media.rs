@@ -28,6 +28,7 @@ pub struct TranscriptSegment {
 pub struct SpeechSegment {
     pub text: String,
     pub pause_after_sec: f64,
+    pub delivery_tag: Option<String>,
 }
 
 /// Basic PCM WAV header metadata.
@@ -174,11 +175,356 @@ const DEFAULT_PARAGRAPH_BREAK_PAUSE_SEC: f64 = 0.45;
 const DEFAULT_OVERFLOW_PAUSE_SEC: f64 = 0.08;
 const MAX_PAUSE_SEC: f64 = 10.0;
 
-const EMOTION_GROUPS: &[&[&str]] = &[
-    &["[laugh]", "[laughter]", "[chuckle]", "(laughing)", "[cười]"],
-    &["[sigh]", "[thở dài]"],
-    &["[clear throat]", "[cough]", "[hắng giọng]"],
+/// Canonical inline paralinguistic sound tags supported across Voice Studio.
+pub const CANONICAL_SOUND_TAGS: &[&str] = &[
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+    "[sniff]",
+    "[shush]",
+    "[clear throat]",
 ];
+
+/// Canonical delivery/emotion control tags supported across Voice Studio.
+pub const CANONICAL_DELIVERY_TAGS: &[&str] = &[
+    "[angry]",
+    "[crying]",
+    "[dramatic]",
+    "[fear]",
+    "[happy]",
+    "[narration]",
+    "[sarcastic]",
+    "[surprised]",
+    "[whispering]",
+    "[advertisement]",
+];
+
+const FISH_SOUND_CANONICAL: &[&str] = &[
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+];
+const FISH_DELIVERY_CANONICAL: &[&str] = &[
+    "[angry]",
+    "[crying]",
+    "[dramatic]",
+    "[fear]",
+    "[happy]",
+    "[sarcastic]",
+    "[surprised]",
+    "[whispering]",
+];
+const FISH_NATIVE_TAGS: &[&str] = &[
+    "(laughing)",
+    "(chuckling)",
+    "(gasping)",
+    "(coughing)",
+    "(sighing)",
+    "(groaning)",
+    "(angry)",
+    "(crying loudly)",
+    "(dramatic)",
+    "(scared)",
+    "(happy)",
+    "(sarcastic)",
+    "(surprised)",
+    "(whispering)",
+];
+
+const COSYVOICE_SOUND_CANONICAL: &[&str] = &["[laugh]", "[gasp]", "[cough]", "[sigh]"];
+const COSYVOICE_NATIVE_TAGS: &[&str] = &["<laughter>", "<gasp>", "<cough>", "<sigh>"];
+
+const OMNIVOICE_SOUND_CANONICAL: &[&str] = &["[laugh]", "[gasp]", "[sigh]"];
+const OMNIVOICE_NATIVE_TAGS: &[&str] = &["[laughter]", "[gasp]", "[sigh]"];
+
+const VIENEU_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]", "[clear throat]"];
+const VIENEU_NATIVE_TAGS: &[&str] = &["[cười]", "[thở dài]", "[hắng giọng]"];
+
+/// Per-model canonical expression tag capabilities exposed via REST API and MCP.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelSupportedTags {
+    pub sounds: Vec<String>,
+    pub delivery: Vec<String>,
+    pub pause: Option<String>,
+    pub syntax: String,
+}
+
+fn vec_strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Return `true` when the model supports natural-language delivery instructions via `instruct`.
+#[must_use]
+pub fn supports_delivery_instruct(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    let is_qwen3_instruct = (driver == "qwen3-tts" || repo.contains("qwen3-tts"))
+        && !repo.contains("-base")
+        && !repo.contains("/base")
+        && !repo.ends_with("base");
+    let is_cosyvoice = driver == "cosyvoice" || repo.contains("cosyvoice");
+    let is_omnivoice = driver == "omnivoice"
+        || (driver == "mlx-audio" && repo.contains("omnivoice"));
+    is_qwen3_instruct || is_cosyvoice || is_omnivoice
+}
+
+/// Resolve the exact native inline tag strings accepted by the model's tokenizer/text processor.
+#[must_use]
+pub fn resolve_model_native_inline_tags(
+    repo_id: &str,
+    driver_id: &str,
+    driver_emotions: &[String],
+) -> Vec<String> {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    if driver == "chatterbox" {
+        return if repo.contains("turbo") {
+            vec_strings(CANONICAL_SOUND_TAGS)
+        } else {
+            Vec::new()
+        };
+    }
+    if driver == "fish-speech" {
+        return vec_strings(FISH_NATIVE_TAGS);
+    }
+    if driver == "cosyvoice" {
+        return vec_strings(COSYVOICE_NATIVE_TAGS);
+    }
+    if driver == "omnivoice" || (driver == "mlx-audio" && repo.contains("omnivoice")) {
+        return vec_strings(OMNIVOICE_NATIVE_TAGS);
+    }
+    if driver == "vieneu-tts" {
+        return vec_strings(VIENEU_NATIVE_TAGS);
+    }
+    driver_emotions.to_vec()
+}
+
+/// Resolve canonical `sounds`, `delivery`, and `pause` tags supported by an installed model.
+#[must_use]
+pub fn resolve_model_supported_tags(
+    repo_id: &str,
+    driver_id: &str,
+    task_type: &str,
+    driver_emotions: &[String],
+) -> ModelSupportedTags {
+    if !task_type.eq_ignore_ascii_case("tts") {
+        return ModelSupportedTags {
+            sounds: Vec::new(),
+            delivery: Vec::new(),
+            pause: None,
+            syntax: "none".to_string(),
+        };
+    }
+
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    let pause = Some("[pause Xs]".to_string());
+
+    if driver == "chatterbox" {
+        return if repo.contains("turbo") {
+            ModelSupportedTags {
+                sounds: vec_strings(CANONICAL_SOUND_TAGS),
+                delivery: Vec::new(),
+                pause,
+                syntax: "brackets".to_string(),
+            }
+        } else {
+            ModelSupportedTags {
+                sounds: Vec::new(),
+                delivery: Vec::new(),
+                pause,
+                syntax: "pause_only".to_string(),
+            }
+        };
+    }
+    if driver == "fish-speech" {
+        return ModelSupportedTags {
+            sounds: vec_strings(FISH_SOUND_CANONICAL),
+            delivery: vec_strings(FISH_DELIVERY_CANONICAL),
+            pause,
+            syntax: "parentheses".to_string(),
+        };
+    }
+    if driver == "cosyvoice" {
+        return ModelSupportedTags {
+            sounds: vec_strings(COSYVOICE_SOUND_CANONICAL),
+            delivery: vec_strings(CANONICAL_DELIVERY_TAGS),
+            pause,
+            syntax: "angle_and_instruct".to_string(),
+        };
+    }
+    if driver == "qwen3-tts" || repo.contains("qwen3-tts") {
+        return if supports_delivery_instruct(repo_id, driver_id) {
+            ModelSupportedTags {
+                sounds: Vec::new(),
+                delivery: vec_strings(CANONICAL_DELIVERY_TAGS),
+                pause,
+                syntax: "instruct".to_string(),
+            }
+        } else {
+            ModelSupportedTags {
+                sounds: Vec::new(),
+                delivery: Vec::new(),
+                pause,
+                syntax: "pause_only".to_string(),
+            }
+        };
+    }
+    if driver == "omnivoice" || (driver == "mlx-audio" && repo.contains("omnivoice")) {
+        return ModelSupportedTags {
+            sounds: vec_strings(OMNIVOICE_SOUND_CANONICAL),
+            delivery: vec_strings(CANONICAL_DELIVERY_TAGS),
+            pause,
+            syntax: "brackets_and_instruct".to_string(),
+        };
+    }
+    if driver == "vieneu-tts" {
+        return ModelSupportedTags {
+            sounds: vec_strings(VIENEU_SOUND_CANONICAL),
+            delivery: Vec::new(),
+            pause,
+            syntax: "brackets_vi".to_string(),
+        };
+    }
+
+    let mut sounds = Vec::new();
+    let mut delivery = Vec::new();
+    for raw in driver_emotions {
+        let low = raw.trim().to_ascii_lowercase();
+        for group in EMOTION_GROUPS {
+            if group.contains(&low.as_str()) {
+                let canon = group[0];
+                if CANONICAL_SOUND_TAGS.contains(&canon) && !sounds.iter().any(|s| s == canon) {
+                    sounds.push(canon.to_string());
+                } else if CANONICAL_DELIVERY_TAGS.contains(&canon)
+                    && !delivery.iter().any(|d| d == canon)
+                {
+                    delivery.push(canon.to_string());
+                }
+                break;
+            }
+        }
+    }
+    let syntax = if sounds.is_empty() && delivery.is_empty() {
+        "pause_only"
+    } else {
+        "brackets"
+    }
+    .to_string();
+    ModelSupportedTags {
+        sounds,
+        delivery,
+        pause,
+        syntax,
+    }
+}
+
+/// Map a canonical delivery tag (or UI emotion preset name) to natural-language instruction text.
+#[must_use]
+pub fn delivery_tag_to_instruction(tag_or_name: &str) -> Option<&'static str> {
+    let key = tag_or_name
+        .trim()
+        .trim_start_matches(['[', '(', '<'])
+        .trim_end_matches([']', ')', '>'])
+        .trim()
+        .to_ascii_lowercase();
+    match key.as_str() {
+        "angry" | "furious" => Some("Speak in an angry, sharp, intense tone."),
+        "crying" | "sobbing" | "sad" => Some("Speak in a tearful, sorrowful, trembling voice as if crying."),
+        "dramatic" => Some("Speak in a dramatic, theatrical, emotionally heightened tone."),
+        "fear" | "scared" | "afraid" => Some("Speak in a fearful, anxious, tense voice."),
+        "happy" | "cheerful" | "excited" => Some("Speak in a happy, bright, upbeat, cheerful tone."),
+        "narration" | "story" | "storytelling" => {
+            Some("Speak in a smooth, clear, engaging audiobook narration style.")
+        }
+        "sarcastic" => Some("Speak in a dry, ironic, sarcastic tone."),
+        "surprised" | "shocked" => Some("Speak in a surprised, astonished, wide-eyed tone."),
+        "whispering" | "whisper" => Some("Speak softly in a quiet, intimate whisper."),
+        "advertisement" | "promo" | "ad" => {
+            Some("Speak in an energetic, persuasive, upbeat commercial advertisement voice.")
+        }
+        "warm" => Some("Speak in a warm, gentle, friendly, reassuring tone."),
+        "serious" => Some("Speak in a serious, calm, composed, authoritative tone."),
+        "energetic" => Some("Speak in a lively, energetic, dynamic tone."),
+        _ => None,
+    }
+}
+
+/// JSON mapping of canonical delivery tags to their natural-language instructions.
+#[must_use]
+pub fn delivery_instructions_map() -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for tag in CANONICAL_DELIVERY_TAGS {
+        if let Some(inst) = delivery_tag_to_instruction(tag) {
+            map.insert((*tag).to_string(), serde_json::Value::String(inst.to_string()));
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+const EMOTION_GROUPS: &[&[&str]] = &[
+    // Canonical Sounds (9)
+    &["[laugh]", "[laughter]", "(laughing)", "<laughter>", "[cười]"],
+    &["[chuckle]", "(chuckling)", "[cười nhẹ]"],
+    &["[gasp]", "(gasping)", "<gasp>"],
+    &["[cough]", "(coughing)", "<cough>"],
+    &["[sigh]", "(sighing)", "<sigh>", "[thở dài]"],
+    &["[groan]", "(groaning)"],
+    &["[sniff]", "(sniffing)"],
+    &["[shush]", "(shushing)"],
+    &["[clear throat]", "(clearing throat)", "[hắng giọng]"],
+    // Canonical Delivery (10)
+    &["[angry]", "(angry)", "(furious)", "[tức giận]"],
+    &["[crying]", "(crying loudly)", "(sobbing)", "(crying)", "[khóc]"],
+    &["[dramatic]", "(dramatic)", "[kịch tính]"],
+    &["[fear]", "(scared)", "(fear)", "(fearful)", "[sợ hãi]"],
+    &["[happy]", "(happy)", "(cheerful)", "[vui vẻ]"],
+    &["[narration]", "(narration)", "[dẫn chuyện]"],
+    &["[sarcastic]", "(sarcastic)", "[mỉa mai]"],
+    &["[surprised]", "(surprised)", "[ngạc nhiên]"],
+    &["[whispering]", "(whispering)", "(whisper)", "[thì thầm]"],
+    &["[advertisement]", "(advertisement)", "[quảng cáo]"],
+];
+
+const EMOTION_FALLBACKS: &[(&str, &[&str])] = &[
+    ("[clear throat]", &["[cough]", "(coughing)", "<cough>", "[hắng giọng]"]),
+    ("[chuckle]", &["[laugh]", "[laughter]", "(laughing)", "<laughter>", "[cười]"]),
+];
+
+fn extract_delivery_tag(text: &str) -> Option<String> {
+    let mut pos = 0_usize;
+    while let Some(rel_open) = text[pos..].find('[') {
+        let open = pos + rel_open;
+        let inner_start = open + 1;
+        let Some(rel_close) = text[inner_start..].find(']') else {
+            break;
+        };
+        let close = inner_start + rel_close;
+        let inner = &text[inner_start..close];
+        if !inner.contains('[') && inner.chars().count() <= 32 {
+            let lowered = format!("[{}]", inner.trim().to_lowercase());
+            for canon in CANONICAL_DELIVERY_TAGS {
+                if lowered == *canon {
+                    return Some((*canon).to_string());
+                }
+            }
+            for group in EMOTION_GROUPS {
+                let canon = group[0];
+                if CANONICAL_DELIVERY_TAGS.contains(&canon) && group.contains(&lowered.as_str()) {
+                    return Some(canon.to_string());
+                }
+            }
+        }
+        pos = close + 1;
+    }
+    None
+}
 
 fn parse_pause_tag_inner(inner: &str) -> Option<f64> {
     let trimmed = inner.trim();
@@ -299,6 +645,19 @@ fn map_emotion_tags(text: &str, supported_emotions: &[String]) -> String {
                 }
             }
         }
+        if replacement.is_none() {
+            for (src, fallbacks) in EMOTION_FALLBACKS {
+                if lowered == *src {
+                    for cand in *fallbacks {
+                        if let Some(found) = find_supported(cand) {
+                            replacement = Some(found);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
         if let Some(rep) = replacement {
             out.push_str(rep);
         }
@@ -315,8 +674,8 @@ fn split_lines_with_pauses(
     supported_emotions: &[String],
     nl_pause: f64,
     outer_pause: f64,
-) -> Vec<(String, f64)> {
-    let mut result: Vec<(String, f64)> = Vec::new();
+) -> Vec<(String, f64, Option<String>)> {
+    let mut result: Vec<(String, f64, Option<String>)> = Vec::new();
     let mut pending_pause = 0.0_f64;
     let mut line_start = 0_usize;
     let bytes = raw_text.as_bytes();
@@ -326,6 +685,7 @@ fn split_lines_with_pauses(
         if bytes[i] == b'\n' || (bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n')
         {
             let segment_text = &raw_text[line_start..i];
+            let delivery_tag = extract_delivery_tag(segment_text);
             let cleaned = map_emotion_tags(segment_text, supported_emotions);
             if !cleaned.is_empty() {
                 if pending_pause > 0.0
@@ -333,7 +693,7 @@ fn split_lines_with_pauses(
                 {
                     prev.1 = pending_pause;
                 }
-                result.push((cleaned, outer_pause));
+                result.push((cleaned, outer_pause, delivery_tag));
                 pending_pause = 0.0;
             }
             let mut newline_count = 0_usize;
@@ -373,14 +733,16 @@ fn split_lines_with_pauses(
     }
 
     if line_start < bytes.len() {
-        let cleaned = map_emotion_tags(&raw_text[line_start..], supported_emotions);
+        let segment_text = &raw_text[line_start..];
+        let delivery_tag = extract_delivery_tag(segment_text);
+        let cleaned = map_emotion_tags(segment_text, supported_emotions);
         if !cleaned.is_empty() {
             if pending_pause > 0.0
                 && let Some(prev) = result.last_mut()
             {
                 prev.1 = pending_pause;
             }
-            result.push((cleaned, outer_pause));
+            result.push((cleaned, outer_pause, delivery_tag));
         }
     }
     result
@@ -545,7 +907,7 @@ pub fn prepare_speech_segments(
     let mut segments = Vec::new();
     for (raw_text, outer_pause) in raw_parts {
         let lines = split_lines_with_pauses(&raw_text, supported_emotions, nl_pause, outer_pause);
-        for (clean_line, line_trailing_pause) in lines {
+        for (clean_line, line_trailing_pause, delivery_tag) in lines {
             let sentences = if sent_pause > 0.0 {
                 split_sentences(&clean_line)
             } else {
@@ -569,6 +931,7 @@ pub fn prepare_speech_segments(
                     segments.push(SpeechSegment {
                         text: chunk,
                         pause_after_sec,
+                        delivery_tag: delivery_tag.clone(),
                     });
                 }
             }
@@ -746,7 +1109,10 @@ pub async fn convert_wav_to_format(
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_speech_segments, stitch_wav_files, wav_meta, write_pcm16_wav};
+    use super::{
+        prepare_speech_segments, resolve_model_native_inline_tags, resolve_model_supported_tags,
+        stitch_wav_files, wav_meta, write_pcm16_wav,
+    };
 
     #[test]
     fn parses_pause_and_nghi_tags_in_seconds_and_ms() {
@@ -821,5 +1187,64 @@ mod tests {
         let (sr, dur) = wav_meta(&out).unwrap();
         assert_eq!(sr, 24_000);
         assert!((dur - 1.2).abs() < 0.02, "expected ~1.2s, got {dur}");
+    }
+
+    #[test]
+    fn resolves_supported_tags_matrix_per_model() {
+        let turbo = resolve_model_supported_tags("ResembleAI/chatterbox-turbo", "chatterbox", "tts", &[]);
+        assert_eq!(turbo.sounds.len(), 9);
+        assert!(turbo.delivery.is_empty());
+
+        let cb = resolve_model_supported_tags("ResembleAI/chatterbox", "chatterbox", "tts", &[]);
+        assert!(cb.sounds.is_empty());
+        assert!(cb.delivery.is_empty());
+
+        let fish = resolve_model_supported_tags("fishaudio/openaudio-s1-mini", "fish-speech", "tts", &[]);
+        assert_eq!(fish.sounds.len(), 6);
+        assert_eq!(fish.delivery.len(), 8);
+
+        let cosy = resolve_model_supported_tags("FunAudioLLM/CosyVoice2-0.5B", "cosyvoice", "tts", &[]);
+        assert_eq!(cosy.sounds.len(), 4);
+        assert_eq!(cosy.delivery.len(), 10);
+
+        let qwen_cv = resolve_model_supported_tags("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "qwen3-tts", "tts", &[]);
+        assert!(qwen_cv.sounds.is_empty());
+        assert_eq!(qwen_cv.delivery.len(), 10);
+
+        let qwen_base = resolve_model_supported_tags("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "qwen3-tts", "tts", &[]);
+        assert!(qwen_base.sounds.is_empty());
+        assert!(qwen_base.delivery.is_empty());
+
+        let omni = resolve_model_supported_tags("k2-fsa/OmniVoice", "omnivoice", "tts", &[]);
+        assert_eq!(omni.sounds.len(), 3);
+        assert_eq!(omni.delivery.len(), 10);
+
+        let vieneu = resolve_model_supported_tags("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", "tts", &[]);
+        assert_eq!(vieneu.sounds.len(), 3);
+        assert!(vieneu.delivery.is_empty());
+    }
+
+    #[test]
+    fn maps_canonical_sound_and_delivery_tags_for_each_engine() {
+        let fish_native = resolve_model_native_inline_tags("fishaudio/openaudio-s1-mini", "fish-speech", &[]);
+        let fish_segs = prepare_speech_segments("[laugh] Hello [whispering] secret", &fish_native, 280, 0.0, 0.0);
+        assert_eq!(fish_segs[0].text, "(laughing) Hello (whispering) secret");
+
+        let cosy_native = resolve_model_native_inline_tags("FunAudioLLM/CosyVoice2-0.5B", "cosyvoice", &[]);
+        let cosy_segs = prepare_speech_segments("[laugh] Hi [dramatic] watch out", &cosy_native, 280, 0.0, 0.0);
+        assert_eq!(cosy_segs[0].text, "<laughter> Hi watch out");
+        assert_eq!(cosy_segs[0].delivery_tag.as_deref(), Some("[dramatic]"));
+
+        let vieneu_native = resolve_model_native_inline_tags("pnnbao-ump/VieNeu-TTS", "vieneu-tts", &[]);
+        let vieneu_segs = prepare_speech_segments("[laugh] Xin chào [clear throat]", &vieneu_native, 280, 0.0, 0.0);
+        assert_eq!(vieneu_segs[0].text, "[cười] Xin chào [hắng giọng]");
+
+        let kokoro_segs = prepare_speech_segments("[laugh] Hello [whispering] world", &[], 280, 0.0, 0.0);
+        assert_eq!(kokoro_segs[0].text, "Hello world");
+
+        let qwen_native = resolve_model_native_inline_tags("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "qwen3-tts", &[]);
+        let qwen_segs = prepare_speech_segments("[whispering] Keep quiet.", &qwen_native, 280, 0.0, 0.0);
+        assert_eq!(qwen_segs[0].text, "Keep quiet.");
+        assert_eq!(qwen_segs[0].delivery_tag.as_deref(), Some("[whispering]"));
     }
 }

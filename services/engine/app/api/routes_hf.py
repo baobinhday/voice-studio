@@ -42,6 +42,7 @@ from ..hf.catalog import (
     resolve_install_plan,
     summarize_hardware,
 )
+from ..media.text_processor import resolve_model_supported_tags
 from ..hf.downloader import (
     SecurityApprovalRequiredError,
     install_bundle_job,
@@ -482,6 +483,16 @@ async def list_models(request: Request) -> dict[str, object]:
                         metadata_json=m.metadata_json,
                         driver_registry=registry,
                     )
+                ),
+                "supported_tags": resolve_model_supported_tags(
+                    repo_id=m.hf_repo_id,
+                    driver_id=m.driver_id,
+                    task_type=m.task_type,
+                    driver_emotions=(
+                        registry[m.driver_id].manifest.capabilities.emotions
+                        if m.driver_id in registry
+                        else []
+                    ),
                 ),
                 "requires_tasks": get_model_requires_tasks(
                     repo_id=m.hf_repo_id,

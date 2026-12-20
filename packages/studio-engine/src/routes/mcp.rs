@@ -14,16 +14,21 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::db::NewVoiceProfile;
+use crate::hf::catalog::get_model_capabilities;
 use crate::hf::downloader::install_hf_model_job;
 use crate::hf::inspector::{inspect_repo, resolve_hf_endpoint};
 use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline, run_tts_pipeline};
-use crate::media::{TranscriptSegment, format_segments_as_srt, format_segments_as_vtt};
+use crate::media::{
+    CANONICAL_DELIVERY_TAGS, CANONICAL_SOUND_TAGS, TranscriptSegment, delivery_instructions_map,
+    format_segments_as_srt, format_segments_as_vtt, resolve_model_supported_tags,
+};
 use crate::media_production::normalize_to_24k_mono_wav;
 use crate::routes::production::{
     AudiobookChapter, AudiobookExportParams, DialogueLine, DubSrtParams, dub_srt_pipeline,
     export_audiobook_pipeline, render_dialogue_pipeline,
 };
 use crate::state::AppState;
+use crate::workers::load_driver_registry;
 
 /// Register `/mcp` Streamable HTTP routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -117,8 +122,18 @@ fn mcp_tools_schema() -> Value {
             }
         },
         {
+            "name": "list_expression_tags",
+            "description": "List canonical Sound & Delivery expression tags, pause syntax, delivery instructions, and per-model supported_tags.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model_id": { "type": ["string", "null"] }
+                }
+            }
+        },
+        {
             "name": "speak_text",
-            "description": "Synthesize text ([pause Xs]/emotion tags) using cloned voices or preset:<id> / preset names.",
+            "description": "Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions (check list_models or list_expression_tags for per-model support), using cloned voices or preset:<id> / preset names.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -126,7 +141,9 @@ fn mcp_tools_schema() -> Value {
                     "model_id": { "type": ["string", "null"] },
                     "voice": { "type": ["string", "null"] },
                     "speed": { "type": "number", "default": 1.0 },
-                    "language": { "type": ["string", "null"] }
+                    "language": { "type": ["string", "null"] },
+                    "emotion": { "type": ["string", "null"] },
+                    "style_prompt": { "type": ["string", "null"] }
                 },
                 "required": ["text"]
             }
@@ -209,6 +226,8 @@ fn mcp_tools_schema() -> Value {
 async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_models" => {
+            let cfg = state.settings.read().await.clone();
+            let registry = load_driver_registry(&cfg);
             let pool_status = state.pool.status().await;
             let loaded_ids: HashSet<String> = pool_status
                 .get("slots")
@@ -222,16 +241,96 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 .into_iter()
                 .map(|m| {
                     let loaded = loaded_ids.contains(&m.id);
+                    let mut caps: Vec<String> = get_model_capabilities(
+                        &m.hf_repo_id,
+                        &m.driver_id,
+                        &m.metadata_json,
+                        &registry,
+                    )
+                    .into_iter()
+                    .collect();
+                    caps.sort();
+                    let driver_emotions: Vec<String> = registry
+                        .get(&m.driver_id)
+                        .map(|d| d.manifest.capabilities.emotions.clone())
+                        .unwrap_or_default();
+                    let supported_tags = resolve_model_supported_tags(
+                        &m.hf_repo_id,
+                        &m.driver_id,
+                        &m.task_type,
+                        &driver_emotions,
+                    );
                     json!({
                         "id": m.id,
                         "hf_repo_id": m.hf_repo_id,
                         "task_type": m.task_type,
                         "driver_id": m.driver_id,
                         "loaded": loaded,
+                        "capabilities": caps,
+                        "supported_tags": supported_tags,
                     })
                 })
                 .collect();
             Ok(json!({ "models": models, "pool": pool_status }))
+        }
+        "list_expression_tags" => {
+            let cfg = state.settings.read().await.clone();
+            let registry = load_driver_registry(&cfg);
+            let pool_status = state.pool.status().await;
+            let loaded_ids: HashSet<String> = pool_status
+                .get("slots")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|m| m.values())
+                .filter_map(|slot| slot.get("model_id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let filter_ref = args
+                .get("model_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let rows = state.db.list_models().await.map_err(|e| e.to_string())?;
+            let models: Vec<Value> = rows
+                .into_iter()
+                .filter(|m| m.task_type.eq_ignore_ascii_case("tts"))
+                .filter(|m| {
+                    filter_ref.is_none_or(|f| {
+                        m.id.eq_ignore_ascii_case(f) || m.hf_repo_id.eq_ignore_ascii_case(f)
+                    })
+                })
+                .map(|m| {
+                    let driver_emotions: Vec<String> = registry
+                        .get(&m.driver_id)
+                        .map(|d| d.manifest.capabilities.emotions.clone())
+                        .unwrap_or_default();
+                    let supported_tags = resolve_model_supported_tags(
+                        &m.hf_repo_id,
+                        &m.driver_id,
+                        &m.task_type,
+                        &driver_emotions,
+                    );
+                    json!({
+                        "id": m.id,
+                        "hf_repo_id": m.hf_repo_id,
+                        "driver_id": m.driver_id,
+                        "loaded": loaded_ids.contains(&m.id),
+                        "supported_tags": supported_tags,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "canonical": {
+                    "sounds": CANONICAL_SOUND_TAGS,
+                    "delivery": CANONICAL_DELIVERY_TAGS,
+                    "pause": {
+                        "example": "[pause 0.5s]",
+                        "min_sec": 0.0,
+                        "max_sec": 10.0,
+                    },
+                },
+                "delivery_instructions": delivery_instructions_map(),
+                "models": models,
+            }))
         }
         "inspect_hf_model" => {
             let repo_id = args
@@ -455,6 +554,23 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "text is required".to_string())?;
+            let mut extra = serde_json::Map::new();
+            if let Some(emotion) = args
+                .get("emotion")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                extra.insert("emotion".to_string(), json!(emotion));
+            }
+            if let Some(style_prompt) = args
+                .get("style_prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                extra.insert("voice_design_prompt".to_string(), json!(style_prompt));
+            }
             run_tts_pipeline(
                 state,
                 TtsPipelineRequest {
@@ -472,7 +588,7 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                         .get("language")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    extra_params: json!({}),
+                    extra_params: Value::Object(extra),
                     priority: 1,
                     record_history: true,
                 },

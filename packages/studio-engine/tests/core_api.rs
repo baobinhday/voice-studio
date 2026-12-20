@@ -331,3 +331,143 @@ async fn worker_process_speaks_json_rpc_to_native_binary() {
     worker.terminate().await;
     assert!(!worker.is_alive().await);
 }
+
+#[tokio::test]
+async fn rest_and_mcp_expose_supported_expression_tags() {
+    let (_tmp, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    state
+        .db
+        .insert_model(
+            "ResembleAI/chatterbox-turbo",
+            "main",
+            "tts",
+            "chatterbox",
+            "/tmp/fake-cb-turbo",
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    state
+        .db
+        .insert_model(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "main",
+            "tts",
+            "qwen3-tts",
+            "/tmp/fake-qwen3-cv",
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+
+    // 1. GET /api/v1/models includes supported_tags.
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/models")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json = read_json(models_resp).await;
+    let models_arr = models_json["models"].as_array().unwrap();
+    let cb = models_arr
+        .iter()
+        .find(|m| m["hf_repo_id"] == "ResembleAI/chatterbox-turbo")
+        .unwrap();
+    assert_eq!(cb["supported_tags"]["sounds"].as_array().unwrap().len(), 9);
+    assert_eq!(cb["supported_tags"]["delivery"].as_array().unwrap().len(), 0);
+
+    // 2. GET /api/v1/tts/tags returns canonical catalog and filtered model list.
+    let tags_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/tts/tags?model_id=Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tags_resp.status(), StatusCode::OK);
+    let tags_json = read_json(tags_resp).await;
+    assert_eq!(tags_json["canonical"]["sounds"].as_array().unwrap().len(), 9);
+    assert_eq!(tags_json["canonical"]["delivery"].as_array().unwrap().len(), 10);
+    let filtered_models = tags_json["models"].as_array().unwrap();
+    assert_eq!(filtered_models.len(), 1);
+    assert_eq!(
+        filtered_models[0]["supported_tags"]["delivery"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+
+    // 3. MCP list_expression_tags and list_models expose supported_tags.
+    let mcp_call = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "list_expression_tags",
+                            "arguments": {}
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_call.status(), StatusCode::OK);
+    let mcp_json = read_json(mcp_call).await;
+    let text_payload = mcp_json["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text_payload).unwrap();
+    assert_eq!(parsed["canonical"]["sounds"].as_array().unwrap().len(), 9);
+    assert_eq!(parsed["canonical"]["delivery"].as_array().unwrap().len(), 10);
+    assert_eq!(parsed["models"].as_array().unwrap().len(), 2);
+
+    let mcp_models = app
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "list_models",
+                            "arguments": {}
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_models.status(), StatusCode::OK);
+    let mm_json = read_json(mcp_models).await;
+    let mm_text = mm_json["result"]["content"][0]["text"].as_str().unwrap();
+    let mm_parsed: Value = serde_json::from_str(mm_text).unwrap();
+    assert!(mm_parsed["models"][0]["supported_tags"].is_object());
+
+    state.queue.stop().await;
+    state.db.close().await;
+}
