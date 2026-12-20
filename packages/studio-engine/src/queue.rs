@@ -169,8 +169,8 @@ impl PriorityJobQueue {
         self.inner.lock().await.jobs.get(job_id).cloned()
     }
 
-    /// Enqueue a serialized inference job and return its initial state and result receiver.
-    pub async fn submit<F, Fut>(
+    /// Enqueue a serialized inference job, passing its assigned `job_id` into `factory` before dispatch.
+    pub async fn submit_with_id<F, Fut>(
         &self,
         job_type: impl Into<String>,
         priority: JobPriority,
@@ -178,7 +178,7 @@ impl PriorityJobQueue {
         factory: F,
     ) -> (JobState, oneshot::Receiver<Result<Value, String>>)
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: FnOnce(String) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Value, String>> + Send + 'static,
     {
         let job_id = Uuid::new_v4().to_string();
@@ -195,7 +195,8 @@ impl PriorityJobQueue {
         };
         let (tx, rx) = oneshot::channel();
         let seq = self.seq.fetch_add(1, AtomicOrdering::Relaxed);
-        let boxed: JobFactory = Box::new(move || Box::pin(factory()));
+        let job_id_for_factory = job_id.clone();
+        let boxed: JobFactory = Box::new(move || Box::pin(factory(job_id_for_factory)));
 
         {
             let mut inner = self.inner.lock().await;
@@ -212,6 +213,22 @@ impl PriorityJobQueue {
         self.publish_state(&state);
         self.notify.notify_one();
         (state, rx)
+    }
+
+    /// Enqueue a serialized inference job and return its initial state and result receiver.
+    pub async fn submit<F, Fut>(
+        &self,
+        job_type: impl Into<String>,
+        priority: JobPriority,
+        meta: Value,
+        factory: F,
+    ) -> (JobState, oneshot::Receiver<Result<Value, String>>)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.submit_with_id(job_type, priority, meta, move |_| factory())
+            .await
     }
 
     /// Run a background task concurrently outside the single inference worker.

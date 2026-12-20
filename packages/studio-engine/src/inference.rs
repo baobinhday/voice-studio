@@ -438,8 +438,48 @@ pub async fn synthesize_to_wav_unlocked(
     fs::create_dir_all(&outputs_dir)?;
 
     let job_id = params.job_id.unwrap_or_default();
-    let mut worker = acquire_driver_worker(&state, &model, &driver, "tts").await?;
     let total = segments.len();
+    if params.report_progress
+        && !job_id.is_empty()
+        && state.pool.get_loaded_worker(&model.id).await.is_none()
+    {
+        let cfg = state.settings.read().await.clone();
+        let stage = if state
+            .provisioner
+            .is_env_ready(&driver, Some(Path::new(&model.local_path)), &cfg)
+        {
+            "loading"
+        } else {
+            "provisioning"
+        };
+        state
+            .queue
+            .update_progress(
+                &job_id,
+                0.0,
+                Some(json!({
+                    "stage": stage,
+                    "model_id": model.id,
+                    "repo_id": model.hf_repo_id,
+                })),
+            )
+            .await;
+    }
+    let mut worker = acquire_driver_worker(&state, &model, &driver, "tts").await?;
+    if params.report_progress && !job_id.is_empty() {
+        state
+            .queue
+            .update_progress(
+                &job_id,
+                0.02,
+                Some(json!({
+                    "stage": "generating",
+                    "chunk": 0,
+                    "total_chunks": total,
+                })),
+            )
+            .await;
+    }
     let mut chunk_files: Vec<(PathBuf, f64)> = Vec::with_capacity(total);
 
     let exec_res: Result<(u32, f64), AppError> = async {
@@ -574,19 +614,17 @@ pub async fn run_tts_pipeline(
         .or(req.model_id_or_repo.as_deref());
     let model = resolve_model(&state, effective_model_ref, "tts").await?;
     let model_id_for_job = model.id.clone();
+    let repo_id_for_job = model.hf_repo_id.clone();
 
     let st_for_job = state.clone();
-    let job_id_slot = Arc::new(tokio::sync::RwLock::new(String::new()));
-    let job_id_read = job_id_slot.clone();
 
     let (job_state, rx) = state
         .queue
-        .submit(
+        .submit_with_id(
             "tts_generate",
             req.priority,
-            json!({"model_id": model_id_for_job}),
-            move || async move {
-                let job_id = job_id_read.read().await.clone();
+            json!({ "model_id": model_id_for_job, "repo_id": repo_id_for_job }),
+            move |job_id| async move {
                 let outputs_dir = st_for_job.settings.read().await.outputs_dir();
                 fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
                 let target_path = outputs_dir.join(format!(
@@ -605,7 +643,7 @@ pub async fn run_tts_pipeline(
                         extra_params: req.extra_params,
                         output_path: target_path,
                         record_history: req.record_history,
-                        job_id: if job_id.is_empty() { None } else { Some(job_id) },
+                        job_id: Some(job_id),
                         report_progress: true,
                         voice_anchor_path: None,
                     },
@@ -632,8 +670,6 @@ pub async fn run_tts_pipeline(
         )
         .await;
 
-    *job_id_slot.write().await = job_state.id.clone();
-
     let mut result = rx
         .await
         .map_err(|_| AppError::Internal("TTS job channel dropped".into()))?
@@ -653,36 +689,78 @@ pub async fn run_stt_pipeline(
     let driver = resolve_driver(&state, &model).await?;
 
     let st_for_job = state.clone();
-    let job_id_slot = Arc::new(tokio::sync::RwLock::new(String::new()));
-    let job_id_read = job_id_slot.clone();
 
     let (job_state, rx) = state
         .queue
-        .submit("stt_transcribe", req.priority, json!({"model_id": model.id}), move || async move {
-            let job_id = job_id_read.read().await.clone();
-            let outputs_dir = st_for_job.settings.read().await.outputs_dir();
-            fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
-            let temp_wav = outputs_dir.join(format!(".stt_16k_{}.wav", &Uuid::new_v4().simple().to_string()[..12]));
+        .submit_with_id(
+            "stt_transcribe",
+            req.priority,
+            json!({ "model_id": model.id, "repo_id": model.hf_repo_id }),
+            move |job_id| async move {
+                let outputs_dir = st_for_job.settings.read().await.outputs_dir();
+                fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
+                let temp_wav = outputs_dir.join(format!(
+                    ".stt_16k_{}.wav",
+                    &Uuid::new_v4().simple().to_string()[..12]
+                ));
 
-            if !job_id.is_empty() {
-                st_for_job
-                    .queue
-                    .update_progress(&job_id, 0.02, Some(json!({"stage": "extracting"})))
-                    .await;
-            }
-            let (prepared_wav, owns_temp) = extract_stt_wav(&req.audio_path, &temp_wav)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            let duration_sec = wav_meta(&prepared_wav).map(|(_, d)| d).unwrap_or(0.0);
-            let res: Result<Value, String> = async {
-                let worker = acquire_driver_worker(&st_for_job, &model, &driver, "stt")
+                if !job_id.is_empty() {
+                    st_for_job
+                        .queue
+                        .update_progress(&job_id, 0.02, Some(json!({"stage": "extracting"})))
+                        .await;
+                }
+                let (prepared_wav, owns_temp) = extract_stt_wav(&req.audio_path, &temp_wav)
                     .await
                     .map_err(|e| e.to_string())?;
-                let mut meta = Map::new();
-                meta.insert("stage".to_string(), json!("transcribing"));
-                meta.insert("total_sec".to_string(), json!((duration_sec * 10.0).round() / 10.0));
-                let cb = make_notification_callback(st_for_job.clone(), job_id.clone(), 0, 1, meta);
+
+                let duration_sec = wav_meta(&prepared_wav).map(|(_, d)| d).unwrap_or(0.0);
+                let res: Result<Value, String> = async {
+                    if !job_id.is_empty()
+                        && st_for_job.pool.get_loaded_worker(&model.id).await.is_none()
+                    {
+                        let cfg = st_for_job.settings.read().await.clone();
+                        let stage = if st_for_job
+                            .provisioner
+                            .is_env_ready(&driver, Some(Path::new(&model.local_path)), &cfg)
+                        {
+                            "loading"
+                        } else {
+                            "provisioning"
+                        };
+                        st_for_job
+                            .queue
+                            .update_progress(
+                                &job_id,
+                                0.03,
+                                Some(json!({
+                                    "stage": stage,
+                                    "model_id": model.id,
+                                    "repo_id": model.hf_repo_id,
+                                })),
+                            )
+                            .await;
+                    }
+                    let worker = acquire_driver_worker(&st_for_job, &model, &driver, "stt")
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !job_id.is_empty() {
+                        st_for_job
+                            .queue
+                            .update_progress(
+                                &job_id,
+                                0.05,
+                                Some(json!({
+                                    "stage": "transcribing",
+                                    "total_sec": (duration_sec * 10.0).round() / 10.0,
+                                })),
+                            )
+                            .await;
+                    }
+                    let mut meta = Map::new();
+                    meta.insert("stage".to_string(), json!("transcribing"));
+                    meta.insert("total_sec".to_string(), json!((duration_sec * 10.0).round() / 10.0));
+                    let cb = make_notification_callback(st_for_job.clone(), job_id.clone(), 0, 1, meta);
 
                 let raw = worker
                     .call(
@@ -748,10 +826,9 @@ pub async fn run_stt_pipeline(
                 let _ = fs::remove_file(&prepared_wav);
             }
             res
-        })
+            },
+        )
         .await;
-
-    *job_id_slot.write().await = job_state.id.clone();
 
     let mut result = rx
         .await

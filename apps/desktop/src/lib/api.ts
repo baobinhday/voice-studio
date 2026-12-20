@@ -678,6 +678,7 @@ export interface TtsJobProgress {
   jobId: string;
   status: string;
   progress: number;
+  stage?: string;
   chunk?: number;
   totalChunks?: number;
   recycling?: boolean;
@@ -1598,33 +1599,64 @@ export function useEngineEvents() {
         };
         const job = parsed.data;
         if (job?.job_type === "tts_generate") {
+          const modelId = job.meta?.model_id;
+          const stage = job.meta?.stage;
           if (job.status === "running" || job.status === "queued") {
             useTtsProgressStore.getState().setActive({
               jobId: job.id,
               status: job.status,
               progress: job.progress,
+              stage,
               chunk: job.meta?.chunk,
               totalChunks: job.meta?.total_chunks,
               recycling: Boolean(job.meta?.recycling),
             });
+            if (modelId && (stage === "loading" || stage === "provisioning")) {
+              useModelLoadStore.getState().setLoading(modelId, {
+                jobId: job.id,
+                modelId,
+                repoId: job.meta?.repo_id || "",
+                stage,
+              });
+            } else if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+              useModelLoadStore.getState().clearLoading(modelId);
+            }
           } else {
             useTtsProgressStore.getState().clear();
+            if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+              useModelLoadStore.getState().clearLoading(modelId);
+            }
           }
         } else if (job?.job_type === "stt_transcribe") {
+          const modelId = job.meta?.model_id;
+          const stage = job.meta?.stage;
           if (job.status === "running" || job.status === "queued") {
             useSttProgressStore.getState().setActive({
               jobId: job.id,
               status: job.status,
               progress: job.progress,
-              stage: job.meta?.stage,
+              stage,
               chunk: job.meta?.chunk,
               totalChunks: job.meta?.total_chunks,
               processedSec: job.meta?.processed_sec,
               totalSec: job.meta?.total_sec,
               recycling: Boolean(job.meta?.recycling),
             });
+            if (modelId && (stage === "loading" || stage === "provisioning")) {
+              useModelLoadStore.getState().setLoading(modelId, {
+                jobId: job.id,
+                modelId,
+                repoId: job.meta?.repo_id || "",
+                stage,
+              });
+            } else if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+              useModelLoadStore.getState().clearLoading(modelId);
+            }
           } else {
             useSttProgressStore.getState().clear();
+            if (modelId && useModelLoadStore.getState().active[modelId]?.jobId === job.id) {
+              useModelLoadStore.getState().clearLoading(modelId);
+            }
           }
         } else if (job?.job_type === "hf_install") {
           if (job.status !== "running" && job.status !== "queued") {
