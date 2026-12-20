@@ -25,13 +25,11 @@ import {
   FileText,
   MoreVertical,
   Music2,
-  Package,
   Paintbrush,
   Repeat,
   Scissors,
   Search,
   Sliders,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -295,39 +293,6 @@ export function MusicLibraryPanel({
   return (
     <section className="min-w-0 flex-1 p-6">
       <div className="mx-auto max-w-4xl space-y-5">
-        {/* Top Onboarding / Music Pro Readiness Banner when incomplete */}
-        {!anyMusicReady && (
-          <Card className="border border-accent/25 bg-accent-soft/25">
-            <Card.Content className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-accent" />
-                  <h2 className="text-sm font-semibold text-foreground">{t("musicWelcomeTitle")}</h2>
-                </div>
-                <p className="text-xs leading-relaxed text-muted">{t("musicWelcomeBody")}</p>
-              </div>
-              <div className="flex flex-wrap shrink-0 items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => onRequestBundleInstall("music_core", t("musicInstallCoreBtn"))}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {t("musicInstallCoreBtn")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onPress={() => onRequestBundleInstall("music_pro_all", t("musicInstallProBtn"))}
-                >
-                  <Package className="h-3.5 w-3.5" />
-                  {t("musicInstallProBtn")}
-                </Button>
-              </div>
-            </Card.Content>
-          </Card>
-        )}
-
         {/* Unified Card Surface: Filter Bar + Track Library */}
         <Card>
           <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2.5 border-b border-separator pb-4">
