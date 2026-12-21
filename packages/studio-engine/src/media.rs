@@ -598,10 +598,13 @@ pub fn resolve_model_expression_support(
     let is_qwen3 = driver == "qwen3-tts" || repo.contains("qwen3-tts");
     let is_voxcpm = driver == "voxcpm" || (driver == "mlx-audio" && repo.contains("voxcpm"));
     let is_omni = is_omnivoice_model(repo_id, driver_id);
+    let is_chatterbox_expressive =
+        driver == "chatterbox" && !repo.contains("turbo") && !repo.contains("flash");
     let freeform_delivery =
         supports_delivery_instruct(repo_id, driver_id) && !(is_qwen3 && is_cloned_voice);
+    let supports_emotion_tone = freeform_delivery || is_chatterbox_expressive;
 
-    let emotion_presets = if freeform_delivery {
+    let emotion_presets = if supports_emotion_tone {
         vec_strings(CANONICAL_EMOTION_PRESETS)
     } else {
         Vec::new()
@@ -621,7 +624,7 @@ pub fn resolve_model_expression_support(
         };
 
     VoiceExpressionSupport {
-        supports_emotion_tone: freeform_delivery,
+        supports_emotion_tone,
         emotion_presets,
         supports_style_prompt,
         style_prompt_mode,
@@ -1885,6 +1888,34 @@ mod tests {
         );
         assert!(!turbo.supports_emotion_tone);
         assert!(!turbo.supports_style_prompt);
+
+        let cb = resolve_model_expression_support(
+            "ResembleAI/chatterbox",
+            "chatterbox",
+            "tts",
+            false,
+        );
+        assert!(cb.supports_emotion_tone);
+        assert_eq!(cb.emotion_presets.len(), 6);
+        assert!(!cb.supports_style_prompt);
+
+        let cb_onnx = resolve_model_expression_support(
+            "ResembleAI/chatterbox-turbo-ONNX",
+            "chatterbox-onnx",
+            "tts",
+            false,
+        );
+        assert!(!cb_onnx.supports_emotion_tone);
+        assert!(!cb_onnx.supports_style_prompt);
+
+        let cb_flash = resolve_model_expression_support(
+            "ResembleAI/chatterbox-flash",
+            "chatterbox-flash",
+            "tts",
+            false,
+        );
+        assert!(!cb_flash.supports_emotion_tone);
+        assert!(!cb_flash.supports_style_prompt);
 
         let vox = resolve_model_expression_support(
             "mlx-community/VoxCPM2-4bit",

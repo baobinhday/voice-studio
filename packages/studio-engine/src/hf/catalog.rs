@@ -424,8 +424,8 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         requires_tasks: &[],
         allow_patterns: &[
             "t3_mtl23ls_v2.safetensors",
-            "s3gen.safetensors",
-            "ve.safetensors",
+            "s3gen.pt",
+            "ve.pt",
             "conds.pt",
             "grapheme_mtl_merged_expanded_v1.json",
             "mtl_tokenizer.json",
@@ -1876,9 +1876,10 @@ mod tests {
         let cb = find_catalog_entry("ResembleAI/chatterbox").expect("chatterbox in catalog");
         assert!(!cb.allow_patterns.is_empty());
         assert!(is_allowed_file("t3_mtl23ls_v2.safetensors", cb.allow_patterns));
-        assert!(is_allowed_file("s3gen.safetensors", cb.allow_patterns));
+        assert!(is_allowed_file("s3gen.pt", cb.allow_patterns));
+        assert!(is_allowed_file("ve.pt", cb.allow_patterns));
+        assert!(!is_allowed_file("s3gen.safetensors", cb.allow_patterns));
         assert!(!is_allowed_file("t3_cfg.pt", cb.allow_patterns));
-        assert!(!is_allowed_file("s3gen.pt", cb.allow_patterns));
         assert!(!is_allowed_file("t3_mtl23ls_v3.safetensors", cb.allow_patterns));
 
         let onnx =

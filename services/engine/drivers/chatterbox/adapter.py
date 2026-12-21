@@ -125,6 +125,17 @@ def _prepare_turbo_prompt(
     return str(tmp_path), tmp_path
 
 
+# (exaggeration, cfg_weight, temperature) presets for original 500M Chatterbox models.
+_EMOTION_PRESET_PARAMS: dict[str, tuple[float, float, float]] = {
+    "neutral": (0.5, 0.5, 0.8),
+    "happy": (0.85, 0.4, 0.85),
+    "energetic": (0.9, 0.35, 0.85),
+    "warm": (0.65, 0.45, 0.8),
+    "story": (0.7, 0.45, 0.8),
+    "serious": (0.25, 0.65, 0.7),
+}
+
+
 def _clear_torch_cache() -> None:
     with contextlib.suppress(ImportError, RuntimeError):
         import torch  # type: ignore[import-not-found]
@@ -217,6 +228,9 @@ class Adapter(BaseTTSAdapter):
             and self._has_mtl_ckpt
         )
 
+        extra = req.extra_params or {}
+        emotion_key = str(extra.get("emotion") or "neutral").strip().lower()
+        rep_penalty = float(extra.get("repetition_penalty") or 1.2)
         effective_prompt: str | None = req.voice_sample_path or None
         tmp_prompt_path: Path | None = None
         if self._variant == "turbo" and effective_prompt:
@@ -224,32 +238,93 @@ class Adapter(BaseTTSAdapter):
 
         try:
             with ctx:
-                if use_mtl:
-                    target_model = self._ensure_mtl_model()
-                    if not effective_prompt and self._default_mtl_conds is not None:
-                        target_model.conds = self._default_mtl_conds
-                    wav_tensor = _call_filtered(
-                        target_model.generate,
-                        req.text,
-                        language_id=(lang if lang in _MTL_LANGUAGES else "en"),
-                        audio_prompt_path=effective_prompt,
-                    )
-                    sr = int(getattr(target_model, "sr", 24000))
-                else:
+                if self._variant == "turbo":
                     if not effective_prompt and self._default_conds is not None:
                         self._model.conds = self._default_conds
+                    turbo_temp = float(
+                        extra.get("temperature") if extra.get("temperature") is not None else 0.8
+                    )
+                    turbo_top_k = int(
+                        extra.get("top_k") if extra.get("top_k") is not None else 1000
+                    )
+                    turbo_top_p = float(
+                        extra.get("top_p") if extra.get("top_p") is not None else 0.95
+                    )
+                    turbo_norm = bool(
+                        extra.get("norm_loudness")
+                        if extra.get("norm_loudness") is not None
+                        else True
+                    )
                     wav_tensor = _call_filtered(
                         self._model.generate,
                         req.text,
                         audio_prompt_path=effective_prompt,
+                        temperature=turbo_temp,
+                        top_k=turbo_top_k,
+                        top_p=turbo_top_p,
+                        repetition_penalty=rep_penalty,
+                        norm_loudness=turbo_norm,
                     )
                     sr = int(getattr(self._model, "sr", 24000))
+                else:
+                    base_exag, base_cfg, base_temp = _EMOTION_PRESET_PARAMS.get(
+                        emotion_key, _EMOTION_PRESET_PARAMS["neutral"]
+                    )
+                    exaggeration = float(
+                        extra.get("exaggeration")
+                        if extra.get("exaggeration") is not None
+                        else base_exag
+                    )
+                    cfg_weight = float(
+                        extra.get("cfg_weight")
+                        if extra.get("cfg_weight") is not None
+                        else base_cfg
+                    )
+                    temperature = float(
+                        extra.get("temperature")
+                        if extra.get("temperature") is not None
+                        else base_temp
+                    )
+                    if use_mtl:
+                        target_model = self._ensure_mtl_model()
+                        if not effective_prompt and self._default_mtl_conds is not None:
+                            target_model.conds = self._default_mtl_conds
+                        wav_tensor = _call_filtered(
+                            target_model.generate,
+                            req.text,
+                            language_id=(lang if lang in _MTL_LANGUAGES else "en"),
+                            audio_prompt_path=effective_prompt,
+                            exaggeration=exaggeration,
+                            cfg_weight=cfg_weight,
+                            temperature=temperature,
+                            repetition_penalty=rep_penalty,
+                        )
+                        sr = int(getattr(target_model, "sr", 24000))
+                    else:
+                        if not effective_prompt and self._default_conds is not None:
+                            self._model.conds = self._default_conds
+                        wav_tensor = _call_filtered(
+                            self._model.generate,
+                            req.text,
+                            audio_prompt_path=effective_prompt,
+                            exaggeration=exaggeration,
+                            cfg_weight=cfg_weight,
+                            temperature=temperature,
+                            repetition_penalty=rep_penalty,
+                        )
+                        sr = int(getattr(self._model, "sr", 24000))
         finally:
             if tmp_prompt_path is not None:
                 with contextlib.suppress(OSError):
                     tmp_prompt_path.unlink()
 
         arr = wav_tensor.detach().cpu().numpy().squeeze().astype(np.float32)
+        speed = float(req.speed or 1.0)
+        if abs(speed - 1.0) > 0.02 and arr.size > 0:
+            with contextlib.suppress(Exception):
+                import librosa  # type: ignore[import-not-found]
+
+                arr = librosa.effects.time_stretch(arr, rate=max(0.5, min(2.0, speed)))
         arr = np.clip(arr, -1.0, 1.0)
         pcm16 = (arr * 32767.0).astype(np.int16)
         out = Path(req.output_path)

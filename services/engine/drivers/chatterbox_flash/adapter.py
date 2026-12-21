@@ -26,6 +26,45 @@ def _call_filtered(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
+def _ensure_perth_watermarker() -> None:
+    """Install a pass-through watermarker fallback when resemble-perth fails silently to import."""
+    with contextlib.suppress(ImportError):
+        import perth  # type: ignore[import-not-found]
+
+        if getattr(perth, "PerthImplicitWatermarker", None) is None:
+
+            class _NoopWatermarker:
+                def apply_watermark(self, wav: Any, sample_rate: Any = None) -> Any:
+                    return wav
+
+            perth.PerthImplicitWatermarker = _NoopWatermarker
+
+
+def _punc_norm(text: str) -> str:
+    """Normalize punctuation and whitespace while preserving standard sentence cadence."""
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return "You need to add some text for me to talk."
+    if cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    for old_seq, new_seq in (
+        ("…", ", "),
+        (":", ","),
+        ("—", "-"),
+        ("–", "-"),
+        (" ,", ","),
+        ("“", '"'),
+        ("”", '"'),
+        ("‘", "'"),
+        ("’", "'"),
+    ):
+        cleaned = cleaned.replace(old_seq, new_seq)
+    cleaned = " ".join(cleaned.split()).replace(" ,", ",").rstrip(" ")
+    if not any(cleaned.endswith(p) for p in (".", "!", "?", "-", ",")):
+        cleaned += "."
+    return cleaned
+
+
 def _clear_torch_cache() -> None:
     with contextlib.suppress(ImportError, RuntimeError):
         import torch  # type: ignore[import-not-found]
@@ -44,6 +83,7 @@ class Adapter(BaseTTSAdapter):
         self._backend: str = "torch"
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
+        _ensure_perth_watermarker()
         from chatterbox_flash import ChatterboxFlashTTS  # type: ignore[import-not-found]
 
         mlx_available = False
@@ -83,6 +123,10 @@ class Adapter(BaseTTSAdapter):
 
         extra = req.extra_params or {}
         temperature = extra.get("temperature")
+        cfg_scale = extra.get("cfg_scale")
+        num_steps = extra.get("num_steps")
+        n_cfm_timesteps = extra.get("n_cfm_timesteps")
+        normalized_text = _punc_norm(req.text)
         ctx: Any = contextlib.nullcontext()
         with contextlib.suppress(ImportError):
             import torch  # type: ignore[import-not-found]
@@ -92,10 +136,13 @@ class Adapter(BaseTTSAdapter):
         with ctx:
             wav_obj = _call_filtered(
                 self._model.generate,
-                req.text,
+                normalized_text,
                 audio_prompt_path=sample_path,
                 backend=self._backend,
                 temperature=(float(temperature) if temperature is not None else None),
+                cfg_scale=(float(cfg_scale) if cfg_scale is not None else None),
+                num_steps=(int(num_steps) if num_steps is not None else None),
+                n_cfm_timesteps=(int(n_cfm_timesteps) if n_cfm_timesteps is not None else None),
             )
 
         if hasattr(wav_obj, "detach"):
