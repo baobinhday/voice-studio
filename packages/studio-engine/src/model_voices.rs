@@ -671,6 +671,9 @@ pub fn serialize_model_preset_item(
         "preview_cached": preview_cached,
         "favorite": row.favorite,
         "is_customized": row.is_customized,
+        "pitch_semitones": row.pitch_semitones,
+        "warmth_db": row.warmth_db,
+        "brightness_db": row.brightness_db,
     })
 }
 

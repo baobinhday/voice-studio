@@ -283,6 +283,9 @@ export interface ModelPresetVoice {
   preview_cached?: boolean;
   favorite?: boolean;
   is_customized?: boolean;
+  pitch_semitones?: number;
+  warmth_db?: number;
+  brightness_db?: number;
   supported_tags?: SupportedExpressionTags;
   expression_support?: VoiceExpressionSupport;
 }
@@ -297,6 +300,9 @@ export interface ModelVoiceMetaPatchPayload {
   language?: string;
   description?: string;
   favorite?: boolean;
+  pitch_semitones?: number;
+  warmth_db?: number;
+  brightness_db?: number;
   reset_meta?: boolean;
 }
 
@@ -343,6 +349,9 @@ export function updateVoiceProfileMeta(
     language?: string;
     description?: string;
     favorite?: boolean;
+    pitch_semitones?: number;
+    warmth_db?: number;
+    brightness_db?: number;
     reset_meta?: boolean;
   },
 ): Promise<VoiceProfile> {
@@ -426,6 +435,9 @@ export interface VoiceProfile {
   favorite?: boolean;
   is_default?: boolean;
   is_customized?: boolean;
+  pitch_semitones?: number;
+  warmth_db?: number;
+  brightness_db?: number;
   preview_audio_url?: string | null;
   preview_cached?: boolean;
   effective_model_id?: string | null;
@@ -1331,7 +1343,14 @@ export function deleteVoiceSample(
 
 export function previewVoiceClone(
   voiceId: string,
-  payload: { text: string; model_id?: string | null; speed?: number },
+  payload: {
+    text: string;
+    model_id?: string | null;
+    speed?: number;
+    pitch_semitones?: number;
+    warmth_db?: number;
+    brightness_db?: number;
+  },
 ): Promise<{ audio_url: string; duration_sec: number; filename: string }> {
   return apiFetch<{ audio_url: string; duration_sec: number; filename: string }>(
     `/api/v1/voices/${voiceId}/preview`,

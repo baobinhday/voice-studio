@@ -18,10 +18,14 @@ use uuid::Uuid;
 use crate::config::Settings;
 use crate::db::{ModelRow, NewVoiceProfile, VoiceProfilePatch, VoiceProfileRow};
 use crate::error::AppError;
+use crate::inference::{
+    SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline, run_tts_pipeline,
+};
 use crate::media::{
     ModelSupportedTags, VoiceExpressionSupport, delivery_tag_to_instruction,
-    resolve_model_expression_support, resolve_model_supported_tags, wav_meta,
+    resolve_model_expression_support, resolve_model_supported_tags,
 };
+use crate::media_production::normalize_voice_sample;
 use crate::model_voices::{
     compute_preset_preview_info, discover_model_voices, sync_model_preset_voices,
     validate_voice_meta_fields,
@@ -34,9 +38,20 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/voices", get(list_voices).post(create_voice))
         .route("/api/v1/voices/samples/{filename}", get(serve_sample))
+        .route("/api/v1/voices/design/preview", post(preview_voice_design))
+        .route(
+            "/api/v1/voices/design/previews/{preview_id}",
+            get(serve_voice_design_preview),
+        )
+        .route("/api/v1/voices/design/save", post(save_designed_voice))
         .route(
             "/api/v1/voices/{voice_id}",
             get(get_voice).patch(update_voice).delete(delete_voice),
+        )
+        .route("/api/v1/voices/{voice_id}/preview", post(preview_voice_clone))
+        .route(
+            "/api/v1/voices/{voice_id}/auto-transcribe",
+            post(auto_transcribe_voice),
         )
         .route("/api/v1/voices/{voice_id}/samples", post(upload_sample))
         .route(
@@ -96,6 +111,9 @@ struct UpdateVoiceRequest {
     style: Option<String>,
     favorite: Option<bool>,
     is_default: Option<bool>,
+    pitch_semitones: Option<f32>,
+    warmth_db: Option<f32>,
+    brightness_db: Option<f32>,
     #[serde(default)]
     reset_meta: bool,
 }
@@ -103,6 +121,59 @@ struct UpdateVoiceRequest {
 #[derive(Debug, Deserialize)]
 struct UpdateSampleRequest {
     transcript: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoicePreviewRequest {
+    text: String,
+    model_id: Option<String>,
+    #[serde(default = "default_preview_speed")]
+    speed: f32,
+    pitch_semitones: Option<f32>,
+    warmth_db: Option<f32>,
+    brightness_db: Option<f32>,
+}
+
+fn default_preview_speed() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AutoTranscribeRequest {
+    stt_model_id: Option<String>,
+    sample_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceDesignPreviewRequest {
+    model_id: String,
+    design_prompt: String,
+    preview_text: String,
+    #[serde(default = "default_lang")]
+    language: String,
+    #[serde(default = "default_preview_speed")]
+    speed: f32,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceDesignSaveRequest {
+    name: String,
+    preview_id: String,
+    design_prompt: String,
+    preview_text: String,
+    #[serde(default = "default_lang")]
+    language: String,
+    #[serde(default)]
+    description: String,
+    default_model_id: Option<String>,
+    #[serde(default = "default_true")]
+    clean_audio: bool,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Collect currently loaded model IDs from the worker pool status JSON.
@@ -245,6 +316,9 @@ pub async fn serialize_voice_enriched(
         "favorite": row.favorite,
         "is_default": row.is_default,
         "is_customized": row.is_customized,
+        "pitch_semitones": row.pitch_semitones,
+        "warmth_db": row.warmth_db,
+        "brightness_db": row.brightness_db,
         "created_at": row.created_at,
         "samples": sample_values,
     });
@@ -662,6 +736,9 @@ async fn update_voice(
                 favorite: payload.favorite,
                 is_default: payload.is_default,
                 is_customized: Some(false),
+                pitch_semitones: Some(0.0),
+                warmth_db: Some(0.0),
+                brightness_db: Some(0.0),
             }
         } else {
             VoiceProfilePatch {
@@ -671,6 +748,9 @@ async fn update_voice(
                 favorite: payload.favorite,
                 is_default: payload.is_default,
                 is_customized: Some(false),
+                pitch_semitones: Some(0.0),
+                warmth_db: Some(0.0),
+                brightness_db: Some(0.0),
                 ..Default::default()
             }
         }
@@ -682,7 +762,10 @@ async fn update_voice(
             || validated.gender.is_some()
             || validated.age.is_some()
             || validated.accent.is_some()
-            || validated.style.is_some();
+            || validated.style.is_some()
+            || payload.pitch_semitones.is_some()
+            || payload.warmth_db.is_some()
+            || payload.brightness_db.is_some();
         let is_customized = if existing.voice_type == "preset" && has_meta_edit {
             Some(true)
         } else {
@@ -702,6 +785,9 @@ async fn update_voice(
             favorite: payload.favorite,
             is_default: payload.is_default,
             is_customized,
+            pitch_semitones: payload.pitch_semitones,
+            warmth_db: payload.warmth_db,
+            brightness_db: payload.brightness_db,
         }
     };
 
@@ -738,13 +824,20 @@ async fn upload_sample(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, AppError> {
-    if state.db.get_voice_profile(&voice_id).await?.is_none() {
-        return Err(AppError::NotFound("Voice profile not found".into()));
-    }
+    let profile = state
+        .db
+        .get_voice_profile(&voice_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut orig_name = "sample.wav".to_string();
     let mut transcript = String::new();
+    let mut auto_transcribe = false;
+    let mut stt_model_id: Option<String> = None;
+    let mut trim_start_sec: Option<f64> = None;
+    let mut trim_end_sec: Option<f64> = None;
+    let mut clean_audio = false;
 
     while let Some(field) = multipart
         .next_field()
@@ -771,6 +864,40 @@ async fn upload_sample(
                     transcript = text;
                 }
             }
+            Some("auto_transcribe") => {
+                if let Ok(val) = field.text().await {
+                    auto_transcribe = matches!(
+                        val.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    );
+                }
+            }
+            Some("stt_model_id") => {
+                if let Ok(val) = field.text().await {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        stt_model_id = Some(trimmed.to_string());
+                    }
+                }
+            }
+            Some("trim_start_sec") => {
+                if let Ok(val) = field.text().await {
+                    trim_start_sec = val.trim().parse::<f64>().ok();
+                }
+            }
+            Some("trim_end_sec") => {
+                if let Ok(val) = field.text().await {
+                    trim_end_sec = val.trim().parse::<f64>().ok();
+                }
+            }
+            Some("clean_audio") => {
+                if let Ok(val) = field.text().await {
+                    clean_audio = matches!(
+                        val.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -781,20 +908,57 @@ async fn upload_sample(
         .and_then(|e| e.to_str())
         .unwrap_or("wav")
         .to_ascii_lowercase();
-    let filename = format!(
-        "sample_{}.{}",
-        &Uuid::new_v4().simple().to_string()[..12],
-        ext
-    );
+    let tag = &Uuid::new_v4().simple().to_string()[..12];
     let voices_dir = state.settings.read().await.voices_dir();
     fs::create_dir_all(&voices_dir)?;
+    let tmp_src = voices_dir.join(format!(".upload_{tag}.{ext}"));
+    let filename = format!("sample_{tag}.wav");
     let target = voices_dir.join(&filename);
-    fs::write(&target, &bytes)?;
+    fs::write(&tmp_src, &bytes)?;
 
-    let duration_sec = wav_meta(&target).map(|(_, d)| d).unwrap_or(0.0);
+    let norm_res = normalize_voice_sample(
+        &tmp_src,
+        &target,
+        trim_start_sec,
+        trim_end_sec,
+        clean_audio,
+    )
+    .await;
+    let _ = fs::remove_file(&tmp_src);
+    let duration_sec = match norm_res {
+        Ok(dur) => dur,
+        Err(err) => {
+            let _ = fs::remove_file(&target);
+            return Err(AppError::BadRequest(format!("Invalid audio sample: {err}")));
+        }
+    };
+
+    let mut final_transcript = transcript.trim().to_string();
+    if auto_transcribe && final_transcript.is_empty()
+        && let Ok(stt_res) = run_stt_pipeline(
+            state.clone(),
+            SttPipelineRequest {
+                model_id_or_repo: stt_model_id,
+                audio_path: target.clone(),
+                language: Some(profile.language.clone()),
+                task: "transcribe".to_string(),
+                priority: 0,
+            },
+        )
+        .await
+        && let Some(text) = stt_res.get("text").and_then(Value::as_str)
+    {
+        final_transcript = text.trim().to_string();
+    }
+
     let sample = state
         .db
-        .insert_voice_sample(&voice_id, &target.to_string_lossy(), transcript.trim(), duration_sec)
+        .insert_voice_sample(
+            &voice_id,
+            &target.to_string_lossy(),
+            &final_transcript,
+            duration_sec,
+        )
         .await?;
 
     Ok(Json(json!({
@@ -805,6 +969,336 @@ async fn upload_sample(
         "transcript": sample.transcript,
         "duration_sec": sample.duration_sec,
     })))
+}
+
+async fn auto_transcribe_voice(
+    AxumPath(voice_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<AutoTranscribeRequest>,
+) -> Result<Json<Value>, AppError> {
+    let profile = state
+        .db
+        .get_voice_profile(&voice_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
+    if profile.voice_type == "preset" {
+        return Err(AppError::BadRequest(
+            "Cannot auto-transcribe a built-in model preset voice.".into(),
+        ));
+    }
+    let samples = state.db.list_voice_samples(&voice_id).await?;
+    let sample = if let Some(ref sid) = payload.sample_id {
+        samples.into_iter().find(|s| s.id == *sid)
+    } else {
+        samples.into_iter().next()
+    }
+    .ok_or_else(|| AppError::NotFound("Voice sample not found".into()))?;
+
+    let stt_res = run_stt_pipeline(
+        state.clone(),
+        SttPipelineRequest {
+            model_id_or_repo: payload.stt_model_id,
+            audio_path: std::path::PathBuf::from(&sample.audio_path),
+            language: Some(profile.language),
+            task: "transcribe".to_string(),
+            priority: 0,
+        },
+    )
+    .await?;
+    let text = stt_res
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let _ = state
+        .db
+        .update_voice_sample_transcript(&voice_id, &sample.id, &text)
+        .await?;
+    Ok(Json(json!({ "sample_id": sample.id, "transcript": text })))
+}
+
+async fn preview_voice_clone(
+    AxumPath(voice_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<VoicePreviewRequest>,
+) -> Result<Json<Value>, AppError> {
+    let profile = state
+        .db
+        .get_voice_profile(&voice_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Voice profile not found".into()))?;
+    let samples = state.db.list_voice_samples(&voice_id).await?;
+    if profile.voice_type != "preset"
+        && samples.is_empty()
+        && profile
+            .design_prompt
+            .as_deref()
+            .is_none_or(|p| p.trim().is_empty())
+    {
+        return Err(AppError::BadRequest(
+            "Voice profile requires at least one reference sample before previewing".into(),
+        ));
+    }
+    let text = payload.text.trim();
+    if text.is_empty() {
+        return Err(AppError::BadRequest("Preview text cannot be empty".into()));
+    }
+    let mut extra = Map::new();
+    if let Some(p) = payload.pitch_semitones {
+        extra.insert("pitch_semitones".to_string(), json!(p));
+    }
+    if let Some(w) = payload.warmth_db {
+        extra.insert("warmth_db".to_string(), json!(w));
+    }
+    if let Some(b) = payload.brightness_db {
+        extra.insert("brightness_db".to_string(), json!(b));
+    }
+    let model_ref = payload.model_id.or(profile.default_model_id);
+    let res = run_tts_pipeline(
+        state,
+        TtsPipelineRequest {
+            model_id_or_repo: model_ref,
+            text: text.to_string(),
+            voice_id_or_name: Some(voice_id),
+            speed: payload.speed.clamp(0.5, 2.0),
+            language: Some(profile.language),
+            extra_params: Value::Object(extra),
+            priority: 1,
+            record_history: false,
+        },
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+fn is_valid_design_preview_id(id: &str) -> bool {
+    (8..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn design_previews_dir(state: &AppState) -> std::path::PathBuf {
+    state.settings.read().await.outputs_dir().join(".design_previews")
+}
+
+fn prune_stale_design_previews(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(3600);
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && let Ok(modified) = meta.modified()
+            && now.duration_since(modified).is_ok_and(|age| age > max_age)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+async fn preview_voice_design(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<VoiceDesignPreviewRequest>,
+) -> Result<Json<Value>, AppError> {
+    let prompt = payload.design_prompt.trim().to_string();
+    let preview_text = payload.preview_text.trim().to_string();
+    if prompt.len() < 3 {
+        return Err(AppError::BadRequest(
+            "design_prompt must be at least 3 characters".into(),
+        ));
+    }
+    if preview_text.is_empty() {
+        return Err(AppError::BadRequest("preview_text cannot be empty".into()));
+    }
+    let previews_dir = design_previews_dir(&state).await;
+    fs::create_dir_all(&previews_dir)?;
+    prune_stale_design_previews(&previews_dir);
+
+    let preview_id: String = Uuid::new_v4().simple().to_string()[..16].to_string();
+    let preview_path = previews_dir.join(format!("design_{preview_id}.wav"));
+    let st = state.clone();
+    let model_id = payload.model_id.clone();
+    let prompt_for_job = prompt.clone();
+    let text_for_job = preview_text.clone();
+    let lang = payload.language.clone();
+    let speed = payload.speed.clamp(0.5, 2.0);
+    let dst = preview_path.clone();
+
+    let (_, rx) = state
+        .queue
+        .submit(
+            "voice_design_preview",
+            1,
+            json!({ "model_id": model_id }),
+            move || async move {
+                let res = crate::inference::synthesize_to_wav_unlocked(
+                    st,
+                    crate::inference::SynthesizeWavParams {
+                        model_id_or_repo: Some(model_id),
+                        text: text_for_job,
+                        voice_id_or_name: None,
+                        speed,
+                        language: Some(lang),
+                        extra_params: json!({
+                            "voice_design_prompt": prompt_for_job,
+                            "lock_default_voice": true,
+                        }),
+                        output_path: dst.clone(),
+                        record_history: false,
+                        job_id: None,
+                        report_progress: false,
+                        voice_anchor_path: None,
+                    },
+                )
+                .await;
+                match res {
+                    Ok(outcome) => Ok(json!({
+                        "duration_sec": outcome.duration_sec,
+                        "sample_rate": outcome.sample_rate,
+                    })),
+                    Err(err) => {
+                        let _ = fs::remove_file(&dst);
+                        Err(err.to_string())
+                    }
+                }
+            },
+        )
+        .await;
+
+    let out = rx
+        .await
+        .map_err(|_| AppError::Internal("Voice design preview channel dropped".into()))?
+        .map_err(|msg| AppError::Internal(format!("Voice design preview failed: {msg}")))?;
+
+    Ok(Json(json!({
+        "preview_id": preview_id,
+        "audio_url": format!("/api/v1/voices/design/previews/{preview_id}"),
+        "duration_sec": out.get("duration_sec").and_then(Value::as_f64).unwrap_or(0.0),
+        "sample_rate": out.get("sample_rate").and_then(Value::as_u64).unwrap_or(24000),
+        "model_id": payload.model_id,
+        "design_prompt": prompt,
+        "preview_text": preview_text,
+    })))
+}
+
+async fn serve_voice_design_preview(
+    AxumPath(preview_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, AppError> {
+    if !is_valid_design_preview_id(&preview_id) {
+        return Err(AppError::BadRequest("Invalid design preview id".into()));
+    }
+    let root = design_previews_dir(&state)
+        .await
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Design preview not found".into()))?;
+    let target = root
+        .join(format!("design_{preview_id}.wav"))
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Design preview not found".into()))?;
+    if target.parent() != Some(root.as_path()) || !target.is_file() {
+        return Err(AppError::NotFound("Design preview not found".into()));
+    }
+    let bytes = fs::read(&target)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+async fn save_designed_voice(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<VoiceDesignSaveRequest>,
+) -> Result<Json<Value>, AppError> {
+    let name = payload.name.trim();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("voice name cannot be empty".into()));
+    }
+    if !is_valid_design_preview_id(&payload.preview_id) {
+        return Err(AppError::BadRequest("Invalid design preview id".into()));
+    }
+    let root = design_previews_dir(&state)
+        .await
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Design preview take not found or expired".into()))?;
+    let preview_path = root
+        .join(format!("design_{}.wav", payload.preview_id))
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Design preview take not found or expired".into()))?;
+    if preview_path.parent() != Some(root.as_path()) || !preview_path.is_file() {
+        return Err(AppError::NotFound(
+            "Design preview take not found or expired".into(),
+        ));
+    }
+
+    let voices_dir = state.settings.read().await.voices_dir();
+    fs::create_dir_all(&voices_dir)?;
+    let dst_wav = voices_dir.join(format!(
+        "voice_design_{}.wav",
+        &Uuid::new_v4().simple().to_string()[..10]
+    ));
+    let duration_sec = normalize_voice_sample(
+        &preview_path,
+        &dst_wav,
+        None,
+        Some(15.0),
+        payload.clean_audio,
+    )
+    .await
+    .map_err(|e| {
+        let _ = fs::remove_file(&dst_wav);
+        AppError::BadRequest(format!("Failed to bake voice sample: {e}"))
+    })?;
+
+    let mut merged_tags = vec!["designed".to_string()];
+    for tag in payload.tags {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() && !merged_tags.iter().any(|t| t == trimmed) {
+            merged_tags.push(trimmed.to_string());
+        }
+    }
+    let tags_json = serde_json::to_string(&merged_tags).unwrap_or_else(|_| "[\"designed\"]".into());
+    let row = state
+        .db
+        .create_voice_profile(NewVoiceProfile {
+            voice_type: "cloned",
+            source_model_id: None,
+            preset_voice_id: None,
+            name,
+            language: payload.language.trim(),
+            description: payload.description.trim(),
+            default_model_id: payload.default_model_id.as_deref(),
+            design_prompt: Some(payload.design_prompt.trim()),
+            tags_json: &tags_json,
+            gender: "",
+            age: "",
+            accent: "",
+            style: "",
+            favorite: false,
+            is_default: false,
+        })
+        .await?;
+    let _ = state
+        .db
+        .insert_voice_sample(
+            &row.id,
+            &dst_wav.to_string_lossy(),
+            payload.preview_text.trim(),
+            duration_sec,
+        )
+        .await?;
+    let _ = fs::remove_file(&preview_path);
+
+    let cfg = state.settings.read().await.clone();
+    let models = state.db.list_models().await?;
+    let registry = load_driver_registry(&cfg);
+    let loaded_ids = collect_loaded_model_ids(&state).await;
+    Ok(Json(
+        serialize_voice_enriched(&state, row, &models, &registry, &loaded_ids, &cfg, None).await?,
+    ))
 }
 
 async fn update_sample(

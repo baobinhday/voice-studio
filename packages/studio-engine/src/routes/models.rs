@@ -24,6 +24,7 @@ use crate::inference::{
     SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
 };
 use crate::media::{resolve_model_expression_support, resolve_model_supported_tags, wav_meta};
+use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
 use crate::model_voices::{
     cleanup_model_preview_cache, discover_model_voices, find_bundled_voice_sample,
     is_valid_preview_cache_key, is_vietnamese_model_hint, percent_encode_query,
@@ -94,6 +95,9 @@ struct ModelVoiceMetaPatchRequest {
     language: Option<String>,
     description: Option<String>,
     favorite: Option<bool>,
+    pitch_semitones: Option<f32>,
+    warmth_db: Option<f32>,
+    brightness_db: Option<f32>,
     #[serde(default)]
     reset_meta: bool,
 }
@@ -430,12 +434,18 @@ async fn patch_model_voice_meta(
                 description: Some(def.description),
                 favorite: payload.favorite,
                 is_customized: Some(false),
+                pitch_semitones: Some(0.0),
+                warmth_db: Some(0.0),
+                brightness_db: Some(0.0),
                 ..Default::default()
             }
         } else {
             VoiceProfilePatch {
                 favorite: payload.favorite,
                 is_customized: Some(false),
+                pitch_semitones: Some(0.0),
+                warmth_db: Some(0.0),
+                brightness_db: Some(0.0),
                 ..Default::default()
             }
         }
@@ -447,7 +457,10 @@ async fn patch_model_voice_meta(
             || validated.accent.is_some()
             || validated.style.is_some()
             || validated.language.is_some()
-            || validated.description.is_some();
+            || validated.description.is_some()
+            || payload.pitch_semitones.is_some()
+            || payload.warmth_db.is_some()
+            || payload.brightness_db.is_some();
         VoiceProfilePatch {
             name: name_edit,
             gender: validated.gender,
@@ -458,6 +471,9 @@ async fn patch_model_voice_meta(
             description: validated.description,
             favorite: payload.favorite,
             is_customized: if has_meta_edit { Some(true) } else { None },
+            pitch_semitones: payload.pitch_semitones,
+            warmth_db: payload.warmth_db,
+            brightness_db: payload.brightness_db,
             ..Default::default()
         }
     };
@@ -508,13 +524,63 @@ async fn preview_model_preset_voice(
     let raw_vid = payload.voice_id.trim().to_string();
     let is_default_voice = raw_vid.is_empty() || raw_vid == "__default__";
 
+    let preset_dsp = if !is_default_voice {
+        state
+            .db
+            .get_preset_voice_profile(&model.id, &raw_vid)
+            .await?
+            .map(|r| {
+                VoiceToneDsp {
+                    pitch_semitones: r.pitch_semitones,
+                    warmth_db: r.warmth_db,
+                    brightness_db: r.brightness_db,
+                }
+                .clamped()
+            })
+            .unwrap_or_default()
+    } else {
+        VoiceToneDsp::default()
+    };
+
     if !is_default_voice
         && let Some(bundled) = find_bundled_voice_sample(&model, &cfg, &raw_vid)
     {
-        let duration_sec = wav_meta(&bundled).map(|(_, d)| d).unwrap_or(0.0);
-        let encoded = percent_encode_query(&raw_vid);
+        if preset_dsp.is_neutral() {
+            let duration_sec = wav_meta(&bundled).map(|(_, d)| d).unwrap_or(0.0);
+            let encoded = percent_encode_query(&raw_vid);
+            return Ok(Json(json!({
+                "audio_url": format!("/api/v1/models/{}/voices/bundled?voice_id={encoded}", model.id),
+                "cached": true,
+                "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
+                "sample_text": Value::Null,
+            })));
+        }
+        let cache_key = voice_preview_cache_key(
+            &model.hf_repo_id,
+            Some(&format!("{raw_vid}::dsp:{}", preset_dsp.cache_key())),
+        );
+        let cache_dir = voice_preview_cache_dir(&cfg);
+        fs::create_dir_all(&cache_dir)?;
+        let cache_path = cache_dir.join(format!("{cache_key}.wav"));
+        let audio_url = format!("/api/v1/models/voice-previews/{cache_key}");
+        if !cache_path.is_file() || !fs::metadata(&cache_path).is_ok_and(|m| m.len() > 44) {
+            let tmp_path = cache_dir.join(format!(
+                ".tmp_{cache_key}_{}.wav",
+                &Uuid::new_v4().simple().to_string()[..8]
+            ));
+            fs::copy(&bundled, &tmp_path)?;
+            if let Err(err) = apply_voice_tone_dsp(&tmp_path, preset_dsp).await {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+            if let Err(err) = fs::rename(&tmp_path, &cache_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+        }
+        let duration_sec = wav_meta(&cache_path).map(|(_, d)| d).unwrap_or(0.0);
         return Ok(Json(json!({
-            "audio_url": format!("/api/v1/models/{}/voices/bundled?voice_id={encoded}", model.id),
+            "audio_url": audio_url,
             "cached": true,
             "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
             "sample_text": Value::Null,
@@ -556,7 +622,12 @@ async fn preview_model_preset_voice(
     let sample_text = preview_sample_text(&resolved_lang).to_string();
 
     let key_vid = if is_default_voice { "__default__" } else { &raw_vid };
-    let cache_key = voice_preview_cache_key(&model.hf_repo_id, Some(key_vid));
+    let cache_seed = if preset_dsp.is_neutral() {
+        key_vid.to_string()
+    } else {
+        format!("{key_vid}::dsp:{}", preset_dsp.cache_key())
+    };
+    let cache_key = voice_preview_cache_key(&model.hf_repo_id, Some(&cache_seed));
     let cache_dir = voice_preview_cache_dir(&cfg);
     fs::create_dir_all(&cache_dir)?;
     let cache_path = cache_dir.join(format!("{cache_key}.wav"));

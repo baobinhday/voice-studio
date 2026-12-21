@@ -259,6 +259,177 @@ pub async fn normalize_to_24k_mono_wav(src: &Path, dst: &Path) -> Result<f64, Ap
     Ok(wav_meta(dst).map(|(_, d)| d).unwrap_or(0.0))
 }
 
+/// Post-TTS voice tone shaping parameters applied via FFmpeg built-in filters.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VoiceToneDsp {
+    pub pitch_semitones: f32,
+    pub warmth_db: f32,
+    pub brightness_db: f32,
+}
+
+impl VoiceToneDsp {
+    /// Clamp parameters to safe single-stage FFmpeg bounds (`atempo` in 0.5..2.0).
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let clamp = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        Self {
+            pitch_semitones: clamp(self.pitch_semitones, -4.0, 4.0),
+            warmth_db: clamp(self.warmth_db, -6.0, 6.0),
+            brightness_db: clamp(self.brightness_db, -6.0, 6.0),
+        }
+    }
+
+    /// Return `true` when all parameters are effectively zero (skip FFmpeg).
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        let c = self.clamped();
+        c.pitch_semitones.abs() < 0.05 && c.warmth_db.abs() < 0.1 && c.brightness_db.abs() < 0.1
+    }
+
+    /// Short deterministic fingerprint for preview cache keys.
+    #[must_use]
+    pub fn cache_key(&self) -> String {
+        let c = self.clamped();
+        format!(
+            "p{:+.1}_w{:+.1}_b{:+.1}",
+            c.pitch_semitones, c.warmth_db, c.brightness_db
+        )
+    }
+}
+
+/// Build an FFmpeg `-af` filter string for [`VoiceToneDsp`] at `sample_rate`, or `None` if neutral.
+#[must_use]
+pub fn build_voice_tone_filter(sample_rate: u32, dsp: VoiceToneDsp) -> Option<String> {
+    let c = dsp.clamped();
+    if c.is_neutral() {
+        return None;
+    }
+    let sr = sample_rate.max(8_000);
+    let mut filters = Vec::new();
+    if c.pitch_semitones.abs() >= 0.05 {
+        let factor = 2.0_f64.powf(f64::from(c.pitch_semitones) / 12.0);
+        filters.push(format!(
+            "asetrate={:.2},aresample={sr},atempo={:.6}",
+            f64::from(sr) * factor,
+            1.0 / factor
+        ));
+    }
+    if c.warmth_db.abs() >= 0.1 {
+        filters.push(format!("bass=g={:.2}:f=180:w=0.6", c.warmth_db));
+    }
+    if c.brightness_db.abs() >= 0.1 {
+        filters.push(format!("treble=g={:.2}:f=3200:w=0.6", c.brightness_db));
+    }
+    filters.push("alimiter=limit=0.95".to_string());
+    Some(filters.join(","))
+}
+
+/// Apply post-TTS voice tone shaping in place via FFmpeg (`0ms` no-op when neutral).
+pub async fn apply_voice_tone_dsp(wav_path: &Path, dsp: VoiceToneDsp) -> Result<(u32, f64), AppError> {
+    let clamped = dsp.clamped();
+    if clamped.is_neutral() {
+        return wav_meta(wav_path).map_err(|e| AppError::Internal(e.to_string()));
+    }
+    let sr = wav_meta(wav_path).map(|(r, _)| r).unwrap_or(24_000).max(8_000);
+    let Some(filter_chain) = build_voice_tone_filter(sr, clamped) else {
+        return wav_meta(wav_path).map_err(|e| AppError::Internal(e.to_string()));
+    };
+    let parent = wav_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = wav_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("voice");
+    let tmp_path = parent.join(format!(
+        "{stem}.dsp_{}.wav",
+        &Uuid::new_v4().simple().to_string()[..10]
+    ));
+    let args = vec![
+        "-y".into(),
+        "-i".into(),
+        wav_path.to_string_lossy().into_owned(),
+        "-af".into(),
+        filter_chain,
+        "-ar".into(),
+        sr.to_string(),
+        "-c:a".into(),
+        "pcm_s16le".into(),
+        tmp_path.to_string_lossy().into_owned(),
+    ];
+    if let Err(err) = run_ffmpeg_checked(&args, "ffmpeg voice tone DSP failed").await {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, wav_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    wav_meta(wav_path).map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// Normalize an uploaded voice reference clip into 24 kHz mono PCM16 WAV with optional trim/cleanup.
+pub async fn normalize_voice_sample(
+    src: &Path,
+    dst: &Path,
+    trim_start_sec: Option<f64>,
+    trim_end_sec: Option<f64>,
+    clean_audio: bool,
+) -> Result<f64, AppError> {
+    if !src.is_file() {
+        return Err(AppError::NotFound(format!(
+            "Audio file not found: {}",
+            src.display()
+        )));
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let build_args = |with_clean: bool| {
+        let mut args = vec!["-y".to_string()];
+        if let Some(start) = trim_start_sec.filter(|v| v.is_finite() && *v > 0.0) {
+            args.push("-ss".to_string());
+            args.push(format!("{start:.3}"));
+        }
+        args.push("-i".to_string());
+        args.push(src.to_string_lossy().into_owned());
+        if let Some(end) = trim_end_sec.filter(|v| v.is_finite() && *v > 0.0) {
+            let start = trim_start_sec.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+            if end > start {
+                args.push("-t".to_string());
+                args.push(format!("{:.3}", end - start));
+            }
+        }
+        args.push("-vn".to_string());
+        if with_clean {
+            args.push("-af".to_string());
+            args.push("highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+        }
+        args.extend([
+            "-ac".to_string(),
+            "1".to_string(),
+            "-ar".to_string(),
+            "24000".to_string(),
+            "-c:a".to_string(),
+            "pcm_s16le".to_string(),
+            dst.to_string_lossy().into_owned(),
+        ]);
+        args
+    };
+
+    if clean_audio {
+        if run_ffmpeg_checked(&build_args(true), "ffmpeg clean voice sample failed")
+            .await
+            .is_err()
+        {
+            let _ = fs::remove_file(dst);
+            run_ffmpeg_checked(&build_args(false), "ffmpeg normalize voice sample failed").await?;
+        }
+    } else {
+        run_ffmpeg_checked(&build_args(false), "ffmpeg normalize voice sample failed").await?;
+    }
+    Ok(wav_meta(dst).map(|(_, d)| d).unwrap_or(0.0))
+}
+
 /// Convert uploaded audio/media into standard stereo 44.1 kHz PCM16 WAV for Music/SVC workers.
 pub async fn ensure_stereo_44k_wav(src: &Path, dst: &Path) -> Result<PathBuf, AppError> {
     if !src.is_file() {
@@ -1875,5 +2046,49 @@ pub fn parse_ebook_bytes(filename: &str, raw: &[u8]) -> Result<Value, AppError> 
         _ => Err(AppError::BadRequest(
             "Unsupported book format; upload .epub, .txt, or .md".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_tone_dsp_neutral_clamping_and_filter_chain() {
+        assert!(VoiceToneDsp::default().is_neutral());
+        assert!(build_voice_tone_filter(24_000, VoiceToneDsp::default()).is_none());
+
+        let tiny = VoiceToneDsp {
+            pitch_semitones: 0.02,
+            warmth_db: 0.05,
+            brightness_db: -0.05,
+        };
+        assert!(tiny.is_neutral());
+
+        let extreme = VoiceToneDsp {
+            pitch_semitones: 99.0,
+            warmth_db: -20.0,
+            brightness_db: f32::NAN,
+        }
+        .clamped();
+        assert_eq!(extreme.pitch_semitones, 4.0);
+        assert_eq!(extreme.warmth_db, -6.0);
+        assert_eq!(extreme.brightness_db, 0.0);
+
+        let chain = build_voice_tone_filter(
+            24_000,
+            VoiceToneDsp {
+                pitch_semitones: -1.2,
+                warmth_db: 1.5,
+                brightness_db: 0.5,
+            },
+        )
+        .expect("non-neutral DSP should emit filter chain");
+        assert!(chain.contains("asetrate="));
+        assert!(chain.contains("aresample=24000"));
+        assert!(chain.contains("atempo="));
+        assert!(chain.contains("bass=g=1.50"));
+        assert!(chain.contains("treble=g=0.50"));
+        assert!(chain.contains("alimiter=limit=0.95"));
     }
 }

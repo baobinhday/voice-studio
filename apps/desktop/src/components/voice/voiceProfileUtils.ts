@@ -29,6 +29,9 @@ export interface UnifiedVoiceOption {
   isDefaultPreset: boolean;
   favorite: boolean;
   isCustomized: boolean;
+  pitchSemitones: number;
+  warmthDb: number;
+  brightnessDb: number;
 }
 
 const GENDER_LABEL_LOOKUP: Record<string, DictKey> = Object.fromEntries(
@@ -154,6 +157,9 @@ export function toUnifiedPresetVoice(pv: ModelPresetVoice): UnifiedVoiceOption {
     isDefaultPreset: Boolean(pv.is_default),
     favorite: Boolean(pv.favorite),
     isCustomized: Boolean(pv.is_customized),
+    pitchSemitones: pv.pitch_semitones ?? 0,
+    warmthDb: pv.warmth_db ?? 0,
+    brightnessDb: pv.brightness_db ?? 0,
   };
 }
 
@@ -193,6 +199,9 @@ export function toUnifiedSavedVoice(v: VoiceProfile): UnifiedVoiceOption {
     isDefaultPreset: false,
     favorite: isFavorite,
     isCustomized: false,
+    pitchSemitones: v.pitch_semitones ?? 0,
+    warmthDb: v.warmth_db ?? 0,
+    brightnessDb: v.brightness_db ?? 0,
   };
 }
 
@@ -215,5 +224,8 @@ export function buildDefaultVoiceOption(label: string): UnifiedVoiceOption {
     isDefaultPreset: true,
     favorite: false,
     isCustomized: false,
+    pitchSemitones: 0,
+    warmthDb: 0,
+    brightnessDb: 0,
   };
 }

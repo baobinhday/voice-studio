@@ -17,6 +17,7 @@ use crate::media::{
     prepare_speech_segments, resolve_model_native_inline_tags, stitch_wav_files,
     supports_delivery_instruct, wav_meta,
 };
+use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
 use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
@@ -577,6 +578,50 @@ pub async fn synthesize_to_wav_unlocked(
         .unwrap_or(0.0)
         .clamp(0.0, 5.0);
     let lock_default_voice = coerce_bool_opt(extra_map.remove("lock_default_voice"), true);
+    let override_pitch = extra_map
+        .remove("pitch_semitones")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+    let override_warmth = extra_map
+        .remove("warmth_db")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+    let override_brightness = extra_map
+        .remove("brightness_db")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+
+    let base_dsp = if let Some(ref vp) = voice_profile {
+        VoiceToneDsp {
+            pitch_semitones: vp.pitch_semitones,
+            warmth_db: vp.warmth_db,
+            brightness_db: vp.brightness_db,
+        }
+    } else if let Some(ref pid) = preset_id {
+        if let Some(pv) = state
+            .db
+            .get_preset_voice_profile(&model.id, pid)
+            .await
+            .ok()
+            .flatten()
+        {
+            VoiceToneDsp {
+                pitch_semitones: pv.pitch_semitones,
+                warmth_db: pv.warmth_db,
+                brightness_db: pv.brightness_db,
+            }
+        } else {
+            VoiceToneDsp::default()
+        }
+    } else {
+        VoiceToneDsp::default()
+    };
+    let effective_dsp = VoiceToneDsp {
+        pitch_semitones: override_pitch.unwrap_or(base_dsp.pitch_semitones),
+        warmth_db: override_warmth.unwrap_or(base_dsp.warmth_db),
+        brightness_db: override_brightness.unwrap_or(base_dsp.brightness_db),
+    }
+    .clamped();
 
     let has_explicit_voice = voice_sample.is_some() || extra_map.contains_key("preset_voice_id");
     let can_auto_anchor = driver.manifest.capabilities.voice_cloning
@@ -856,6 +901,17 @@ pub async fn synthesize_to_wav_unlocked(
             let _ = fs::remove_file(&params.output_path);
             return Err(err);
         }
+    };
+    let (sample_rate, duration_sec) = if !effective_dsp.is_neutral() {
+        match apply_voice_tone_dsp(&params.output_path, effective_dsp).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                warn!("Post-TTS voice tone DSP skipped due to error: {err}");
+                (sample_rate, duration_sec)
+            }
+        }
+    } else {
+        (sample_rate, duration_sec)
     };
 
     let generation_id = if params.record_history {

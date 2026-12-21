@@ -73,6 +73,9 @@ pub struct VoiceProfileRow {
     pub favorite: bool,
     pub is_default: bool,
     pub is_customized: bool,
+    pub pitch_semitones: f32,
+    pub warmth_db: f32,
+    pub brightness_db: f32,
     pub created_at: String,
 }
 
@@ -136,6 +139,9 @@ pub struct VoiceProfilePatch {
     pub favorite: Option<bool>,
     pub is_default: Option<bool>,
     pub is_customized: Option<bool>,
+    pub pitch_semitones: Option<f32>,
+    pub warmth_db: Option<f32>,
+    pub brightness_db: Option<f32>,
 }
 
 /// Row from `projects` table.
@@ -298,6 +304,9 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         favorite BOOLEAN NOT NULL DEFAULT 0,
         is_default BOOLEAN NOT NULL DEFAULT 0,
         is_customized BOOLEAN NOT NULL DEFAULT 0,
+        pitch_semitones REAL NOT NULL DEFAULT 0.0,
+        warmth_db REAL NOT NULL DEFAULT 0.0,
+        brightness_db REAL NOT NULL DEFAULT 0.0,
         created_at DATETIME NOT NULL
     )"#,
     "CREATE INDEX IF NOT EXISTS ix_voice_profiles_voice_type ON voice_profiles (voice_type)",
@@ -441,6 +450,20 @@ impl Database {
     pub async fn init_schema(&self) -> Result<(), AppError> {
         for stmt in SCHEMA_STATEMENTS {
             sqlx::query(stmt).execute(&self.pool).await?;
+        }
+        let cols: Vec<String> = sqlx::query("PRAGMA table_info(voice_profiles)")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        for col in ["pitch_semitones", "warmth_db", "brightness_db"] {
+            if !cols.iter().any(|c| c == col) {
+                let ddl = format!(
+                    "ALTER TABLE voice_profiles ADD COLUMN {col} REAL NOT NULL DEFAULT 0.0"
+                );
+                sqlx::query(&ddl).execute(&self.pool).await?;
+            }
         }
         Ok(())
     }
@@ -604,6 +627,18 @@ impl Database {
             favorite: row.try_get("favorite")?,
             is_default: row.try_get("is_default")?,
             is_customized: row.try_get("is_customized")?,
+            pitch_semitones: row
+                .try_get::<f64, _>("pitch_semitones")
+                .map(|v| v as f32)
+                .unwrap_or(0.0),
+            warmth_db: row
+                .try_get::<f64, _>("warmth_db")
+                .map(|v| v as f32)
+                .unwrap_or(0.0),
+            brightness_db: row
+                .try_get::<f64, _>("brightness_db")
+                .map(|v| v as f32)
+                .unwrap_or(0.0),
             created_at: row.try_get("created_at")?,
         })
     }
@@ -910,11 +945,21 @@ impl Database {
             return Ok(None);
         };
         let is_customized = patch.is_customized.unwrap_or(existing.is_customized);
+        let clamp_opt = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        let pitch_semitones = clamp_opt(
+            patch.pitch_semitones.unwrap_or(existing.pitch_semitones),
+            -4.0,
+            4.0,
+        );
+        let warmth_db = clamp_opt(patch.warmth_db.unwrap_or(existing.warmth_db), -6.0, 6.0);
+        let brightness_db =
+            clamp_opt(patch.brightness_db.unwrap_or(existing.brightness_db), -6.0, 6.0);
         sqlx::query(
             "UPDATE voice_profiles
              SET name = ?2, language = ?3, description = ?4, default_model_id = ?5,
                  design_prompt = ?6, tags_json = ?7, gender = ?8, age = ?9,
-                 accent = ?10, style = ?11, favorite = ?12, is_default = ?13, is_customized = ?14
+                 accent = ?10, style = ?11, favorite = ?12, is_default = ?13, is_customized = ?14,
+                 pitch_semitones = ?15, warmth_db = ?16, brightness_db = ?17
              WHERE id = ?1",
         )
         .bind(voice_id)
@@ -931,6 +976,9 @@ impl Database {
         .bind(patch.favorite.unwrap_or(existing.favorite))
         .bind(patch.is_default.unwrap_or(existing.is_default))
         .bind(is_customized)
+        .bind(f64::from(pitch_semitones))
+        .bind(f64::from(warmth_db))
+        .bind(f64::from(brightness_db))
         .execute(&self.pool)
         .await?;
         self.get_voice_profile(voice_id).await
@@ -1535,5 +1583,75 @@ impl Database {
     /// Close pool connections gracefully.
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn init_schema_upgrades_legacy_voice_profiles_with_tone_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy.db");
+        let db = Database::connect(&db_path).await.unwrap();
+        sqlx::query(
+            r#"CREATE TABLE voice_profiles (
+                id VARCHAR(36) PRIMARY KEY,
+                voice_type VARCHAR(16) NOT NULL DEFAULT 'cloned',
+                source_model_id VARCHAR(36),
+                preset_voice_id VARCHAR(128),
+                name VARCHAR(128) NOT NULL,
+                language VARCHAR(32) NOT NULL DEFAULT 'vi',
+                description TEXT NOT NULL DEFAULT '',
+                default_model_id VARCHAR(36),
+                design_prompt TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                gender VARCHAR(16) NOT NULL DEFAULT '',
+                age VARCHAR(16) NOT NULL DEFAULT '',
+                accent VARCHAR(32) NOT NULL DEFAULT '',
+                style VARCHAR(32) NOT NULL DEFAULT '',
+                favorite BOOLEAN NOT NULL DEFAULT 0,
+                is_default BOOLEAN NOT NULL DEFAULT 0,
+                is_customized BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL
+            )"#,
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO voice_profiles (id, name, created_at) VALUES ('v1', 'Legacy', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        db.init_schema().await.unwrap();
+        // Idempotent second pass
+        db.init_schema().await.unwrap();
+
+        let row = db.get_voice_profile("v1").await.unwrap().unwrap();
+        assert_eq!(row.pitch_semitones, 0.0);
+        assert_eq!(row.warmth_db, 0.0);
+        assert_eq!(row.brightness_db, 0.0);
+
+        let updated = db
+            .update_voice_profile(
+                "v1",
+                VoiceProfilePatch {
+                    pitch_semitones: Some(-1.2),
+                    warmth_db: Some(2.0),
+                    brightness_db: Some(1.0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!((updated.pitch_semitones + 1.2).abs() < 1e-4);
+        assert_eq!(updated.warmth_db, 2.0);
+        assert_eq!(updated.brightness_db, 1.0);
+        db.close().await;
     }
 }

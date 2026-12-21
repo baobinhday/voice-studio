@@ -1249,13 +1249,13 @@ export function ModelHubPage() {
                       aria-label={t("modelsLangFilterLabel")}
                       value={langFilter}
                       onChange={(val) => setLangFilter(val ? String(val) : "all")}
-                      className="w-48 shrink-0"
+                      className="w-52 shrink-0"
                     >
-                      <Autocomplete.Trigger>
-                        <Autocomplete.Value />
+                      <Autocomplete.Trigger className="w-full min-w-0">
+                        <Autocomplete.Value className="min-w-0 truncate whitespace-nowrap" />
                         <Autocomplete.Indicator />
                       </Autocomplete.Trigger>
-                      <Autocomplete.Popover>
+                      <Autocomplete.Popover className="w-64 min-w-64 max-w-72">
                         <Autocomplete.Filter
                           filter={(textValue, inputValue) => {
                             const q = normalizeSearchText(inputValue);
@@ -1263,7 +1263,7 @@ export function ModelHubPage() {
                             return normalizeSearchText(textValue).includes(q);
                           }}
                         >
-                          <SearchField autoFocus className="m-2">
+                          <SearchField autoFocus>
                             <SearchField.Group>
                               <SearchField.SearchIcon />
                               <SearchField.Input placeholder={t("modelsLangSearchPlaceholder")} />

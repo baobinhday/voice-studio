@@ -51,6 +51,14 @@ import {
 import { VoiceAvatar } from "../../components/voice/VoiceAvatar";
 import { VoicePresetEditModal } from "../../components/voice/VoicePresetEditModal";
 import {
+  formatVoiceToneBadge,
+  isSameVoiceTone,
+  isVoiceToneNeutral,
+  NEUTRAL_VOICE_TONE,
+  VoiceToneControls,
+  type VoiceToneValues,
+} from "../../components/voice/VoiceToneControls";
+import {
   getAccentLabelKey,
   getAgeLabelKey,
   getGenderLabelKey,
@@ -267,6 +275,7 @@ export function VoicesPage() {
   const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState("");
   const [previewModelId, setPreviewModelId] = useState("");
+  const [previewTone, setPreviewTone] = useState<VoiceToneValues>(NEUTRAL_VOICE_TONE);
   const [previewResult, setPreviewResult] = useState<{
     voiceId: string;
     src: string;
@@ -443,6 +452,11 @@ export function VoicesPage() {
       setCloneConsent(false);
       setCreatorOpen(false);
       setPreviewVoiceId(created.id);
+      setPreviewTone({
+        pitchSemitones: created.pitch_semitones ?? 0,
+        warmthDb: created.warmth_db ?? 0,
+        brightnessDb: created.brightness_db ?? 0,
+      });
       if (!previewText.trim()) setPreviewText(t("clonePreviewPlaceholder"));
       queryClient.invalidateQueries({ queryKey: ["voices"] });
       toast.success(t("toastVoiceCreated"), { description: created.name });
@@ -481,6 +495,9 @@ export function VoicesPage() {
       const res = await previewVoiceClone(voiceId, {
         text: textToSpeak,
         model_id: activePreviewModelId || null,
+        pitch_semitones: previewTone.pitchSemitones,
+        warmth_db: previewTone.warmthDb,
+        brightness_db: previewTone.brightnessDb,
       });
       return { voiceId, ...res };
     },
@@ -491,6 +508,22 @@ export function VoicesPage() {
         filename: res.filename,
         durationSec: res.duration_sec,
       });
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const saveToneMut = useMutation({
+    mutationFn: ({ voiceId, tone }: { voiceId: string; tone: VoiceToneValues }) =>
+      updateVoiceProfileMeta(voiceId, {
+        pitch_semitones: tone.pitchSemitones,
+        warmth_db: tone.warmthDb,
+        brightness_db: tone.brightnessDb,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      toast.success(t("voiceToneSavedToast"));
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
@@ -1330,7 +1363,16 @@ export function VoicesPage() {
                       preview_cached: Boolean(voice.preview_cached),
                       favorite: Boolean(voice.favorite),
                       is_customized: Boolean(voice.is_customized),
+                      pitch_semitones: voice.pitch_semitones ?? 0,
+                      warmth_db: voice.warmth_db ?? 0,
+                      brightness_db: voice.brightness_db ?? 0,
                     });
+                    const presetTone: VoiceToneValues = {
+                      pitchSemitones: voice.pitch_semitones ?? 0,
+                      warmthDb: voice.warmth_db ?? 0,
+                      brightnessDb: voice.brightness_db ?? 0,
+                    };
+                    const presetToneBadge = formatVoiceToneBadge(presetTone);
                     const previewKey = buildVoicePreviewKey(ownerModelId, presetOption);
                     const isPlaying = playingKey === previewKey;
                     const isLoadingPreview = loadingKey === previewKey;
@@ -1380,6 +1422,11 @@ export function VoicesPage() {
                                 {modelLabel && (
                                   <Chip size="sm" variant="soft" color="default">
                                     {modelLabel}
+                                  </Chip>
+                                )}
+                                {!isVoiceToneNeutral(presetTone) && (
+                                  <Chip size="sm" variant="soft" color="warning">
+                                    {presetToneBadge ?? t("voiceToneTunedBadge")}
                                   </Chip>
                                 )}
                               </div>
@@ -1543,6 +1590,12 @@ export function VoicesPage() {
                   const isDesignedVoice =
                     Boolean(voice.tags?.includes("designed")) || Boolean(voice.design_prompt);
                   const savedOption = toUnifiedSavedVoice(voice);
+                  const savedTone: VoiceToneValues = {
+                    pitchSemitones: voice.pitch_semitones ?? 0,
+                    warmthDb: voice.warmth_db ?? 0,
+                    brightnessDb: voice.brightness_db ?? 0,
+                  };
+                  const savedToneBadge = formatVoiceToneBadge(savedTone);
                   const attrChips = parseVoiceAttributeTags(voice.tags);
                   const isRecordingThis = micTargetVoiceId === voice.id;
 
@@ -1582,6 +1635,11 @@ export function VoicesPage() {
                               >
                                 {isDesignedVoice ? t("voiceBadgeDesign") : t("voiceBadgeClone")}
                               </Chip>
+                              {!isVoiceToneNeutral(savedTone) && (
+                                <Chip size="sm" variant="soft" color="warning">
+                                  {savedToneBadge ?? t("voiceToneTunedBadge")}
+                                </Chip>
+                              )}
                             </div>
                             {voice.description && (
                               <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -1631,6 +1689,7 @@ export function VoicesPage() {
                                     setPreviewVoiceId(null);
                                   } else {
                                     setPreviewVoiceId(voice.id);
+                                    setPreviewTone(savedTone);
                                     if (!previewText.trim()) {
                                       setPreviewText(t("clonePreviewPlaceholder"));
                                     }
@@ -1665,6 +1724,12 @@ export function VoicesPage() {
                                       toggleFavoriteMut.mutate({
                                         id: voice.id,
                                         favorite: !voice.favorite,
+                                      });
+                                      break;
+                                    case "edit":
+                                      setEditingPreset({
+                                        modelId: "",
+                                        option: savedOption,
                                       });
                                       break;
                                     case "add_sample":
@@ -1704,6 +1769,10 @@ export function VoicesPage() {
                                       ? t("voiceFavoriteRemove")
                                       : t("voiceFavoriteAdd")}
                                   </Label>
+                                </Dropdown.Item>
+                                <Dropdown.Item id="edit" textValue={t("voiceEditBtn")}>
+                                  <Pencil className="h-3.5 w-3.5 shrink-0" />
+                                  <Label>{t("voiceEditBtn")}</Label>
                                 </Dropdown.Item>
                                 <Dropdown.Item id="add_sample" textValue={t("addSampleBtn")}>
                                   <Upload className="h-3.5 w-3.5 shrink-0" />
@@ -1808,6 +1877,28 @@ export function VoicesPage() {
                               {previewMut.isPending ? t("clonePreviewGenerating") : t("play")}
                             </Button>
                           </div>
+
+                          <VoiceToneControls
+                            compact
+                            value={previewTone}
+                            onChange={setPreviewTone}
+                            disabled={previewMut.isPending || saveToneMut.isPending}
+                          />
+
+                          {!isSameVoiceTone(previewTone, savedTone) && (
+                            <div className="flex justify-end">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                isPending={saveToneMut.isPending}
+                                onPress={() =>
+                                  saveToneMut.mutate({ voiceId: voice.id, tone: previewTone })
+                                }
+                              >
+                                {t("voiceToneSaveBtn")}
+                              </Button>
+                            </div>
+                          )}
 
                           {previewResult && previewResult.voiceId === voice.id && (
                             <AudioPlayerBar

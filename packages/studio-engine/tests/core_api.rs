@@ -813,3 +813,90 @@ async fn rest_and_mcp_expose_voice_metadata_and_capabilities() {
     state.queue.stop().await;
     state.db.close().await;
 }
+
+#[tokio::test]
+async fn voice_preview_route_and_tone_patch_work() {
+    let (_dir, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    // 1. Unknown voice returns JSON 404 detail from handler (not empty Axum route 404).
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/voices/nonexistent-id/preview")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "text": "Xin chào" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    let missing_json = read_json(missing_resp).await;
+    assert_eq!(missing_json["detail"], "Voice profile not found");
+
+    // 2. Create a cloned voice, verify tone defaults, PATCH tone DSP, and preview without sample returns 400.
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/voices")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "name": "Test Tone Voice", "language": "vi" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created = read_json(create_resp).await;
+    let vid = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["pitch_semitones"], 0.0);
+    assert_eq!(created["warmth_db"], 0.0);
+    assert_eq!(created["brightness_db"], 0.0);
+
+    let patch_resp = app
+        .clone()
+        .oneshot(
+            Request::patch(format!("/api/v1/voices/{vid}"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "pitch_semitones": -1.5,
+                        "warmth_db": 2.5,
+                        "brightness_db": 1.0,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patched = read_json(patch_resp).await;
+    assert_eq!(patched["pitch_semitones"], -1.5);
+    assert_eq!(patched["warmth_db"], 2.5);
+    assert_eq!(patched["brightness_db"], 1.0);
+
+    let empty_preview_resp = app
+        .oneshot(
+            Request::post(format!("/api/v1/voices/{vid}/preview"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "text": "Xin chào" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_preview_resp.status(), StatusCode::BAD_REQUEST);
+    let empty_json = read_json(empty_preview_resp).await;
+    assert!(
+        empty_json["detail"]
+            .as_str()
+            .unwrap()
+            .contains("reference sample")
+    );
+
+    state.queue.stop().await;
+    state.db.close().await;
+}

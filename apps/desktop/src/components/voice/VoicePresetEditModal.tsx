@@ -18,7 +18,7 @@ import {
   GENDER_OPTIONS,
   STYLE_OPTIONS,
 } from "../../features/voices/voiceAttributes";
-import { updateModelPresetVoiceMeta } from "../../lib/api";
+import { updateModelPresetVoiceMeta, updateVoiceProfileMeta } from "../../lib/api";
 import { LanguagePicker } from "../LanguagePicker";
 import { VoiceAvatar } from "./VoiceAvatar";
 import {
@@ -26,6 +26,11 @@ import {
   computeVoiceInitials,
   type UnifiedVoiceOption,
 } from "./voiceProfileUtils";
+import {
+  NEUTRAL_VOICE_TONE,
+  VoiceToneControls,
+  type VoiceToneValues,
+} from "./VoiceToneControls";
 
 interface VoicePresetEditModalProps {
   modelId: string;
@@ -50,6 +55,7 @@ export function VoicePresetEditModal({
   const [style, setStyle] = useState("");
   const [language, setLanguage] = useState("vi");
   const [description, setDescription] = useState("");
+  const [tone, setTone] = useState<VoiceToneValues>(NEUTRAL_VOICE_TONE);
 
   useEffect(() => {
     if (!voice) return;
@@ -60,13 +66,19 @@ export function VoicePresetEditModal({
     setStyle(voice.style);
     setLanguage(voice.language ? voice.language.toLowerCase() : "vi");
     setDescription(voice.description);
+    setTone({
+      pitchSemitones: voice.pitchSemitones ?? 0,
+      warmthDb: voice.warmthDb ?? 0,
+      brightnessDb: voice.brightnessDb ?? 0,
+    });
   }, [voice]);
 
+  const isPreset = voice?.kind === "preset";
+
   const saveMut = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!voice) throw new Error("No voice selected");
-      return updateModelPresetVoiceMeta(modelId, {
-        voice_id: voice.rawId,
+      const meta = {
         name: name.trim(),
         gender,
         age,
@@ -74,10 +86,22 @@ export function VoicePresetEditModal({
         style,
         language,
         description: description.trim(),
-      });
+        pitch_semitones: tone.pitchSemitones,
+        warmth_db: tone.warmthDb,
+        brightness_db: tone.brightnessDb,
+      };
+      if (voice.kind === "preset" && modelId) {
+        return updateModelPresetVoiceMeta(modelId, {
+          voice_id: voice.rawId,
+          ...meta,
+        });
+      }
+      return updateVoiceProfileMeta(voice.rawId, meta);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["model-voices", modelId] });
+      if (modelId) {
+        queryClient.invalidateQueries({ queryKey: ["model-voices", modelId] });
+      }
       queryClient.invalidateQueries({ queryKey: ["voices"] });
       toast.success(t("voiceEditSavedToast"));
       onClose();
@@ -127,7 +151,7 @@ export function VoicePresetEditModal({
                 name={liveName}
                 initials={computeVoiceInitials(liveName)}
                 gender={gender}
-                kind="preset"
+                kind={voice.kind}
                 size="md"
               />
             )}
@@ -277,11 +301,13 @@ export function VoicePresetEditModal({
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
+
+            <VoiceToneControls value={tone} onChange={setTone} disabled={isBusy} />
           </Modal.Body>
 
           <Modal.Footer className="items-center justify-between gap-2">
             <div>
-              {voice?.isCustomized && (
+              {isPreset && modelId && voice?.isCustomized && (
                 <Button
                   size="sm"
                   variant="ghost"
