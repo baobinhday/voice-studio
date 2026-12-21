@@ -14,8 +14,8 @@ use crate::error::AppError;
 use crate::events::EventBus;
 use crate::media::{
     TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_omnivoice_model,
-    prepare_speech_segments, resolve_model_native_inline_tags, stitch_wav_files,
-    supports_delivery_instruct, wav_meta,
+    prepare_speech_segments_with_limits, resolve_model_chunk_limits,
+    resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
 };
 use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
 use crate::queue::JobPriority;
@@ -662,10 +662,11 @@ pub async fn synthesize_to_wav_unlocked(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let segments = prepare_speech_segments(
+    let chunk_limits = resolve_model_chunk_limits(&model.hf_repo_id, &model.driver_id);
+    let segments = prepare_speech_segments_with_limits(
         &text,
         &native_inline_tags,
-        280,
+        chunk_limits,
         sentence_pause,
         newline_pause,
     );

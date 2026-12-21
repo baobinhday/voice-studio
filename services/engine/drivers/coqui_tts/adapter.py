@@ -167,8 +167,127 @@ def _patch_vietnamese_tokenizer(tokenizer: Any, vocab_path: Path | None) -> None
     tokenizer._voice_studio_vi_patched = True
 
 
+_XTTS_CONJUNCTIONS = {
+    "nhưng",
+    "tuy",
+    "nên",
+    "vì",
+    "bởi",
+    "rồi",
+    "hoặc",
+    "còn",
+    "khi",
+    "nếu",
+    "để",
+    "mà",
+    "và",
+    "hay",
+    "song",
+    "nhằm",
+    "trước",
+    "sau",
+    "trong",
+    "theo",
+    "but",
+    "however",
+    "although",
+    "because",
+    "while",
+    "whereas",
+    "which",
+    "that",
+    "and",
+    "or",
+    "so",
+    "then",
+    "when",
+    "if",
+    "since",
+    "before",
+    "after",
+    "unless",
+    "until",
+}
+
+
+def _split_long_sentence_balanced_xtts(sentence: str, limit: int) -> list[str]:
+    min_orphan_words = 4
+    min_orphan_chars = 24
+    out: list[str] = []
+    rem = sentence.strip()
+
+    while len(rem) > limit:
+        rem_len = len(rem)
+        parts = max(2, (rem_len + limit - 1) // limit)
+        ideal = rem_len // parts
+        total_words = len(rem.split())
+        min_tail_chars = min(min_orphan_chars, limit // 4)
+        max_left = max(1, min(limit, rem_len - min_tail_chars))
+        min_left = min(max_left, max(ideal // 2, min_tail_chars))
+
+        def _is_orphan(left: str, right: str) -> bool:
+            if total_words < min_orphan_words * 2:
+                return False
+            return (
+                (len(left.split()) < min_orphan_words and len(left) < min_orphan_chars)
+                or (len(right.split()) < min_orphan_words and len(right) < min_orphan_chars)
+            )
+
+        tier1: list[int] = []
+        tier2: list[int] = []
+        tier3: list[int] = []
+        tier4: list[int] = []
+        fallback_ws: list[int] = []
+
+        for idx, ch in enumerate(rem):
+            after = idx + 1
+            next_ch = rem[after] if after < rem_len else ""
+            if ch in "；：" or (ch in ";:—–" and next_ch.isspace()):
+                left = rem[:after].strip()
+                right = rem[after:].strip()
+                if left and right and min_left <= len(left) <= max_left and not _is_orphan(left, right):
+                    tier1.append(after)
+            if ch in "，、" or (ch in ",)" and next_ch.isspace()):
+                left = rem[:after].strip()
+                right = rem[after:].strip()
+                if left and right and min_left <= len(left) <= max_left and not _is_orphan(left, right):
+                    tier2.append(after)
+            if ch.isspace() and next_ch and not next_ch.isspace():
+                left = rem[:idx].strip()
+                right = rem[after:].strip()
+                if left and right and len(left) <= limit:
+                    fallback_ws.append(after)
+                    if min_left <= len(left) <= max_left and not _is_orphan(left, right):
+                        first_word = right.split(None, 1)[0].strip("\"'()[]“”‘’,;:").lower()
+                        if first_word in _XTTS_CONJUNCTIONS:
+                            tier3.append(after)
+                        tier4.append(after)
+
+        chosen = None
+        for bucket in (tier1, tier2, tier3, tier4, fallback_ws):
+            if bucket:
+                chosen = min(bucket, key=lambda pos: abs(len(rem[:pos].strip()) - ideal))
+                break
+
+        if chosen is not None:
+            left = rem[:chosen].strip()
+            right = rem[chosen:].strip()
+            if left and right:
+                out.append(left)
+                rem = right
+                continue
+
+        cut = max(1, min(ideal, limit))
+        out.append(rem[:cut].strip())
+        rem = rem[cut:].strip()
+
+    if rem:
+        out.append(rem)
+    return out
+
+
 def _split_for_xtts(text: str, max_chars: int) -> list[str]:
-    """Split text into chunks strictly <= max_chars along sentence, clause, or word bounds."""
+    """Split text into chunks strictly <= max_chars with balanced, orphan-safe sentence splitting."""
     limit = max(20, int(max_chars))
     normalized = re.sub(r"\s+", " ", text).strip()
     if not normalized:
@@ -185,35 +304,8 @@ def _split_for_xtts(text: str, max_chars: int) -> list[str]:
     for sentence in sentences:
         if len(sentence) <= limit:
             pieces.append(sentence)
-            continue
-        clauses = [
-            part.strip()
-            for part in re.split(r"(?<=[,;:])\s+", sentence)
-            if part.strip()
-        ]
-        for clause in clauses:
-            if len(clause) <= limit:
-                pieces.append(clause)
-                continue
-            words = clause.split()
-            buf = ""
-            for word in words:
-                if len(word) > limit:
-                    if buf:
-                        pieces.append(buf)
-                        buf = ""
-                    for idx in range(0, len(word), limit):
-                        pieces.append(word[idx : idx + limit])
-                    continue
-                candidate = f"{buf} {word}".strip() if buf else word
-                if len(candidate) <= limit:
-                    buf = candidate
-                else:
-                    if buf:
-                        pieces.append(buf)
-                    buf = word
-            if buf:
-                pieces.append(buf)
+        else:
+            pieces.extend(_split_long_sentence_balanced_xtts(sentence, limit))
 
     merged: list[str] = []
     current = ""

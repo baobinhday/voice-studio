@@ -34,7 +34,7 @@ const GGUF_MAGIC: [u8; 4] = *b"GGUF";
 const MAX_SCAN_DEPTH: usize = 3;
 const DEFAULT_MAX_TOKENS: usize = 2048;
 const DEFAULT_N_CTX: u32 = 2048;
-const CHUNK_MAX_CHARS: usize = 220;
+const CHUNK_MAX_CHARS: usize = 360;
 const CHUNK_PAUSE_SAMPLES: usize = (VIENEU_SAMPLE_RATE as usize * 80) / 1000; // 80ms
 
 static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();

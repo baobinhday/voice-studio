@@ -144,21 +144,229 @@ pub fn ipa_to_kokoro_ids(ipa: &str, vocab: &HashMap<String, i64>, max_tokens: us
     ids
 }
 
-fn push_long_clause(clause: &str, max_chars: usize, out: &mut Vec<String>) {
-    let mut current = String::new();
-    for word in clause.split_whitespace() {
-        if current.is_empty() {
-            current.push_str(word);
-        } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            out.push(std::mem::take(&mut current));
-            current.push_str(word);
+const MIN_ORPHAN_WORDS: usize = 4;
+const MIN_ORPHAN_CHARS: usize = 24;
+
+const COMMON_ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "eg", "ie", "tp", "ts", "ths",
+    "pgs", "gs", "bs", "ks", "cn", "q", "p", "tx", "tt", "ubnd", "tnhh", "cp", "vv", "vd", "tr",
+    "ch",
+];
+
+const CONJUNCTIONS: &[&str] = &[
+    "nhưng",
+    "tuy",
+    "nên",
+    "vì",
+    "bởi",
+    "rồi",
+    "hoặc",
+    "còn",
+    "khi",
+    "nếu",
+    "để",
+    "mà",
+    "và",
+    "hay",
+    "song",
+    "nhằm",
+    "trước",
+    "sau",
+    "trong",
+    "theo",
+    "but",
+    "however",
+    "although",
+    "because",
+    "while",
+    "whereas",
+    "which",
+    "that",
+    "and",
+    "or",
+    "so",
+    "then",
+    "when",
+    "if",
+    "since",
+    "before",
+    "after",
+    "unless",
+    "until",
+];
+
+fn is_closing_quote_or_bracket(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\'' | '”' | '’' | ')' | ']' | '»' | '」' | '』' | '】'
+    )
+}
+
+fn is_abbreviation_before_dot(buf_before_dot: &str, has_following_word: bool) -> bool {
+    let trimmed = buf_before_dot.trim_end();
+    let last_token = trimmed
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '“' | '‘' | '/'))
+        .next()
+        .unwrap_or("");
+    if last_token.is_empty() {
+        return false;
+    }
+    if has_following_word {
+        let mut chars = last_token.chars();
+        if let (Some(only), None) = (chars.next(), chars.next())
+            && only.is_alphabetic()
+            && only.is_uppercase()
+        {
+            return true;
         }
     }
-    if !current.is_empty() {
-        out.push(current);
+    let lower = last_token.to_lowercase();
+    if lower.contains('.')
+        && lower
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_alphabetic()) && seg.chars().count() <= 4)
+    {
+        return true;
+    }
+    COMMON_ABBREVIATIONS.contains(&lower.as_str())
+}
+
+fn is_conjunction_word(raw_word: &str) -> bool {
+    let cleaned = raw_word
+        .trim_start_matches(|c: char| matches!(c, '"' | '\'' | '(' | '[' | '“' | '‘'))
+        .trim_end_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | ')' | ']' | '”' | '’'))
+        .to_lowercase();
+    !cleaned.is_empty() && CONJUNCTIONS.contains(&cleaned.as_str())
+}
+
+fn is_orphan_split(left: &str, right: &str, total_words: usize) -> bool {
+    if total_words < MIN_ORPHAN_WORDS * 2 {
+        return false;
+    }
+    let left_words = left.split_whitespace().count();
+    let right_words = right.split_whitespace().count();
+    let left_chars = left.chars().count();
+    let right_chars = right.chars().count();
+    (left_words < MIN_ORPHAN_WORDS && left_chars < MIN_ORPHAN_CHARS)
+        || (right_words < MIN_ORPHAN_WORDS && right_chars < MIN_ORPHAN_CHARS)
+}
+
+fn pick_closest(candidates: &[(usize, usize)], ideal: usize) -> Option<(usize, usize)> {
+    candidates
+        .iter()
+        .copied()
+        .min_by_key(|&(_, left_chars)| left_chars.abs_diff(ideal))
+}
+
+fn push_long_clause(clause: &str, max_chars: usize, out: &mut Vec<String>) {
+    let mut rem = clause.trim();
+    while rem.chars().count() > max_chars {
+        let rem_len = rem.chars().count();
+        let parts = rem_len.div_ceil(max_chars).max(2);
+        let ideal = rem_len / parts;
+        let total_words = rem.split_whitespace().count();
+        let min_tail_chars = MIN_ORPHAN_CHARS.min(max_chars / 4);
+        let max_left = max_chars.min(rem_len.saturating_sub(min_tail_chars)).max(1);
+        let min_left = (ideal / 2).max(min_tail_chars).min(max_left);
+
+        let mut tier1 = Vec::new();
+        let mut tier2 = Vec::new();
+        let mut tier3 = Vec::new();
+        let mut tier4 = Vec::new();
+        let mut fallback_ws = Vec::new();
+
+        let mut iter = rem.char_indices().peekable();
+        while let Some((idx, ch)) = iter.next() {
+            let after_byte = idx + ch.len_utf8();
+            let next_char = iter.peek().map(|&(_, nc)| nc);
+
+            if matches!(ch, '；' | '：')
+                || (matches!(ch, ';' | ':' | '—' | '–')
+                    && next_char.is_some_and(|nc| nc.is_whitespace()))
+            {
+                let left = rem[..after_byte].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty()
+                    && !right.is_empty()
+                    && left_chars >= min_left
+                    && left_chars <= max_left
+                    && !is_orphan_split(left, right, total_words)
+                {
+                    tier1.push((after_byte, left_chars));
+                }
+            }
+
+            if matches!(ch, '，' | '、')
+                || (matches!(ch, ',' | ')') && next_char.is_some_and(|nc| nc.is_whitespace()))
+            {
+                let left = rem[..after_byte].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty()
+                    && !right.is_empty()
+                    && left_chars >= min_left
+                    && left_chars <= max_left
+                    && !is_orphan_split(left, right, total_words)
+                {
+                    tier2.push((after_byte, left_chars));
+                }
+            }
+
+            if ch.is_whitespace() && next_char.is_some_and(|nc| !nc.is_whitespace()) {
+                let left = rem[..idx].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty() && !right.is_empty() && left_chars <= max_chars {
+                    fallback_ws.push((after_byte, left_chars));
+                    if left_chars >= min_left
+                        && left_chars <= max_left
+                        && !is_orphan_split(left, right, total_words)
+                    {
+                        let next_word = right.split_whitespace().next().unwrap_or("");
+                        if is_conjunction_word(next_word) {
+                            tier3.push((after_byte, left_chars));
+                        }
+                        tier4.push((after_byte, left_chars));
+                    }
+                }
+            }
+        }
+
+        let chosen = pick_closest(&tier1, ideal)
+            .or_else(|| pick_closest(&tier2, ideal))
+            .or_else(|| pick_closest(&tier3, ideal))
+            .or_else(|| pick_closest(&tier4, ideal))
+            .or_else(|| pick_closest(&fallback_ws, ideal));
+
+        if let Some((split_byte, _)) = chosen {
+            let left = rem[..split_byte].trim();
+            let right = rem[split_byte..].trim();
+            if !left.is_empty() && !right.is_empty() {
+                out.push(left.to_string());
+                rem = right;
+                continue;
+            }
+        }
+
+        let cut_chars = ideal.min(max_chars).max(1);
+        let cut_byte = rem
+            .char_indices()
+            .nth(cut_chars)
+            .map_or(rem.len(), |(b, _)| b);
+        if cut_byte == 0 || cut_byte >= rem.len() {
+            break;
+        }
+        let left = rem[..cut_byte].trim();
+        let right = rem[cut_byte..].trim();
+        if left.is_empty() || right.is_empty() {
+            break;
+        }
+        out.push(left.to_string());
+        rem = right;
+    }
+    if !rem.is_empty() {
+        out.push(rem.to_string());
     }
 }
 
@@ -172,16 +380,101 @@ pub fn split_text_chunks(text: &str, max_chars: usize) -> Vec<String> {
     let limit = max_chars.max(16);
     let mut sentences = Vec::new();
     let mut buf = String::new();
+    let mut chars = trimmed.chars().peekable();
 
-    for ch in trimmed.chars() {
-        buf.push(ch);
-        if matches!(ch, '.' | '!' | '?' | ';' | '\n') {
+    while let Some(ch) = chars.next() {
+        if ch == '\n' {
             let s = buf.trim();
             if !s.is_empty() {
                 sentences.push(s.to_string());
             }
             buf.clear();
+            continue;
         }
+
+        if matches!(ch, '。' | '！' | '？') {
+            buf.push(ch);
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            let s = buf.trim();
+            if !s.is_empty() {
+                sentences.push(s.to_string());
+            }
+            buf.clear();
+            continue;
+        }
+
+        if ch == '.' && chars.peek() == Some(&'.') {
+            buf.push(ch);
+            while chars.peek() == Some(&'.') {
+                buf.push(chars.next().unwrap());
+            }
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            let at_eof = chars.peek().is_none();
+            let upper_after_ws = if chars.peek().is_some_and(|next| next.is_whitespace()) {
+                let mut la = chars.clone();
+                while la.peek().is_some_and(|c| c.is_whitespace()) {
+                    la.next();
+                }
+                la.peek().is_some_and(|c| c.is_uppercase())
+            } else {
+                false
+            };
+            if at_eof || upper_after_ws {
+                let s = buf.trim();
+                if !s.is_empty() {
+                    sentences.push(s.to_string());
+                }
+                buf.clear();
+            }
+            continue;
+        }
+
+        if matches!(ch, '.' | '!' | '?' | '…') {
+            let is_dot = ch == '.';
+            if is_dot
+                && buf.chars().next_back().is_some_and(|prev| prev.is_ascii_digit())
+                && chars.peek().is_some_and(|next| next.is_ascii_digit())
+            {
+                buf.push(ch);
+                continue;
+            }
+            let before_punct = if is_dot { buf.clone() } else { String::new() };
+            buf.push(ch);
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            let at_eof = chars.peek().is_none();
+            let followed_by_ws = chars.peek().is_some_and(|next| next.is_whitespace());
+            if at_eof || followed_by_ws {
+                if is_dot && is_abbreviation_before_dot(&before_punct, followed_by_ws) {
+                    continue;
+                }
+                let s = buf.trim();
+                if !s.is_empty() {
+                    sentences.push(s.to_string());
+                }
+                buf.clear();
+            }
+            continue;
+        }
+
+        buf.push(ch);
     }
     let tail = buf.trim();
     if !tail.is_empty() {
@@ -243,5 +536,19 @@ mod tests {
         let split_long = split_text_chunks(&long_clause, 25);
         assert!(split_long.len() >= 4);
         assert!(split_long.iter().all(|c| c.chars().count() <= 25));
+    }
+
+    #[test]
+    fn split_text_chunks_protects_abbreviations_and_balances_long_sentences() {
+        let abbr = "Theo TS. Nguyễn Văn A. tại TP. HCM, tỷ lệ đạt 7.5% rồi.";
+        assert_eq!(split_text_chunks(abbr, 80), vec![abbr]);
+
+        let long_sent = "Hôm nay trời rất đẹp ở Hà Nội, chúng ta cùng nhau đi dạo quanh hồ Gươm yên bình, trò chuyện vui vẻ suốt buổi sáng rồi ghé quán cà phê quen thuộc để nghỉ ngơi.";
+        let chunks = split_text_chunks(long_sent, 100);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[0].ends_with(','));
+        assert!(chunks[0].split_whitespace().count() >= 4);
+        assert!(chunks[1].split_whitespace().count() >= 4);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 100));
     }
 }

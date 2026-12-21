@@ -28,10 +28,10 @@ use crate::ort_util::{build_session, ensure_ort_env};
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const CODEC_SAMPLES_PER_FRAME: usize = 3_840; // 80 ms @ 48 kHz
 const MAX_REF_SECONDS: f32 = 8.0;
-const CHUNK_MAX_CHARS: usize = 240;
+const CHUNK_MAX_CHARS: usize = 380;
 const CHUNK_PAUSE_SAMPLES: usize = 3_840; // 80 ms @ 48 kHz
 const MOSS_DECODE_WINDOW: usize = 25;
-const DEFAULT_MAX_NEW_FRAMES: usize = 300;
+const DEFAULT_MAX_NEW_FRAMES: usize = 420;
 const DEFAULT_REP_WINDOW: usize = 64;
 const DEFAULT_REP_PENALTY: f32 = 1.2;
 const DEFAULT_TEMPERATURE: f32 = 0.8;

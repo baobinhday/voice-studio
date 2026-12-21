@@ -20,7 +20,7 @@ use crate::ort_util::{build_session, ensure_ort_env};
 const KOKORO_SAMPLE_RATE: u32 = 24_000;
 const KOKORO_STYLE_DIM: usize = 256;
 const KOKORO_MAX_TOKENS: usize = 510;
-const KOKORO_CHUNK_MAX_CHARS: usize = 280;
+const KOKORO_CHUNK_MAX_CHARS: usize = 380;
 const CHUNK_PAUSE_SAMPLES: usize = (KOKORO_SAMPLE_RATE as usize * 60) / 1000; // 60ms
 
 #[derive(Debug, Deserialize)]

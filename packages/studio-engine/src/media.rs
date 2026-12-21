@@ -141,7 +141,7 @@ pub fn write_pcm16_wav(
     Ok(frames as f64 / f64::from(sample_rate.max(1)))
 }
 
-/// Concatenate compatible PCM16 WAV chunk files with optional silence padding between chunks.
+/// Concatenate compatible PCM16 WAV chunk files with optional silence padding or 12ms zero-pause crossfade.
 pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<(u32, f64), AppError> {
     if segments.is_empty() {
         return Err(AppError::BadRequest("no audio segments to stitch".into()));
@@ -149,6 +149,7 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
     let mut sample_rate = 24_000_u32;
     let mut channels = 1_u16;
     let mut merged = Vec::new();
+    let mut prev_pause_sec = f64::NAN;
 
     for (idx, (seg_path, pause_sec)) in segments.iter().enumerate() {
         let bytes = fs::read(seg_path)?;
@@ -158,12 +159,56 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
             channels = hdr.channels.max(1);
         }
         let end = hdr.data_offset.saturating_add(hdr.data_len).min(bytes.len());
-        merged.extend_from_slice(&bytes[hdr.data_offset..end]);
+        let seg_pcm = &bytes[hdr.data_offset..end];
+
+        let should_crossfade = idx > 0
+            && prev_pause_sec == 0.0
+            && hdr.sample_rate == sample_rate
+            && hdr.channels.max(1) == channels
+            && hdr.bits_per_sample == 16;
+
+        let mut did_crossfade = false;
+        if should_crossfade {
+            let frame_bytes = usize::from(channels) * 2;
+            let xfade_frames =
+                ((u64::from(sample_rate) * u64::from(ZERO_PAUSE_CROSSFADE_MS)) / 1000) as usize;
+            let min_bytes = xfade_frames.saturating_mul(2).saturating_mul(frame_bytes);
+            if xfade_frames >= 8 && merged.len() >= min_bytes && seg_pcm.len() >= min_bytes {
+                let start_byte = merged.len() - xfade_frames * frame_bytes;
+                let denom = xfade_frames as f32;
+                for f in 0..xfade_frames {
+                    let t = (f as f32 + 0.5) / denom;
+                    let inv = 1.0 - t;
+                    for ch in 0..usize::from(channels) {
+                        let off = f * frame_bytes + ch * 2;
+                        let a = i16::from_le_bytes([
+                            merged[start_byte + off],
+                            merged[start_byte + off + 1],
+                        ]) as f32;
+                        let b = i16::from_le_bytes([seg_pcm[off], seg_pcm[off + 1]]) as f32;
+                        let sample = (a * inv + b * t)
+                            .round()
+                            .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                            as i16;
+                        let out_bytes = sample.to_le_bytes();
+                        merged[start_byte + off] = out_bytes[0];
+                        merged[start_byte + off + 1] = out_bytes[1];
+                    }
+                }
+                merged.extend_from_slice(&seg_pcm[xfade_frames * frame_bytes..]);
+                did_crossfade = true;
+            }
+        }
+        if !did_crossfade {
+            merged.extend_from_slice(seg_pcm);
+        }
+
         if *pause_sec > 0.0 {
             let pause_frames = (f64::from(sample_rate) * pause_sec.clamp(0.0, 10.0)).round() as usize;
             let silence_bytes = pause_frames * usize::from(channels) * 2;
             merged.resize(merged.len() + silence_bytes, 0);
         }
+        prev_pause_sec = *pause_sec;
     }
 
     let duration = write_pcm16_wav(out_path, &merged, sample_rate, channels)?;
@@ -173,7 +218,68 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
 const DEFAULT_SINGLE_NEWLINE_PAUSE_SEC: f64 = 0.25;
 const DEFAULT_PARAGRAPH_BREAK_PAUSE_SEC: f64 = 0.45;
 const DEFAULT_OVERFLOW_PAUSE_SEC: f64 = 0.08;
+const CLAUSE_OVERFLOW_PAUSE_SEC: f64 = 0.04;
+const MID_CLAUSE_OVERFLOW_PAUSE_SEC: f64 = 0.0;
+const ZERO_PAUSE_CROSSFADE_MS: u32 = 12;
+const MIN_ORPHAN_WORDS: usize = 4;
+const MIN_ORPHAN_CHARS: usize = 30;
 const MAX_PAUSE_SEC: f64 = 10.0;
+
+/// Per-model sentence-preserving chunking thresholds synchronized with worker safety ceilings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkLimits {
+    pub target_chars: usize,
+    pub soft_max_chars: usize,
+    pub hard_max_chars: usize,
+}
+
+/// Resolve safe chunking limits for a given Hugging Face repo ID and driver ID.
+#[must_use]
+pub fn resolve_model_chunk_limits(repo_id: &str, driver_id: &str) -> ChunkLimits {
+    let repo = repo_id.to_ascii_lowercase();
+    let drv = driver_id.to_ascii_lowercase();
+
+    if drv == "coqui-tts" || drv == "coqui_tts" || drv.contains("xtts") || repo.contains("xtts") {
+        ChunkLimits {
+            target_chars: 200,
+            soft_max_chars: 240,
+            hard_max_chars: 240,
+        }
+    } else if drv.contains("vieneu") || repo.contains("vieneu") {
+        if repo.contains("v3") || repo.contains("turbo") || repo.contains("nano") {
+            ChunkLimits {
+                target_chars: 260,
+                soft_max_chars: 350,
+                hard_max_chars: 350,
+            }
+        } else {
+            ChunkLimits {
+                target_chars: 240,
+                soft_max_chars: 320,
+                hard_max_chars: 320,
+            }
+        }
+    } else if drv.contains("kokoro") || repo.contains("kokoro") {
+        ChunkLimits {
+            target_chars: 260,
+            soft_max_chars: 360,
+            hard_max_chars: 360,
+        }
+    } else if drv == "f5-tts" || drv == "f5_tts" || repo.contains("f5-tts") || repo.contains("f5_tts")
+    {
+        ChunkLimits {
+            target_chars: 260,
+            soft_max_chars: 340,
+            hard_max_chars: 340,
+        }
+    } else {
+        ChunkLimits {
+            target_chars: 280,
+            soft_max_chars: 400,
+            hard_max_chars: 400,
+        }
+    }
+}
 
 /// Canonical inline paralinguistic sound tags supported across Voice Studio.
 pub const CANONICAL_SOUND_TAGS: &[&str] = &[
@@ -846,21 +952,214 @@ fn split_lines_with_pauses(
     result
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitKind {
+    EndOfSentence,
+    ClauseBreak,
+    MidClauseBreak,
+}
+
+#[derive(Debug, Clone)]
+struct ChunkPiece {
+    text: String,
+    split_after: SplitKind,
+}
+
+const COMMON_ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "eg", "ie", "tp", "ts", "ths",
+    "pgs", "gs", "bs", "ks", "cn", "q", "p", "tx", "tt", "ubnd", "tnhh", "cp", "vv", "vd", "tr",
+    "ch",
+];
+
+const CONJUNCTIONS: &[&str] = &[
+    "nhưng",
+    "tuy",
+    "nên",
+    "vì",
+    "bởi",
+    "rồi",
+    "hoặc",
+    "còn",
+    "khi",
+    "nếu",
+    "để",
+    "mà",
+    "và",
+    "hay",
+    "song",
+    "nhằm",
+    "trước",
+    "sau",
+    "trong",
+    "theo",
+    "but",
+    "however",
+    "although",
+    "because",
+    "while",
+    "whereas",
+    "which",
+    "that",
+    "and",
+    "or",
+    "so",
+    "then",
+    "when",
+    "if",
+    "since",
+    "before",
+    "after",
+    "unless",
+    "until",
+];
+
+fn is_closing_quote_or_bracket(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\'' | '”' | '’' | ')' | ']' | '»' | '」' | '』' | '】'
+    )
+}
+
+fn is_cjk_sentence_end(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？')
+}
+
+fn is_abbreviation_before_dot(buf_before_dot: &str, has_following_word: bool) -> bool {
+    let trimmed = buf_before_dot.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let last_token = trimmed
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '“' | '‘' | '/'))
+        .next()
+        .unwrap_or("");
+    if last_token.is_empty() {
+        return false;
+    }
+    // Initials like "A." or "J." when followed by another word in the sentence.
+    if has_following_word {
+        let mut chars = last_token.chars();
+        if let (Some(only), None) = (chars.next(), chars.next())
+            && only.is_alphabetic()
+            && only.is_uppercase()
+        {
+            return true;
+        }
+    }
+    let lower = last_token.to_lowercase();
+    // Dotted abbreviations like "e.g" or "TP.HCM"
+    if lower.contains('.') {
+        let parts_ok = lower
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_alphabetic()) && seg.chars().count() <= 4);
+        if parts_ok {
+            return true;
+        }
+    }
+    COMMON_ABBREVIATIONS.contains(&lower.as_str())
+}
+
 fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut buf = String::new();
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        buf.push(ch);
-        if matches!(ch, '.' | '!' | '?' | ';' | '…')
-            && chars.peek().is_none_or(|next| next.is_whitespace())
-        {
+        if is_cjk_sentence_end(ch) {
+            buf.push(ch);
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
             let s = buf.trim();
             if !s.is_empty() {
                 sentences.push(s.to_string());
             }
             buf.clear();
+            continue;
         }
+
+        if ch == '.' && chars.peek() == Some(&'.') {
+            // Consume entire ellipsis run ("..." or "....") as a single unit.
+            buf.push(ch);
+            while chars.peek() == Some(&'.') {
+                buf.push(chars.next().unwrap());
+            }
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            if chars.peek().is_none() {
+                let s = buf.trim();
+                if !s.is_empty() {
+                    sentences.push(s.to_string());
+                }
+                buf.clear();
+            } else if chars.peek().is_some_and(|next| next.is_whitespace()) {
+                let mut lookahead = chars.clone();
+                while lookahead.peek().is_some_and(|c| c.is_whitespace()) {
+                    lookahead.next();
+                }
+                if lookahead.peek().is_some_and(|c| c.is_uppercase()) {
+                    let s = buf.trim();
+                    if !s.is_empty() {
+                        sentences.push(s.to_string());
+                    }
+                    buf.clear();
+                }
+            }
+            continue;
+        }
+
+        if matches!(ch, '.' | '!' | '?' | '…') {
+            let is_dot = ch == '.';
+            // Protect decimals like "1.5" or "v1.0.6".
+            if is_dot
+                && buf.chars().next_back().is_some_and(|prev| prev.is_ascii_digit())
+                && chars.peek().is_some_and(|next| next.is_ascii_digit())
+            {
+                buf.push(ch);
+                continue;
+            }
+            let before_punct = if is_dot { buf.clone() } else { String::new() };
+            buf.push(ch);
+            while let Some(&next) = chars.peek() {
+                if is_closing_quote_or_bracket(next) {
+                    buf.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            let at_eof = chars.peek().is_none();
+            let followed_by_ws = chars.peek().is_some_and(|next| next.is_whitespace());
+            if at_eof || followed_by_ws {
+                if is_dot && is_abbreviation_before_dot(&before_punct, followed_by_ws) {
+                    continue;
+                }
+                if ch == '…' && followed_by_ws {
+                    let mut lookahead = chars.clone();
+                    while lookahead.peek().is_some_and(|c| c.is_whitespace()) {
+                        lookahead.next();
+                    }
+                    if lookahead.peek().is_some_and(|c| c.is_lowercase()) {
+                        continue;
+                    }
+                }
+                let s = buf.trim();
+                if !s.is_empty() {
+                    sentences.push(s.to_string());
+                }
+                buf.clear();
+            }
+            continue;
+        }
+
+        buf.push(ch);
     }
     let tail = buf.trim();
     if !tail.is_empty() {
@@ -869,120 +1168,229 @@ fn split_sentences(text: &str) -> Vec<String> {
     sentences
 }
 
-fn split_by_words(text: &str, max_chars: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        if current.is_empty() {
-            current.push_str(word);
-        } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            out.push(std::mem::take(&mut current));
-            current.push_str(word);
-        }
+fn is_conjunction_word(raw_word: &str) -> bool {
+    let cleaned = raw_word
+        .trim_start_matches(|c: char| matches!(c, '"' | '\'' | '(' | '[' | '“' | '‘'))
+        .trim_end_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | ')' | ']' | '”' | '’'))
+        .to_lowercase();
+    !cleaned.is_empty() && CONJUNCTIONS.contains(&cleaned.as_str())
+}
+
+fn is_orphan_split(left: &str, right: &str, total_words: usize) -> bool {
+    if total_words < MIN_ORPHAN_WORDS * 2 {
+        return false;
     }
-    if !current.is_empty() {
-        out.push(current);
+    let left_words = left.split_whitespace().count();
+    let right_words = right.split_whitespace().count();
+    let left_chars = left.chars().count();
+    let right_chars = right.chars().count();
+    (left_words < MIN_ORPHAN_WORDS && left_chars < MIN_ORPHAN_CHARS)
+        || (right_words < MIN_ORPHAN_WORDS && right_chars < MIN_ORPHAN_CHARS)
+}
+
+fn pick_best_candidate(
+    candidates: &[(usize, usize, SplitKind)],
+    ideal: usize,
+) -> Option<(usize, usize, SplitKind)> {
+    candidates
+        .iter()
+        .copied()
+        .min_by_key(|&(_, left_chars, _)| left_chars.abs_diff(ideal))
+}
+
+fn split_long_sentence_balanced(sentence: &str, hard_max: usize) -> Vec<ChunkPiece> {
+    let mut out = Vec::new();
+    let mut rem = sentence.trim();
+
+    while rem.chars().count() > hard_max {
+        let rem_len = rem.chars().count();
+        let parts = rem_len.div_ceil(hard_max).max(2);
+        let ideal = rem_len / parts;
+        let total_words = rem.split_whitespace().count();
+        let min_tail_chars = MIN_ORPHAN_CHARS.min(hard_max / 4);
+        let max_left = hard_max.min(rem_len.saturating_sub(min_tail_chars)).max(1);
+        let min_left = (ideal / 2).max(min_tail_chars).min(max_left);
+
+        let mut tier1: Vec<(usize, usize, SplitKind)> = Vec::new();
+        let mut tier2: Vec<(usize, usize, SplitKind)> = Vec::new();
+        let mut tier3: Vec<(usize, usize, SplitKind)> = Vec::new();
+        let mut tier4: Vec<(usize, usize, SplitKind)> = Vec::new();
+        let mut fallback_ws: Vec<(usize, usize, SplitKind)> = Vec::new();
+
+        let mut iter = rem.char_indices().peekable();
+        while let Some((idx, ch)) = iter.next() {
+            let after_byte = idx + ch.len_utf8();
+            let next_char = iter.peek().map(|&(_, nc)| nc);
+
+            // Tier 1: after strong clause punctuation (; : — – ； ：)
+            if matches!(ch, '；' | '：')
+                || (matches!(ch, ';' | ':' | '—' | '–')
+                    && next_char.is_some_and(|nc| nc.is_whitespace()))
+            {
+                let left = rem[..after_byte].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty()
+                    && !right.is_empty()
+                    && left_chars >= min_left
+                    && left_chars <= max_left
+                    && !is_orphan_split(left, right, total_words)
+                {
+                    tier1.push((after_byte, left_chars, SplitKind::ClauseBreak));
+                }
+            }
+
+            // Tier 2: after comma / CJK comma / closing paren (, ， 、 ))
+            if matches!(ch, '，' | '、')
+                || (matches!(ch, ',' | ')') && next_char.is_some_and(|nc| nc.is_whitespace()))
+            {
+                let left = rem[..after_byte].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty()
+                    && !right.is_empty()
+                    && left_chars >= min_left
+                    && left_chars <= max_left
+                    && !is_orphan_split(left, right, total_words)
+                {
+                    tier2.push((after_byte, left_chars, SplitKind::ClauseBreak));
+                }
+            }
+
+            // Tier 3 (before conjunction) & Tier 4 (any whitespace word boundary)
+            if ch.is_whitespace() && next_char.is_some_and(|nc| !nc.is_whitespace()) {
+                let left = rem[..idx].trim();
+                let right = rem[after_byte..].trim();
+                let left_chars = left.chars().count();
+                if !left.is_empty() && !right.is_empty() && left_chars <= hard_max {
+                    fallback_ws.push((after_byte, left_chars, SplitKind::MidClauseBreak));
+                    if left_chars >= min_left
+                        && left_chars <= max_left
+                        && !is_orphan_split(left, right, total_words)
+                    {
+                        let next_word = right.split_whitespace().next().unwrap_or("");
+                        if is_conjunction_word(next_word) {
+                            tier3.push((after_byte, left_chars, SplitKind::MidClauseBreak));
+                        }
+                        tier4.push((after_byte, left_chars, SplitKind::MidClauseBreak));
+                    }
+                }
+            }
+        }
+
+        let chosen = pick_best_candidate(&tier1, ideal)
+            .or_else(|| pick_best_candidate(&tier2, ideal))
+            .or_else(|| pick_best_candidate(&tier3, ideal))
+            .or_else(|| pick_best_candidate(&tier4, ideal))
+            .or_else(|| pick_best_candidate(&fallback_ws, ideal));
+
+        if let Some((split_byte, _, kind)) = chosen {
+            let left = rem[..split_byte].trim();
+            let right = rem[split_byte..].trim();
+            if !left.is_empty() && !right.is_empty() {
+                out.push(ChunkPiece {
+                    text: left.to_string(),
+                    split_after: kind,
+                });
+                rem = right;
+                continue;
+            }
+        }
+
+        // Last resort: split at UTF-8 char boundary when no whitespace exists.
+        let cut_chars = ideal.min(hard_max).max(1);
+        let cut_byte = rem
+            .char_indices()
+            .nth(cut_chars)
+            .map_or(rem.len(), |(b, _)| b);
+        if cut_byte == 0 || cut_byte >= rem.len() {
+            break;
+        }
+        let left = rem[..cut_byte].trim();
+        let right = rem[cut_byte..].trim();
+        if left.is_empty() || right.is_empty() {
+            break;
+        }
+        out.push(ChunkPiece {
+            text: left.to_string(),
+            split_after: SplitKind::MidClauseBreak,
+        });
+        rem = right;
+    }
+
+    if !rem.is_empty() {
+        out.push(ChunkPiece {
+            text: rem.to_string(),
+            split_after: SplitKind::EndOfSentence,
+        });
     }
     out
 }
 
-fn split_long_sentence(sentence: &str, max_chars: usize) -> Vec<String> {
-    let mut clauses = Vec::new();
-    let mut buf = String::new();
-    let mut chars = sentence.chars().peekable();
-    while let Some(ch) = chars.next() {
-        buf.push(ch);
-        if matches!(ch, ',' | ':' | ';' | '—' | '–')
-            && chars.peek().is_some_and(|next| next.is_whitespace())
-        {
-            let c = buf.trim();
-            if !c.is_empty() {
-                clauses.push(c.to_string());
-            }
-            buf.clear();
-        }
-    }
-    let tail = buf.trim();
-    if !tail.is_empty() {
-        clauses.push(tail.to_string());
-    }
-    if clauses.len() <= 1 {
-        return split_by_words(sentence, max_chars);
-    }
-
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for clause in clauses {
-        if clause.chars().count() > max_chars {
-            if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
-            }
-            out.extend(split_by_words(&clause, max_chars));
-            continue;
-        }
-        if current.is_empty() {
-            current = clause;
-        } else if current.chars().count() + 1 + clause.chars().count() <= max_chars {
-            current.push(' ');
-            current.push_str(&clause);
-        } else {
-            out.push(std::mem::take(&mut current));
-            current = clause;
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
-fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+fn chunk_text_with_limits(text: &str, limits: ChunkLimits) -> Vec<ChunkPiece> {
     let stripped = text.trim();
     if stripped.is_empty() {
         return Vec::new();
     }
-    if stripped.chars().count() <= max_chars {
-        return vec![stripped.to_string()];
+    let target = limits.target_chars.max(40);
+    let soft = limits.soft_max_chars.max(target);
+    let hard = limits.hard_max_chars.max(soft);
+
+    if stripped.chars().count() <= target {
+        return vec![ChunkPiece {
+            text: stripped.to_string(),
+            split_after: SplitKind::EndOfSentence,
+        }];
     }
+
     let mut chunks = Vec::new();
     let mut current = String::new();
     for sentence in split_sentences(stripped) {
-        if sentence.chars().count() > max_chars {
+        let s_len = sentence.chars().count();
+        if s_len > hard {
             if !current.is_empty() {
-                chunks.push(std::mem::take(&mut current));
+                chunks.push(ChunkPiece {
+                    text: std::mem::take(&mut current),
+                    split_after: SplitKind::EndOfSentence,
+                });
             }
-            chunks.extend(split_long_sentence(&sentence, max_chars));
+            chunks.extend(split_long_sentence_balanced(&sentence, hard));
             continue;
         }
         if current.is_empty() {
             current = sentence;
-        } else if current.chars().count() + 1 + sentence.chars().count() <= max_chars {
-            current.push(' ');
-            current.push_str(&sentence);
         } else {
-            chunks.push(std::mem::take(&mut current));
-            current = sentence;
+            let joined_len = current.chars().count() + 1 + s_len;
+            if joined_len <= target || (s_len <= 35 && joined_len <= soft) {
+                current.push(' ');
+                current.push_str(&sentence);
+            } else {
+                chunks.push(ChunkPiece {
+                    text: std::mem::take(&mut current),
+                    split_after: SplitKind::EndOfSentence,
+                });
+                current = sentence;
+            }
         }
     }
     if !current.is_empty() {
-        chunks.push(current);
+        chunks.push(ChunkPiece {
+            text: current,
+            split_after: SplitKind::EndOfSentence,
+        });
     }
     chunks
 }
 
-/// Parse `[pause Xs]`/`[nghỉ Xs]` and emotion tags, then split into model-safe speech chunks.
+/// Parse `[pause Xs]`/`[nghỉ Xs]` and emotion tags, then split into sentence-preserving chunks.
 #[must_use]
-pub fn prepare_speech_segments(
+pub fn prepare_speech_segments_with_limits(
     text: &str,
     supported_emotions: &[String],
-    max_chars: usize,
+    limits: ChunkLimits,
     sentence_pause_sec: f64,
     newline_pause_sec: f64,
 ) -> Vec<SpeechSegment> {
-    let limit = max_chars.max(40);
     let sent_pause = sentence_pause_sec.clamp(0.0, 5.0);
     let nl_pause = newline_pause_sec.clamp(0.0, 5.0);
 
@@ -1018,16 +1426,20 @@ pub fn prepare_speech_segments(
                 } else {
                     sent_pause
                 };
-                let sub_chunks = chunk_text(&sentence, limit);
+                let sub_chunks = chunk_text_with_limits(&sentence, limits);
                 let chunk_count = sub_chunks.len();
-                for (c_idx, chunk) in sub_chunks.into_iter().enumerate() {
+                for (c_idx, piece) in sub_chunks.into_iter().enumerate() {
                     let pause_after_sec = if c_idx + 1 == chunk_count {
                         sent_trailing
                     } else {
-                        DEFAULT_OVERFLOW_PAUSE_SEC
+                        match piece.split_after {
+                            SplitKind::EndOfSentence => DEFAULT_OVERFLOW_PAUSE_SEC,
+                            SplitKind::ClauseBreak => CLAUSE_OVERFLOW_PAUSE_SEC,
+                            SplitKind::MidClauseBreak => MID_CLAUSE_OVERFLOW_PAUSE_SEC,
+                        }
                     };
                     segments.push(SpeechSegment {
-                        text: chunk,
+                        text: piece.text,
                         pause_after_sec,
                         delivery_tag: delivery_tag.clone(),
                     });
@@ -1036,6 +1448,30 @@ pub fn prepare_speech_segments(
         }
     }
     segments
+}
+
+/// Parse `[pause Xs]`/`[nghỉ Xs]` and emotion tags, then split into model-safe speech chunks.
+#[must_use]
+pub fn prepare_speech_segments(
+    text: &str,
+    supported_emotions: &[String],
+    max_chars: usize,
+    sentence_pause_sec: f64,
+    newline_pause_sec: f64,
+) -> Vec<SpeechSegment> {
+    let target = max_chars.max(40);
+    let expanded = (target.saturating_mul(135) / 100).max(target);
+    prepare_speech_segments_with_limits(
+        text,
+        supported_emotions,
+        ChunkLimits {
+            target_chars: target,
+            soft_max_chars: expanded,
+            hard_max_chars: expanded,
+        },
+        sentence_pause_sec,
+        newline_pause_sec,
+    )
 }
 
 fn format_timestamp(seconds: f64, sep: char) -> String {
@@ -1208,9 +1644,10 @@ pub async fn convert_wav_to_format(
 #[cfg(test)]
 mod tests {
     use super::{
-        prepare_speech_segments, resolve_model_expression_support,
-        resolve_model_native_inline_tags, resolve_model_supported_tags, stitch_wav_files,
-        wav_meta, write_pcm16_wav,
+        prepare_speech_segments, prepare_speech_segments_with_limits,
+        resolve_model_chunk_limits, resolve_model_expression_support,
+        resolve_model_native_inline_tags, resolve_model_supported_tags, split_sentences,
+        stitch_wav_files, wav_meta, write_pcm16_wav,
     };
 
     #[test]
@@ -1440,5 +1877,116 @@ mod tests {
         assert!(!vox.supports_emotion_tone);
         assert!(vox.supports_style_prompt);
         assert_eq!(vox.style_prompt_mode, "freeform");
+    }
+
+    #[test]
+    fn preserves_complete_sentence_within_soft_cap() {
+        let limits = resolve_model_chunk_limits("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts");
+        let sentence = "Hôm nay chúng ta sẽ cùng nhau khám phá hành trình phát triển công nghệ giọng nói nhân tạo chạy hoàn toàn trên máy tính cá nhân với tốc độ phản hồi cực nhanh và chất lượng âm thanh tự nhiên sống động như người thật đang trò chuyện trực tiếp cùng bạn mỗi ngày mà không cần kết nối Internet hay gửi dữ liệu ra bên ngoài.";
+        let len = sentence.chars().count();
+        assert!(len > 280 && len <= limits.soft_max_chars, "unexpected len {len}");
+
+        let segs = prepare_speech_segments_with_limits(sentence, &[], limits, 0.25, 0.25);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, sentence);
+    }
+
+    #[test]
+    fn balanced_split_prefers_clause_and_avoids_orphan_words() {
+        let limits = resolve_model_chunk_limits("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts");
+        let sentence = "Trong buổi sáng mùa thu dịu nhẹ ở Hà Nội, khi ánh nắng vàng nhạt len qua từng tán lá xanh mướt trên con phố cổ yên bình, mọi người vẫn thong thả đi dạo bên hồ và nhâm nhi ly cà phê nóng thơm lừng, cùng nhau kể lại những câu chuyện giản dị đầy ắp tiếng cười của những ngày đã qua, rồi ai nấy đều mang theo một cảm giác ấm áp khó quên trước khi quay trở lại với nhịp sống hối hả của thành phố đông đúc này.";
+        assert!(sentence.chars().count() > limits.hard_max_chars);
+
+        let segs = prepare_speech_segments_with_limits(sentence, &[], limits, 0.25, 0.25);
+        assert_eq!(segs.len(), 2);
+        assert!(segs[0].text.ends_with(','));
+        assert!((segs[0].pause_after_sec - 0.04).abs() < 1e-6);
+        assert!(segs[0].text.split_whitespace().count() >= 4);
+        assert!(segs[1].text.split_whitespace().count() >= 4);
+        assert!(segs.iter().all(|s| s.text.chars().count() <= limits.hard_max_chars));
+    }
+
+    #[test]
+    fn balanced_split_without_commas_uses_conjunction_and_zero_pause() {
+        let limits = resolve_model_chunk_limits("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts");
+        let sentence = "Buổi chiều hôm đó cả nhóm quyết định tiếp tục đi bộ thật xa dọc theo bờ sông rộng lớn để ngắm cảnh hoàng hôn buông xuống phía chân trời nhưng càng đi sâu vào con đường nhỏ ven đê thì gió bắt đầu thổi mạnh hơn rất nhiều vì vậy mọi người bảo nhau nhanh chóng quay lại quán nước quen thuộc ở đầu ngõ để trú gió và uống một cốc trà nóng thơm dịu trong lúc chờ trời tạnh mưa hẳn rồi mới về nhà nghỉ ngơi cho kịp buổi họp sáng mai.";
+        assert!(sentence.chars().count() > limits.hard_max_chars);
+        assert!(!sentence.contains(','));
+
+        let segs = prepare_speech_segments_with_limits(sentence, &[], limits, 0.25, 0.25);
+        assert_eq!(segs.len(), 2);
+        assert!((segs[0].pause_after_sec - 0.0).abs() < 1e-6);
+        let first_word_second = segs[1].text.split_whitespace().next().unwrap_or("");
+        assert!(
+            matches!(first_word_second, "nhưng" | "vì" | "và" | "để" | "trong" | "rồi"),
+            "expected split before conjunction, got {first_word_second:?}"
+        );
+        assert!(segs[0].text.split_whitespace().count() >= 4);
+        assert!(segs[1].text.split_whitespace().count() >= 4);
+        assert!(segs.iter().all(|s| s.text.chars().count() <= limits.hard_max_chars));
+    }
+
+    #[test]
+    fn sentence_split_protects_decimals_abbreviations_and_quotes() {
+        let abbr = split_sentences("Theo TS. Nguyễn Văn A. tại TP. HCM, tỷ lệ đạt 7.5% rồi.");
+        assert_eq!(abbr.len(), 1);
+
+        let quoted = split_sentences("Anh ấy nói: \"Xin chào!\" Sau đó rời đi.");
+        assert_eq!(quoted, vec!["Anh ấy nói: \"Xin chào!\"", "Sau đó rời đi."]);
+
+        let cjk = split_sentences("你好世界。这是第二句！第三句？");
+        assert_eq!(cjk, vec!["你好世界。", "这是第二句！", "第三句？"]);
+    }
+
+    #[test]
+    fn stitch_wav_files_crossfades_zero_pause_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        let out = dir.path().join("out.wav");
+
+        let frames = 2_400_usize; // 0.1s at 24kHz mono
+        let mut pcm_a = Vec::with_capacity(frames * 2);
+        let mut pcm_b = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            pcm_a.extend_from_slice(&10_000_i16.to_le_bytes());
+            pcm_b.extend_from_slice(&(-10_000_i16).to_le_bytes());
+        }
+        write_pcm16_wav(&a, &pcm_a, 24_000, 1).unwrap();
+        write_pcm16_wav(&b, &pcm_b, 24_000, 1).unwrap();
+
+        let (sr, dur) = stitch_wav_files(&[(a, 0.0), (b, 0.0)], &out).unwrap();
+        assert_eq!(sr, 24_000);
+        // 0.1 + 0.1 - 0.012 = 0.188s
+        assert!((dur - 0.188).abs() < 0.002, "expected ~0.188s, got {dur}");
+
+        let raw = std::fs::read(&out).unwrap();
+        let hdr = super::parse_wav_header(&raw).unwrap();
+        let xfade_frames = 288_usize; // 12ms @ 24kHz
+        let mid_frame = frames - xfade_frames / 2;
+        let off = hdr.data_offset + mid_frame * 2;
+        let mid_sample = i16::from_le_bytes([raw[off], raw[off + 1]]);
+        assert!(
+            mid_sample.abs() < 1500,
+            "expected smooth zero-crossing blend at midpoint, got {mid_sample}"
+        );
+    }
+
+    #[test]
+    fn resolve_model_chunk_limits_syncs_with_worker_ceilings() {
+        let xtts = resolve_model_chunk_limits("coqui/XTTS-v2", "coqui-tts");
+        assert!(xtts.hard_max_chars <= 240);
+
+        let vieneu_gguf = resolve_model_chunk_limits("pnnbao-ump/VieNeu-TTS-q4", "vieneu-tts");
+        assert!(vieneu_gguf.hard_max_chars <= 320);
+
+        let vieneu_v3 = resolve_model_chunk_limits("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts");
+        assert!(vieneu_v3.hard_max_chars <= 350);
+
+        let kokoro = resolve_model_chunk_limits("onnx-community/Kokoro-82M-v1.0-ONNX", "kokoro");
+        assert!(kokoro.hard_max_chars <= 360);
+
+        let qwen = resolve_model_chunk_limits("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "qwen3-tts");
+        assert!(qwen.hard_max_chars <= 400);
     }
 }
