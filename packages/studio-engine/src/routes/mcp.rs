@@ -27,6 +27,10 @@ use crate::routes::production::{
     AudiobookChapter, AudiobookExportParams, DialogueLine, DubSrtParams, dub_srt_pipeline,
     export_audiobook_pipeline, render_dialogue_pipeline,
 };
+use crate::routes::voices::{
+    build_voice_detail_payload, collect_loaded_model_ids, serialize_voice_enriched,
+    sync_all_tts_presets_if_needed,
+};
 use crate::state::AppState;
 use crate::workers::load_driver_registry;
 
@@ -96,7 +100,7 @@ fn mcp_tools_schema() -> Value {
         },
         {
             "name": "list_voices",
-            "description": "List saved cloned voices and built-in preset voices stored in voice_profiles.",
+            "description": "List saved cloned voices and built-in model preset voices with full metadata (gender, age, accent, style, language, description), supported_tags, expression_support, and compatible_models (for cloned voices).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -104,6 +108,18 @@ fn mcp_tools_schema() -> Value {
                     "voice_type": { "type": "string", "default": "all" },
                     "include_presets": { "type": "boolean", "default": true }
                 }
+            }
+        },
+        {
+            "name": "get_voice",
+            "description": "Inspect a single voice by UUID, display name (e.g. 'Heart', 'Bình'), preset_voice_id (e.g. 'af_heart'), or 'preset:...'. Returns full attributes, supported_tags, expression_support, delivery_instructions, compatible_models (for cloned voices), and usage_hint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "voice": { "type": "string" },
+                    "model_id": { "type": ["string", "null"] }
+                },
+                "required": ["voice"]
             }
         },
         {
@@ -133,7 +149,7 @@ fn mcp_tools_schema() -> Value {
         },
         {
             "name": "speak_text",
-            "description": "Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions (check list_models or list_expression_tags for per-model support), using cloned voices or preset:<id> / preset names.",
+            "description": "Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions. Inspect voices with list_voices or get_voice first to see exact per-voice supported_tags, expression_support, accent, and style before annotating dialogue.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -411,6 +427,13 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 None
             };
             let model_id = args.get("model_id").and_then(Value::as_str);
+            let cfg = state.settings.read().await.clone();
+            sync_all_tts_presets_if_needed(&state, &cfg, eff_type)
+                .await
+                .map_err(|e| e.to_string())?;
+            let models = state.db.list_models().await.map_err(|e| e.to_string())?;
+            let registry = load_driver_registry(&cfg);
+            let loaded_ids = collect_loaded_model_ids(&state).await;
             let rows = state
                 .db
                 .list_voice_profiles(eff_type, model_id)
@@ -420,17 +443,19 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
             let mut cloned_voices = Vec::new();
             let mut preset_voices = Vec::new();
             for row in rows {
-                let v = json!({
-                    "id": row.id,
-                    "type": row.voice_type,
-                    "voice_type": row.voice_type,
-                    "name": row.name,
-                    "language": row.language,
-                    "source_model_id": row.source_model_id,
-                    "preset_voice_id": row.preset_voice_id,
-                    "favorite": row.favorite,
-                });
-                if row.voice_type == "cloned" {
+                let is_cloned = row.voice_type == "cloned";
+                let v = serialize_voice_enriched(
+                    &state,
+                    row,
+                    &models,
+                    &registry,
+                    &loaded_ids,
+                    &cfg,
+                    model_id,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                if is_cloned {
                     cloned_voices.push(v.clone());
                 } else {
                     preset_voices.push(v.clone());
@@ -444,6 +469,23 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 "cloned_count": cloned_voices.len(),
                 "preset_count": preset_voices.len(),
             }))
+        }
+        "get_voice" => {
+            let voice_ref = args
+                .get("voice")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "voice is required".to_string())?;
+            let model_id = args
+                .get("model_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            build_voice_detail_payload(&state, voice_ref, model_id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Voice '{voice_ref}' not found"))
         }
         "clone_voice" => {
             let voice_name = args

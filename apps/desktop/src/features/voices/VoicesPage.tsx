@@ -21,6 +21,7 @@ import {
 import {
   ArrowRight,
   Check,
+  Copy,
   Mic,
   MoreVertical,
   Pause,
@@ -64,6 +65,7 @@ import {
   type DriverSummary,
   type InstalledModel,
   isTauriRuntime,
+  previewModelPresetVoice,
   previewVoiceClone,
   tauriInvoke,
   updateVoiceProfileMeta,
@@ -279,6 +281,8 @@ export function VoicesPage() {
     modelId: string;
     option: UnifiedVoiceOption;
   } | null>(null);
+  const [cloningPresetId, setCloningPresetId] = useState<string | null>(null);
+  const creatorCardRef = useRef<HTMLDivElement | null>(null);
 
   const playingKey = useVoicePreviewStore((s) => s.playingKey);
   const loadingKey = useVoicePreviewStore((s) => s.loadingKey);
@@ -622,6 +626,82 @@ export function VoicesPage() {
     }
   };
 
+  const handleClonePresetVoice = async (
+    voice: VoiceProfile,
+    ownerModelId: string,
+    rawPresetId: string,
+  ) => {
+    if (!ownerModelId || !rawPresetId || cloningPresetId) return;
+    setCloningPresetId(voice.id);
+    try {
+      const preview = await previewModelPresetVoice(ownerModelId, {
+        voice_id: rawPresetId,
+        language: voice.language || null,
+      });
+      const res = await fetch(`${baseUrl}${preview.audio_url}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const safeSlug = (voice.name || rawPresetId)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "preset-voice";
+      await stageClipFromBlob(blob, `${safeSlug}.wav`);
+
+      const rawGender = (voice.gender || "").toLowerCase();
+      const mappedGender: GenderAttr | "" =
+        rawGender === "male" || rawGender === "female" ? rawGender : "";
+
+      const rawAge = (voice.age || "").toLowerCase();
+      const mappedAge: AgeAttr | "" =
+        rawAge === "child"
+          ? "child"
+          : rawAge === "teen" || rawAge === "teenager"
+            ? "teen"
+            : rawAge === "young" || rawAge === "young adult"
+              ? "young"
+              : rawAge === "adult"
+                ? "adult"
+                : rawAge === "mature" || rawAge === "middle-aged"
+                  ? "mature"
+                  : rawAge === "senior" || rawAge === "elderly"
+                    ? "senior"
+                    : "";
+
+      const rawStyle = (voice.style || "").toLowerCase();
+      const mappedStyle: StyleAttr | "" = STYLE_OPTIONS.some((o) => o.value === rawStyle)
+        ? (rawStyle as StyleAttr)
+        : "";
+
+      setName(`${voice.name} (Clone)`);
+      setLanguage(voice.language || locale);
+      setDescription(voice.description || "");
+      setCloneGender(mappedGender);
+      setCloneAge(mappedAge);
+      setCloneTimbre("");
+      setCloneStyle(mappedStyle);
+      const sampleText = (preview.sample_text || "").trim();
+      setTranscript(sampleText);
+      setAutoTranscribe(!sampleText);
+      setSourceTab("file");
+      setVoicesTab("library");
+      setCreatorOpen(true);
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      requestAnimationFrame(() => {
+        creatorCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      toast.success(t("toastPresetClonedReady"), { description: voice.name });
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : "Failed to clone preset voice",
+        timeout: 6000,
+      });
+    } finally {
+      setCloningPresetId(null);
+    }
+  };
+
   const renderQualityChip = (dur: number) => {
     if (dur <= 0) return null;
     if (dur < 3) {
@@ -690,6 +770,7 @@ export function VoicesPage() {
         <Tabs.Panel id="library" className="space-y-6 pt-5">
       {/* 1-Step Voice Clone Creator */}
       {creatorOpen && (
+        <div ref={creatorCardRef}>
         <Card>
           <Card.Header className="flex-row items-center justify-between gap-3">
             <Card.Title>{t("addVoiceBtn")}</Card.Title>
@@ -1130,6 +1211,7 @@ export function VoicesPage() {
             </form>
           </Card.Content>
         </Card>
+        </div>
       )}
 
       {/* Unified Card Surface: Filter Bar + Voice Library */}
@@ -1356,8 +1438,13 @@ export function VoicesPage() {
                                 variant="ghost"
                                 aria-label={voice.name}
                                 className="text-muted hover:text-foreground"
+                                isDisabled={cloningPresetId === voice.id}
                               >
-                                <MoreVertical className="h-4 w-4" />
+                                {cloningPresetId === voice.id ? (
+                                  <Spinner color="current" size="sm" />
+                                ) : (
+                                  <MoreVertical className="h-4 w-4" />
+                                )}
                               </Button>
                               <Dropdown.Popover placement="bottom end" className="min-w-[216px]">
                                 <Dropdown.Menu
@@ -1369,6 +1456,15 @@ export function VoicesPage() {
                                           `preset:${rawPresetId}`,
                                           ownerModelId || null,
                                         );
+                                        break;
+                                      case "clone_voice":
+                                        if (ownerModelId) {
+                                          void handleClonePresetVoice(
+                                            voice,
+                                            ownerModelId,
+                                            rawPresetId,
+                                          );
+                                        }
                                         break;
                                       case "favorite":
                                         toggleFavoriteMut.mutate({
@@ -1393,6 +1489,20 @@ export function VoicesPage() {
                                     <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                                     <Label>{t("useInStudioBtn")}</Label>
                                   </Dropdown.Item>
+                                  {ownerModelId && (
+                                    <Dropdown.Item
+                                      id="clone_voice"
+                                      textValue={t("clonePresetVoiceBtn")}
+                                      isDisabled={cloningPresetId === voice.id}
+                                    >
+                                      <Copy className="h-3.5 w-3.5 shrink-0" />
+                                      <Label>
+                                        {cloningPresetId === voice.id
+                                          ? t("clonePresetPreparing")
+                                          : t("clonePresetVoiceBtn")}
+                                      </Label>
+                                    </Dropdown.Item>
+                                  )}
                                   <Dropdown.Item
                                     id="favorite"
                                     textValue={

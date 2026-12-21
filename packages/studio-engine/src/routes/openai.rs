@@ -20,7 +20,11 @@ use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline,
 use crate::media::{
     TranscriptSegment, convert_wav_to_format, format_segments_as_srt, format_segments_as_vtt,
 };
+use crate::routes::voices::{
+    collect_loaded_model_ids, serialize_voice_enriched, sync_all_tts_presets_if_needed,
+};
 use crate::state::AppState;
+use crate::workers::load_driver_registry;
 
 /// Register OpenAI-compatible `/v1/*` routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -97,6 +101,9 @@ async fn list_voices(
     Query(query): Query<VoicesQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
+    let cfg = state.settings.read().await.clone();
+    sync_all_tts_presets_if_needed(&state, &cfg, Some(query.voice_type.as_str())).await?;
+
     let model_id_filter = if let Some(ref model_ref) = query.model {
         let trimmed = model_ref.trim();
         if trimmed.is_empty() {
@@ -112,26 +119,28 @@ async fn list_voices(
         None
     };
 
+    let models = state.db.list_models().await?;
+    let registry = load_driver_registry(&cfg);
+    let loaded_ids = collect_loaded_model_ids(&state).await;
     let rows = state
         .db
         .list_voice_profiles(Some(&query.voice_type), model_id_filter.as_deref())
         .await?;
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "voice_type": p.voice_type,
-                "name": p.name,
-                "language": p.language,
-                "description": p.description,
-                "source_model_id": p.source_model_id,
-                "preset_voice_id": p.preset_voice_id,
-                "favorite": p.favorite,
-                "is_default": p.is_default,
-            })
-        })
-        .collect();
+    let mut items = Vec::with_capacity(rows.len());
+    for p in rows {
+        items.push(
+            serialize_voice_enriched(
+                &state,
+                p,
+                &models,
+                &registry,
+                &loaded_ids,
+                &cfg,
+                model_id_filter.as_deref(),
+            )
+            .await?,
+        );
+    }
     Ok(Json(json!({
         "object": "list",
         "voices": items,

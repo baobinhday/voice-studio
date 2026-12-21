@@ -309,6 +309,9 @@ pub fn resolve_model_native_inline_tags(
     if driver == "omnivoice" || (driver == "mlx-audio" && repo.contains("omnivoice")) {
         return vec_strings(OMNIVOICE_NATIVE_TAGS);
     }
+    if driver == "kokoro" || repo.contains("kokoro") {
+        return Vec::new();
+    }
     if driver == "vieneu-tts" {
         return vec_strings(VIENEU_NATIVE_TAGS);
     }
@@ -394,6 +397,14 @@ pub fn resolve_model_supported_tags(
             syntax: "brackets_and_structured_instruct".to_string(),
         };
     }
+    if driver == "kokoro" || repo.contains("kokoro") {
+        return ModelSupportedTags {
+            sounds: Vec::new(),
+            delivery: Vec::new(),
+            pause,
+            syntax: "pause_only".to_string(),
+        };
+    }
     if driver == "vieneu-tts" {
         return ModelSupportedTags {
             sounds: vec_strings(VIENEU_SOUND_CANONICAL),
@@ -432,6 +443,83 @@ pub fn resolve_model_supported_tags(
         delivery,
         pause,
         syntax,
+    }
+}
+
+/// Canonical Emotion & Tone preset names supported by free-form instruct models.
+pub const CANONICAL_EMOTION_PRESETS: &[&str] = &[
+    "neutral",
+    "happy",
+    "warm",
+    "serious",
+    "story",
+    "energetic",
+];
+
+/// Guidance string describing OmniVoice's structured-only `instruct` syntax.
+pub const OMNIVOICE_STRUCTURED_STYLE_HINT: &str = "Comma-separated attributes: gender (male, female), age (child, teenager, young adult, middle-aged, elderly), pitch (very low pitch, low pitch, moderate pitch, high pitch, very high pitch), style (whisper), English accents (e.g. british accent), or Chinese dialects.";
+
+/// Per-model emotion & style prompt capability metadata exposed via REST API and MCP.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoiceExpressionSupport {
+    pub supports_emotion_tone: bool,
+    pub emotion_presets: Vec<String>,
+    pub supports_style_prompt: bool,
+    pub style_prompt_mode: String,
+    pub structured_style_hint: Option<String>,
+}
+
+/// Resolve emotion/tone and style-prompt capabilities for a TTS model and voice kind.
+#[must_use]
+pub fn resolve_model_expression_support(
+    repo_id: &str,
+    driver_id: &str,
+    task_type: &str,
+    is_cloned_voice: bool,
+) -> VoiceExpressionSupport {
+    if !task_type.eq_ignore_ascii_case("tts") {
+        return VoiceExpressionSupport {
+            supports_emotion_tone: false,
+            emotion_presets: Vec::new(),
+            supports_style_prompt: false,
+            style_prompt_mode: "none".to_string(),
+            structured_style_hint: None,
+        };
+    }
+
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    let is_qwen3 = driver == "qwen3-tts" || repo.contains("qwen3-tts");
+    let is_voxcpm = driver == "voxcpm" || (driver == "mlx-audio" && repo.contains("voxcpm"));
+    let is_omni = is_omnivoice_model(repo_id, driver_id);
+    let freeform_delivery =
+        supports_delivery_instruct(repo_id, driver_id) && !(is_qwen3 && is_cloned_voice);
+
+    let emotion_presets = if freeform_delivery {
+        vec_strings(CANONICAL_EMOTION_PRESETS)
+    } else {
+        Vec::new()
+    };
+
+    let (supports_style_prompt, style_prompt_mode, structured_style_hint) =
+        if freeform_delivery || is_voxcpm {
+            (true, "freeform".to_string(), None)
+        } else if is_omni && !is_cloned_voice {
+            (
+                true,
+                "structured_omnivoice".to_string(),
+                Some(OMNIVOICE_STRUCTURED_STYLE_HINT.to_string()),
+            )
+        } else {
+            (false, "none".to_string(), None)
+        };
+
+    VoiceExpressionSupport {
+        supports_emotion_tone: freeform_delivery,
+        emotion_presets,
+        supports_style_prompt,
+        style_prompt_mode,
+        structured_style_hint,
     }
 }
 
@@ -1120,8 +1208,9 @@ pub async fn convert_wav_to_format(
 #[cfg(test)]
 mod tests {
     use super::{
-        prepare_speech_segments, resolve_model_native_inline_tags, resolve_model_supported_tags,
-        stitch_wav_files, wav_meta, write_pcm16_wav,
+        prepare_speech_segments, resolve_model_expression_support,
+        resolve_model_native_inline_tags, resolve_model_supported_tags, stitch_wav_files,
+        wav_meta, write_pcm16_wav,
     };
 
     #[test]
@@ -1266,5 +1355,90 @@ mod tests {
         let qwen_segs = prepare_speech_segments("[whispering] Keep quiet.", &qwen_native, 280, 0.0, 0.0);
         assert_eq!(qwen_segs[0].text, "Keep quiet.");
         assert_eq!(qwen_segs[0].delivery_tag.as_deref(), Some("[whispering]"));
+    }
+
+    #[test]
+    fn resolves_model_expression_support_per_model_and_voice_kind() {
+        let kokoro = resolve_model_expression_support("hexgrad/Kokoro-82M", "kokoro", "tts", false);
+        assert!(!kokoro.supports_emotion_tone);
+        assert!(!kokoro.supports_style_prompt);
+        assert_eq!(kokoro.style_prompt_mode, "none");
+        assert!(kokoro.emotion_presets.is_empty());
+
+        let qwen_preset = resolve_model_expression_support(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "qwen3-tts",
+            "tts",
+            false,
+        );
+        assert!(qwen_preset.supports_emotion_tone);
+        assert!(qwen_preset.supports_style_prompt);
+        assert_eq!(qwen_preset.style_prompt_mode, "freeform");
+        assert_eq!(qwen_preset.emotion_presets.len(), 6);
+
+        let qwen_cloned = resolve_model_expression_support(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "qwen3-tts",
+            "tts",
+            true,
+        );
+        assert!(!qwen_cloned.supports_emotion_tone);
+        assert!(!qwen_cloned.supports_style_prompt);
+        assert_eq!(qwen_cloned.style_prompt_mode, "none");
+
+        let qwen_06b = resolve_model_expression_support(
+            "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+            "qwen3-tts",
+            "tts",
+            false,
+        );
+        assert!(!qwen_06b.supports_emotion_tone);
+        assert!(!qwen_06b.supports_style_prompt);
+
+        let omni_preset =
+            resolve_model_expression_support("k2-fsa/OmniVoice", "omnivoice", "tts", false);
+        assert!(!omni_preset.supports_emotion_tone);
+        assert!(omni_preset.supports_style_prompt);
+        assert_eq!(omni_preset.style_prompt_mode, "structured_omnivoice");
+        assert!(omni_preset.structured_style_hint.is_some());
+
+        let omni_cloned =
+            resolve_model_expression_support("k2-fsa/OmniVoice", "omnivoice", "tts", true);
+        assert!(!omni_cloned.supports_emotion_tone);
+        assert!(!omni_cloned.supports_style_prompt);
+        assert_eq!(omni_cloned.style_prompt_mode, "none");
+
+        let cosy =
+            resolve_model_expression_support("FunAudioLLM/CosyVoice2-0.5B", "cosyvoice", "tts", false);
+        assert!(cosy.supports_emotion_tone);
+        assert!(cosy.supports_style_prompt);
+
+        let vieneu = resolve_model_expression_support(
+            "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+            "vieneu-tts",
+            "tts",
+            false,
+        );
+        assert!(!vieneu.supports_emotion_tone);
+        assert!(!vieneu.supports_style_prompt);
+
+        let turbo = resolve_model_expression_support(
+            "ResembleAI/chatterbox-turbo",
+            "chatterbox",
+            "tts",
+            false,
+        );
+        assert!(!turbo.supports_emotion_tone);
+        assert!(!turbo.supports_style_prompt);
+
+        let vox = resolve_model_expression_support(
+            "mlx-community/VoxCPM2-4bit",
+            "mlx-audio",
+            "tts",
+            false,
+        );
+        assert!(!vox.supports_emotion_tone);
+        assert!(vox.supports_style_prompt);
+        assert_eq!(vox.style_prompt_mode, "freeform");
     }
 }

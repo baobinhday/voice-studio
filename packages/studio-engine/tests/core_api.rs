@@ -557,3 +557,215 @@ async fn hf_catalog_includes_new_models_and_supports_usage_and_ram_sorting() {
     state.queue.stop().await;
     state.db.close().await;
 }
+
+#[tokio::test]
+async fn rest_and_mcp_expose_voice_metadata_and_capabilities() {
+    let (dir, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    let kokoro_dir = dir.path().join("kokoro");
+    std::fs::create_dir_all(kokoro_dir.join("voices")).unwrap();
+    std::fs::write(kokoro_dir.join("voices").join("af_heart.safetensors"), b"pt").unwrap();
+
+    let qwen_dir = dir.path().join("qwen_cv");
+    std::fs::create_dir_all(&qwen_dir).unwrap();
+
+    state
+        .db
+        .insert_model(
+            "mlx-community/Kokoro-82M-bf16",
+            "main",
+            "tts",
+            "mlx-audio",
+            &kokoro_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    state
+        .db
+        .insert_model(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            "main",
+            "tts",
+            "qwen3-tts",
+            &qwen_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+
+    // 1. GET /api/v1/voices exposes enriched metadata + supported_tags + expression_support.
+    let voices_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/voices")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(voices_resp.status(), StatusCode::OK);
+    let voices_json = read_json(voices_resp).await;
+    let voices_arr = voices_json["voices"].as_array().unwrap();
+    let heart = voices_arr
+        .iter()
+        .find(|v| v["preset_voice_id"] == "af_heart")
+        .unwrap();
+    assert_eq!(heart["name"], "Heart");
+    assert_eq!(heart["gender"], "female");
+    assert_eq!(heart["accent"], "us");
+    assert_eq!(heart["supported_tags"]["syntax"], "pause_only");
+    assert_eq!(heart["expression_support"]["supports_emotion_tone"], false);
+
+    let vivian = voices_arr
+        .iter()
+        .find(|v| v["preset_voice_id"] == "Vivian")
+        .unwrap();
+    assert_eq!(
+        vivian["supported_tags"]["delivery"].as_array().unwrap().len(),
+        10
+    );
+    assert_eq!(vivian["expression_support"]["supports_emotion_tone"], true);
+
+    // 2. GET /v1/audio/voices returns the same enriched metadata.
+    let oai_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/audio/voices")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oai_resp.status(), StatusCode::OK);
+    let oai_json = read_json(oai_resp).await;
+    let oai_heart = oai_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["preset_voice_id"] == "af_heart")
+        .unwrap();
+    assert_eq!(oai_heart["supported_tags"]["syntax"], "pause_only");
+    assert_eq!(
+        oai_heart["expression_support"]["supports_emotion_tone"],
+        false
+    );
+
+    // 3. GET /api/v1/voices/{voice_id} resolves by display name and preset_voice_id.
+    let by_name = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/voices/Heart")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_name.status(), StatusCode::OK);
+    let by_name_json = read_json(by_name).await;
+    assert_eq!(by_name_json["voice"]["preset_voice_id"], "af_heart");
+    assert!(by_name_json["usage_hint"].is_string());
+
+    let by_pid = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/voices/Vivian")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_pid.status(), StatusCode::OK);
+    let by_pid_json = read_json(by_pid).await;
+    assert!(by_pid_json["delivery_instructions"]["[whispering]"].is_string());
+
+    // 4. Create a cloned voice and confirm MCP list_voices & get_voice expose compatible_models.
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/voices")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "Studio Clone", "language": "en" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created_json = read_json(create_resp).await;
+    assert!(created_json["compatible_models"].is_array());
+
+    let mcp_list = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": { "name": "list_voices", "arguments": {} }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_list.status(), StatusCode::OK);
+    let ml_json = read_json(mcp_list).await;
+    let ml_text = ml_json["result"]["content"][0]["text"].as_str().unwrap();
+    let ml_parsed: Value = serde_json::from_str(ml_text).unwrap();
+    let mcp_heart = ml_parsed["preset_voices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["preset_voice_id"] == "af_heart")
+        .unwrap();
+    assert_eq!(mcp_heart["gender"], "female");
+    assert_eq!(mcp_heart["supported_tags"]["syntax"], "pause_only");
+    assert_eq!(
+        mcp_heart["expression_support"]["supports_emotion_tone"],
+        false
+    );
+    assert!(ml_parsed["cloned_voices"][0]["compatible_models"].is_array());
+
+    let mcp_get = app
+        .oneshot(
+            Request::post("/mcp")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": { "name": "get_voice", "arguments": { "voice": "Heart" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_get.status(), StatusCode::OK);
+    let mg_json = read_json(mcp_get).await;
+    let mg_text = mg_json["result"]["content"][0]["text"].as_str().unwrap();
+    let mg_parsed: Value = serde_json::from_str(mg_text).unwrap();
+    assert_eq!(mg_parsed["voice"]["preset_voice_id"], "af_heart");
+    assert!(mg_parsed["usage_hint"].as_str().unwrap().contains("Heart"));
+
+    state.queue.stop().await;
+    state.db.close().await;
+}

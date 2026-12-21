@@ -247,6 +247,23 @@ export interface DriverSummary {
   };
 }
 
+export interface VoiceExpressionSupport {
+  supports_emotion_tone: boolean;
+  emotion_presets: string[];
+  supports_style_prompt: boolean;
+  style_prompt_mode: "freeform" | "structured_omnivoice" | "none";
+  structured_style_hint?: string | null;
+}
+
+export interface VoiceCompatibleModel {
+  id: string;
+  hf_repo_id: string;
+  driver_id: string;
+  loaded: boolean;
+  supported_tags: SupportedExpressionTags;
+  expression_support: VoiceExpressionSupport;
+}
+
 export interface ModelPresetVoice {
   id: string;
   name: string;
@@ -261,6 +278,8 @@ export interface ModelPresetVoice {
   preview_cached?: boolean;
   favorite?: boolean;
   is_customized?: boolean;
+  supported_tags?: SupportedExpressionTags;
+  expression_support?: VoiceExpressionSupport;
 }
 
 export interface ModelVoiceMetaPatchPayload {
@@ -280,6 +299,7 @@ export interface ModelVoicePreviewResponse {
   audio_url: string;
   cached: boolean;
   duration_sec: number;
+  sample_text?: string | null;
 }
 
 export function previewModelPresetVoice(
@@ -393,6 +413,11 @@ export interface VoiceProfile {
   is_customized?: boolean;
   preview_audio_url?: string | null;
   preview_cached?: boolean;
+  effective_model_id?: string | null;
+  effective_hf_repo_id?: string | null;
+  supported_tags?: SupportedExpressionTags;
+  expression_support?: VoiceExpressionSupport;
+  compatible_models?: VoiceCompatibleModel[];
   created_at: string;
   samples: VoiceSample[];
 }

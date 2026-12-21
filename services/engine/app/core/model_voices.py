@@ -15,6 +15,12 @@ from sqlalchemy import delete, select
 
 from ..config import Settings
 from ..db.models import ModelRecord, SettingRecord, VoiceProfile, VoiceSample
+from ..media.text_processor import (
+    delivery_tag_to_instruction,
+    resolve_model_expression_support,
+    resolve_model_supported_tags,
+)
+from ..workers.manager import DriverSpec, load_driver_registry
 from .pool import ModelPool
 
 _KOKORO_LANG_MAP: dict[str, tuple[str, str]] = {
@@ -1274,12 +1280,134 @@ async def ensure_installed_presets_synced(
             await session.commit()
 
 
+def _empty_supported_tags() -> dict[str, object]:
+    return {"sounds": [], "delivery": [], "pause": "[pause Xs]", "syntax": "pause_only"}
+
+
+def _empty_expression_support() -> dict[str, object]:
+    return {
+        "supports_emotion_tone": False,
+        "emotion_presets": [],
+        "supports_style_prompt": False,
+        "style_prompt_mode": "none",
+        "structured_style_hint": None,
+    }
+
+
+def _find_model_by_ref(models: list[ModelRecord], model_ref: str | None) -> ModelRecord | None:
+    needle = (model_ref or "").strip().lower()
+    if not needle:
+        return None
+    for m in models:
+        if m.id.lower() == needle or m.hf_repo_id.strip().lower() == needle:
+            return m
+    return None
+
+
+def _model_tags_and_expression(
+    model: ModelRecord,
+    registry: dict[str, DriverSpec],
+    *,
+    is_cloned_voice: bool,
+) -> tuple[dict[str, object], dict[str, object]]:
+    driver_emotions = (
+        list(registry[model.driver_id].manifest.capabilities.emotions)
+        if model.driver_id in registry
+        else []
+    )
+    supported_tags = resolve_model_supported_tags(
+        repo_id=model.hf_repo_id,
+        driver_id=model.driver_id,
+        task_type=model.task_type,
+        driver_emotions=driver_emotions,
+    )
+    expression_support = resolve_model_expression_support(
+        repo_id=model.hf_repo_id,
+        driver_id=model.driver_id,
+        task_type=model.task_type,
+        is_cloned_voice=is_cloned_voice,
+    )
+    return supported_tags, expression_support
+
+
+def _compute_voice_capabilities(
+    profile: VoiceProfile,
+    models: list[ModelRecord],
+    registry: dict[str, DriverSpec],
+    loaded_ids: set[str],
+    override_model_id: str | None = None,
+) -> dict[str, object]:
+    tts_models = [m for m in models if (m.task_type or "").lower() == "tts"]
+    if profile.voice_type == "preset":
+        model_id = profile.source_model_id or profile.default_model_id
+        owner = _find_model_by_ref(models, model_id)
+        if owner is None:
+            return {
+                "supported_tags": _empty_supported_tags(),
+                "expression_support": _empty_expression_support(),
+            }
+        supported_tags, expression_support = _model_tags_and_expression(
+            owner, registry, is_cloned_voice=False
+        )
+        return {
+            "supported_tags": supported_tags,
+            "expression_support": expression_support,
+        }
+
+    cloning_models = [
+        m
+        for m in tts_models
+        if m.driver_id in registry and bool(registry[m.driver_id].manifest.capabilities.voice_cloning)
+    ]
+    effective_model = (
+        _find_model_by_ref(models, override_model_id)
+        or _find_model_by_ref(models, profile.default_model_id)
+        or next((m for m in cloning_models if m.id in loaded_ids), None)
+        or (cloning_models[0] if cloning_models else None)
+        or (tts_models[0] if tts_models else None)
+    )
+    if effective_model is not None:
+        supported_tags, expression_support = _model_tags_and_expression(
+            effective_model, registry, is_cloned_voice=True
+        )
+    else:
+        supported_tags, expression_support = _empty_supported_tags(), _empty_expression_support()
+
+    compatible_models: list[dict[str, object]] = []
+    for m in cloning_models:
+        m_tags, m_expr = _model_tags_and_expression(m, registry, is_cloned_voice=True)
+        compatible_models.append(
+            {
+                "id": m.id,
+                "hf_repo_id": m.hf_repo_id,
+                "driver_id": m.driver_id,
+                "loaded": m.id in loaded_ids,
+                "supported_tags": m_tags,
+                "expression_support": m_expr,
+            }
+        )
+
+    return {
+        "effective_model_id": effective_model.id if effective_model is not None else None,
+        "effective_hf_repo_id": (
+            effective_model.hf_repo_id if effective_model is not None else None
+        ),
+        "supported_tags": supported_tags,
+        "expression_support": expression_support,
+        "compatible_models": compatible_models,
+    }
+
+
 def serialize_voice_profile(
     profile: VoiceProfile,
     samples: list[VoiceSample],
     *,
     model: ModelRecord | None = None,
     settings: Settings | None = None,
+    models: list[ModelRecord] | None = None,
+    registry: dict[str, DriverSpec] | None = None,
+    loaded_ids: set[str] | None = None,
+    override_model_id: str | None = None,
 ) -> dict[str, Any]:
     """Serialize any VoiceProfile row (cloned, designed, or model preset) into API/MCP format."""
     tags: list[str] = []
@@ -1339,6 +1467,16 @@ def serialize_voice_profile(
             preview_url, preview_cached = compute_preset_preview_info(model, settings, raw_vid)
             payload["preview_audio_url"] = preview_url
             payload["preview_cached"] = preview_cached
+    if models is not None and registry is not None:
+        payload.update(
+            _compute_voice_capabilities(
+                profile,
+                models,
+                registry,
+                loaded_ids or set(),
+                override_model_id=override_model_id,
+            )
+        )
     return payload
 
 
@@ -1381,8 +1519,11 @@ async def list_voice_profiles_from_db(
         await ensure_installed_presets_synced(state, model_id_or_repo=model_id_or_repo)
 
     model_filter = (model_id_or_repo or "").strip().lower()
+    registry = load_driver_registry(state.settings)
+    pool_status = state.pool.status()
+    loaded_ids = {slot["model_id"] for slot in pool_status.get("slots", {}).values()}
     async with state.db.session_factory() as session:
-        models = (await session.execute(select(ModelRecord))).scalars().all()
+        models = list((await session.execute(select(ModelRecord))).scalars().all())
         models_by_id = {m.id: m for m in models}
         matched_model_ids: set[str] | None = None
         if model_filter:
@@ -1427,9 +1568,164 @@ async def list_voice_profiles_from_db(
             samples_by_voice.get(p.id, []),
             model=models_by_id.get(p.source_model_id or ""),
             settings=state.settings,
+            models=models,
+            registry=registry,
+            loaded_ids=loaded_ids,
+            override_model_id=model_id_or_repo,
         )
         for p in filtered
     ]
+
+
+async def resolve_voice_profile_by_ref(
+    state: Any,
+    voice_ref: str,
+) -> tuple[VoiceProfile | None, list[VoiceSample], list[ModelRecord]]:
+    """Resolve a voice profile by UUID, `preset:<model>:<vid>`, `preset:<vid>`, `preset_voice_id`, or `name`."""
+    trimmed = (voice_ref or "").strip()
+    if not trimmed:
+        return None, [], []
+    await ensure_installed_presets_synced(state)
+
+    async with state.db.session_factory() as session:
+        models = list((await session.execute(select(ModelRecord))).scalars().all())
+        direct = await session.get(VoiceProfile, trimmed)
+        target: VoiceProfile | None = direct
+
+        if target is None:
+            all_rows = list((await session.execute(select(VoiceProfile))).scalars().all())
+            low = trimmed.lower()
+
+            if low.startswith("preset:"):
+                body = trimmed[len("preset:") :].strip()
+                if ":" in body:
+                    model_key, vid = body.split(":", 1)
+                    model_key = model_key.strip()
+                    vid_low = vid.strip().lower()
+                    matched_model = _find_model_by_ref(models, model_key)
+                    matched_mid = matched_model.id if matched_model is not None else model_key
+                    target = next(
+                        (
+                            r
+                            for r in all_rows
+                            if r.voice_type == "preset"
+                            and (r.preset_voice_id or "").lower() == vid_low
+                            and (r.source_model_id or "").lower() == matched_mid.lower()
+                        ),
+                        None,
+                    )
+                if target is None:
+                    body_low = body.lower()
+                    target = next(
+                        (
+                            r
+                            for r in all_rows
+                            if r.voice_type == "preset"
+                            and (r.preset_voice_id or "").lower() == body_low
+                        ),
+                        None,
+                    )
+
+            if target is None:
+                target = next(
+                    (
+                        r
+                        for r in all_rows
+                        if r.voice_type == "preset"
+                        and (r.preset_voice_id or "").lower() == low
+                    ),
+                    None,
+                )
+
+            if target is None:
+                name_matches = [r for r in all_rows if r.name.lower() == low]
+                name_matches.sort(key=lambda r: (r.voice_type != "cloned", not bool(r.favorite)))
+                target = name_matches[0] if name_matches else None
+
+        if target is None:
+            return None, [], models
+        samples = list(
+            (
+                await session.execute(
+                    select(VoiceSample).where(VoiceSample.voice_id == target.id)
+                )
+            ).scalars().all()
+        )
+        return target, samples, models
+
+
+async def build_voice_detail_payload(
+    state: Any,
+    voice_ref: str,
+    model_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Build the enriched voice detail payload (`voice`, `delivery_instructions`, `usage_hint`)."""
+    target, samples, models = await resolve_voice_profile_by_ref(state, voice_ref)
+    if target is None:
+        return None
+    registry = load_driver_registry(state.settings)
+    pool_status = state.pool.status()
+    loaded_ids = {slot["model_id"] for slot in pool_status.get("slots", {}).values()}
+    models_by_id = {m.id: m for m in models}
+    voice_val = serialize_voice_profile(
+        target,
+        samples,
+        model=models_by_id.get(target.source_model_id or ""),
+        settings=state.settings,
+        models=models,
+        registry=registry,
+        loaded_ids=loaded_ids,
+        override_model_id=model_id,
+    )
+
+    relevant_delivery: set[str] = set()
+    sup = voice_val.get("supported_tags") or {}
+    if isinstance(sup, dict):
+        for tag in sup.get("delivery") or []:
+            if isinstance(tag, str):
+                relevant_delivery.add(tag)
+    for cm in voice_val.get("compatible_models") or []:
+        if isinstance(cm, dict):
+            cm_sup = cm.get("supported_tags") or {}
+            if isinstance(cm_sup, dict):
+                for tag in cm_sup.get("delivery") or []:
+                    if isinstance(tag, str):
+                        relevant_delivery.add(tag)
+
+    delivery_instructions: dict[str, str] = {}
+    for tag in sorted(relevant_delivery):
+        inst = delivery_tag_to_instruction(tag)
+        if inst:
+            delivery_instructions[tag] = inst
+
+    voice_id_for_call = voice_val.get("scoped_id") or voice_val.get("id") or ""
+    voice_name = voice_val.get("name") or ""
+    expr = voice_val.get("expression_support") or {}
+    sounds_len = len(sup.get("sounds") or []) if isinstance(sup, dict) else 0
+    delivery_len = len(sup.get("delivery") or []) if isinstance(sup, dict) else 0
+    supports_emo = bool(expr.get("supports_emotion_tone")) if isinstance(expr, dict) else False
+    style_mode = str(expr.get("style_prompt_mode") or "none") if isinstance(expr, dict) else "none"
+
+    caps_parts = ["[pause Xs]"]
+    if sounds_len > 0:
+        caps_parts.append(f"{sounds_len} sound tag(s)")
+    if delivery_len > 0:
+        caps_parts.append(f"{delivery_len} delivery tag(s)")
+    if supports_emo:
+        caps_parts.append("emotion presets")
+    if style_mode == "structured_omnivoice":
+        caps_parts.append("structured OmniVoice style_prompt")
+    elif style_mode == "freeform":
+        caps_parts.append("freeform style_prompt")
+
+    return {
+        "voice": voice_val,
+        "delivery_instructions": delivery_instructions,
+        "usage_hint": (
+            f"Pass voice='{voice_id_for_call}' ({voice_name}). "
+            f"Supported controls: {', '.join(caps_parts)}."
+        ),
+    }
 
 
 async def collect_installed_preset_voices(

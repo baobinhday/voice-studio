@@ -45,7 +45,7 @@ from ..hf.catalog import (
     resolve_install_plan,
     summarize_hardware,
 )
-from ..media.text_processor import resolve_model_supported_tags
+from ..media.text_processor import resolve_model_expression_support, resolve_model_supported_tags
 from ..hf.downloader import (
     SecurityApprovalRequiredError,
     install_bundle_job,
@@ -714,14 +714,39 @@ async def list_model_voices(model_id: str, request: Request) -> dict[str, object
         await session.commit()
 
     invalidate_preset_sync_cache(state, record.id)
+    registry = load_driver_registry(state.settings)
+    driver_emotions = (
+        list(registry[record.driver_id].manifest.capabilities.emotions)
+        if record.driver_id in registry
+        else []
+    )
+    supported_tags = resolve_model_supported_tags(
+        repo_id=record.hf_repo_id,
+        driver_id=record.driver_id,
+        task_type=record.task_type,
+        driver_emotions=driver_emotions,
+    )
+    expression_support = resolve_model_expression_support(
+        repo_id=record.hf_repo_id,
+        driver_id=record.driver_id,
+        task_type=record.task_type,
+        is_cloned_voice=False,
+    )
     serialized = [
-        serialize_model_preset_item(row, model=record, settings=state.settings) for row in synced
+        {
+            **serialize_model_preset_item(row, model=record, settings=state.settings),
+            "supported_tags": supported_tags,
+            "expression_support": expression_support,
+        }
+        for row in synced
     ]
     return {
         "model_id": record.id,
         "hf_repo_id": record.hf_repo_id,
         "driver_id": record.driver_id,
         "source": source,
+        "supported_tags": supported_tags,
+        "expression_support": expression_support,
         "voices": serialized,
     }
 
@@ -833,20 +858,8 @@ async def preview_model_preset_voice(
                 "audio_url": f"/api/v1/models/{record.id}/voices/bundled?voice_id={quote(raw_vid, safe='')}",
                 "cached": True,
                 "duration_sec": round(get_wav_duration_sec(bundled), 3),
+                "sample_text": None,
             }
-
-    cache_key = voice_preview_cache_key(record.hf_repo_id, "__default__" if is_default_voice else raw_vid)
-    cache_dir = voice_preview_cache_dir(state.settings)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"{cache_key}.wav"
-    audio_url = f"/api/v1/models/voice-previews/{cache_key}"
-
-    if cache_path.is_file() and cache_path.stat().st_size > 44:
-        return {
-            "audio_url": audio_url,
-            "cached": True,
-            "duration_sec": round(get_wav_duration_sec(cache_path), 3),
-        }
 
     resolved_lang = (payload.language or "").strip().lower().split("-", 1)[0]
     if not resolved_lang:
@@ -876,6 +889,21 @@ async def preview_model_preset_voice(
         resolved_lang,
         _VOICE_PREVIEW_SAMPLE_TEXTS["en"],
     )
+
+    cache_key = voice_preview_cache_key(record.hf_repo_id, "__default__" if is_default_voice else raw_vid)
+    cache_dir = voice_preview_cache_dir(state.settings)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"{cache_key}.wav"
+    audio_url = f"/api/v1/models/voice-previews/{cache_key}"
+
+    if cache_path.is_file() and cache_path.stat().st_size > 44:
+        return {
+            "audio_url": audio_url,
+            "cached": True,
+            "duration_sec": round(get_wav_duration_sec(cache_path), 3),
+            "sample_text": sample_text,
+        }
+
     tmp_path = cache_dir / f".tmp_{cache_key}_{uuid4().hex[:8]}.wav"
 
     try:
@@ -906,6 +934,7 @@ async def preview_model_preset_voice(
         "audio_url": audio_url,
         "cached": False,
         "duration_sec": res["duration_sec"],
+        "sample_text": sample_text,
     }
 
 

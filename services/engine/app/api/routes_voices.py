@@ -18,6 +18,7 @@ from sqlalchemy import select
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
 from ..core.model_voices import (
     apply_preset_voice_patch,
+    build_voice_detail_payload,
     list_voice_profiles_from_db,
     serialize_voice_profile,
     validate_voice_meta_fields,
@@ -125,6 +126,23 @@ async def list_voices(
         "voices": voices,
         "preset_voices": [v for v in voices if v.get("type") == "preset"],
     }
+
+
+@router.get("/voices/{voice_id}")
+async def get_voice(
+    voice_id: str,
+    request: Request,
+    model_id: str | None = Query(default=None),
+) -> dict[str, object]:
+    """Return enriched voice metadata, supported_tags, expression_support, and delivery_instructions."""
+    detail = await build_voice_detail_payload(
+        request.app.state,
+        voice_id,
+        model_id=model_id,
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Voice '{voice_id}' not found")
+    return detail
 
 
 @router.post("/voices")

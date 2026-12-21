@@ -186,6 +186,8 @@ def resolve_model_native_inline_tags(
         return list(_COSYVOICE_NATIVE_TAGS)
     if driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo):
         return list(_OMNIVOICE_NATIVE_TAGS)
+    if driver == "kokoro" or "kokoro" in repo:
+        return []
     if driver == "vieneu-tts":
         return list(_VIENEU_NATIVE_TAGS)
     return list(driver_emotions or [])
@@ -244,6 +246,8 @@ def resolve_model_supported_tags(
             "pause": pause,
             "syntax": "brackets_and_structured_instruct",
         }
+    if driver == "kokoro" or "kokoro" in repo:
+        return {"sounds": [], "delivery": [], "pause": pause, "syntax": "pause_only"}
     if driver == "vieneu-tts":
         return {
             "sounds": list(_VIENEU_SOUND_CANONICAL),
@@ -269,6 +273,69 @@ def resolve_model_supported_tags(
         "delivery": delivery,
         "pause": pause,
         "syntax": "brackets" if (sounds or delivery) else "pause_only",
+    }
+
+
+CANONICAL_EMOTION_PRESETS: tuple[str, ...] = (
+    "neutral",
+    "happy",
+    "warm",
+    "serious",
+    "story",
+    "energetic",
+)
+
+OMNIVOICE_STRUCTURED_STYLE_HINT = (
+    "Comma-separated attributes: gender (male, female), age (child, teenager, young adult, "
+    "middle-aged, elderly), pitch (very low pitch, low pitch, moderate pitch, high pitch, "
+    "very high pitch), style (whisper), English accents (e.g. british accent), or Chinese dialects."
+)
+
+
+def resolve_model_expression_support(
+    repo_id: str,
+    driver_id: str,
+    task_type: str,
+    is_cloned_voice: bool = False,
+) -> dict[str, object]:
+    """Resolve emotion/tone and style-prompt capabilities for a TTS model and voice kind."""
+    if (task_type or "").lower() != "tts":
+        return {
+            "supports_emotion_tone": False,
+            "emotion_presets": [],
+            "supports_style_prompt": False,
+            "style_prompt_mode": "none",
+            "structured_style_hint": None,
+        }
+
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    is_qwen3 = driver == "qwen3-tts" or "qwen3-tts" in repo
+    is_voxcpm = driver == "voxcpm" or (driver == "mlx-audio" and "voxcpm" in repo)
+    is_omni = is_omnivoice_model(repo_id, driver_id)
+    freeform_delivery = supports_delivery_instruct(repo_id, driver_id) and not (
+        is_qwen3 and is_cloned_voice
+    )
+
+    if freeform_delivery or is_voxcpm:
+        supports_style_prompt = True
+        style_prompt_mode = "freeform"
+        structured_style_hint: str | None = None
+    elif is_omni and not is_cloned_voice:
+        supports_style_prompt = True
+        style_prompt_mode = "structured_omnivoice"
+        structured_style_hint = OMNIVOICE_STRUCTURED_STYLE_HINT
+    else:
+        supports_style_prompt = False
+        style_prompt_mode = "none"
+        structured_style_hint = None
+
+    return {
+        "supports_emotion_tone": freeform_delivery,
+        "emotion_presets": list(CANONICAL_EMOTION_PRESETS) if freeform_delivery else [],
+        "supports_style_prompt": supports_style_prompt,
+        "style_prompt_mode": style_prompt_mode,
+        "structured_style_hint": structured_style_hint,
     }
 
 

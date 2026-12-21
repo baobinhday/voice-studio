@@ -22,7 +22,7 @@ use crate::hf::catalog::{
 use crate::inference::{
     SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
 };
-use crate::media::{resolve_model_supported_tags, wav_meta};
+use crate::media::{resolve_model_expression_support, resolve_model_supported_tags, wav_meta};
 use crate::model_voices::{
     cleanup_model_preview_cache, discover_model_voices, find_bundled_voice_sample,
     is_valid_preview_cache_key, is_vietnamese_model_hint, percent_encode_query,
@@ -280,15 +280,41 @@ async fn list_model_voices(
     let cfg = state.settings.read().await.clone();
     let (source, synced) =
         sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await?;
+    let registry = load_driver_registry(&cfg);
+    let driver_emotions: Vec<String> = registry
+        .get(&model.driver_id)
+        .map(|d| d.manifest.capabilities.emotions.clone())
+        .unwrap_or_default();
+    let supported_tags = resolve_model_supported_tags(
+        &model.hf_repo_id,
+        &model.driver_id,
+        &model.task_type,
+        &driver_emotions,
+    );
+    let expression_support = resolve_model_expression_support(
+        &model.hf_repo_id,
+        &model.driver_id,
+        &model.task_type,
+        false,
+    );
     let voices: Vec<Value> = synced
         .iter()
-        .map(|row| serialize_model_preset_item(row, &model, &cfg))
+        .map(|row| {
+            let mut item = serialize_model_preset_item(row, &model, &cfg);
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("supported_tags".to_string(), json!(supported_tags));
+                obj.insert("expression_support".to_string(), json!(expression_support));
+            }
+            item
+        })
         .collect();
     Ok(Json(json!({
         "model_id": model.id,
         "hf_repo_id": model.hf_repo_id,
         "driver_id": model.driver_id,
         "source": source,
+        "supported_tags": supported_tags,
+        "expression_support": expression_support,
         "voices": voices,
     })))
 }
@@ -451,22 +477,7 @@ async fn preview_model_preset_voice(
             "audio_url": format!("/api/v1/models/{}/voices/bundled?voice_id={encoded}", model.id),
             "cached": true,
             "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
-        })));
-    }
-
-    let key_vid = if is_default_voice { "__default__" } else { &raw_vid };
-    let cache_key = voice_preview_cache_key(&model.hf_repo_id, Some(key_vid));
-    let cache_dir = voice_preview_cache_dir(&cfg);
-    fs::create_dir_all(&cache_dir)?;
-    let cache_path = cache_dir.join(format!("{cache_key}.wav"));
-    let audio_url = format!("/api/v1/models/voice-previews/{cache_key}");
-
-    if cache_path.is_file() && fs::metadata(&cache_path).is_ok_and(|m| m.len() > 44) {
-        let duration_sec = wav_meta(&cache_path).map(|(_, d)| d).unwrap_or(0.0);
-        return Ok(Json(json!({
-            "audio_url": audio_url,
-            "cached": true,
-            "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
+            "sample_text": Value::Null,
         })));
     }
 
@@ -502,8 +513,26 @@ async fn preview_model_preset_voice(
         }
         .to_string();
     }
-
     let sample_text = preview_sample_text(&resolved_lang).to_string();
+
+    let key_vid = if is_default_voice { "__default__" } else { &raw_vid };
+    let cache_key = voice_preview_cache_key(&model.hf_repo_id, Some(key_vid));
+    let cache_dir = voice_preview_cache_dir(&cfg);
+    fs::create_dir_all(&cache_dir)?;
+    let cache_path = cache_dir.join(format!("{cache_key}.wav"));
+    let audio_url = format!("/api/v1/models/voice-previews/{cache_key}");
+
+    if cache_path.is_file() && fs::metadata(&cache_path).is_ok_and(|m| m.len() > 44) {
+        let duration_sec = wav_meta(&cache_path).map(|(_, d)| d).unwrap_or(0.0);
+        return Ok(Json(json!({
+            "audio_url": audio_url,
+            "cached": true,
+            "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
+            "sample_text": sample_text,
+        })));
+    }
+
+    let sample_text_for_resp = sample_text.clone();
     let tmp_path = cache_dir.join(format!(
         ".tmp_{cache_key}_{}.wav",
         &Uuid::new_v4().simple().to_string()[..8]
@@ -571,6 +600,7 @@ async fn preview_model_preset_voice(
         "audio_url": audio_url,
         "cached": false,
         "duration_sec": duration_sec,
+        "sample_text": sample_text_for_resp,
     })))
 }
 

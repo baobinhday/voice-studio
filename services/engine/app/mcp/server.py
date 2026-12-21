@@ -14,7 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
 from ..core.inference import run_stt_pipeline, run_tts_pipeline
-from ..core.model_voices import list_voice_profiles_from_db
+from ..core.model_voices import build_voice_detail_payload, list_voice_profiles_from_db
 from ..core.production import (
     AudiobookChapter,
     DialogueLine,
@@ -191,7 +191,7 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         voice_type: str = "all",
         include_presets: bool = True,
     ) -> dict[str, Any]:
-        """List saved cloned voices and built-in preset voices stored in voice_profiles."""
+        """List saved cloned voices and built-in model preset voices with full metadata (gender, age, accent, style, language, description), supported_tags, expression_support, and compatible_models (for cloned voices)."""
         state = app_getter().state
         effective_type = "cloned" if not include_presets else (
             voice_type if voice_type in {"all", "cloned", "preset"} else "all"
@@ -210,6 +210,15 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
             "cloned_count": len(cloned_voices),
             "preset_count": len(preset_voices),
         }
+
+    @mcp.tool()
+    async def get_voice(voice: str, model_id: str | None = None) -> dict[str, Any]:
+        """Inspect a single voice by UUID, display name (e.g. 'Heart', 'Bình'), preset_voice_id (e.g. 'af_heart'), or 'preset:...'. Returns full attributes, supported_tags, expression_support, delivery_instructions, compatible_models (for cloned voices), and usage_hint."""
+        state = app_getter().state
+        detail = await build_voice_detail_payload(state, voice, model_id=model_id)
+        if detail is None:
+            raise ValueError(f"Voice '{voice}' not found")
+        return detail
 
     @mcp.tool()
     async def clone_voice(
@@ -274,7 +283,7 @@ def create_mcp_server(app_getter: Callable[[], FastAPI]) -> MCPServer:
         emotion: str | None = None,
         style_prompt: str | None = None,
     ) -> dict[str, Any]:
-        """Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions (check list_models or list_expression_tags for per-model support)."""
+        """Synthesize text with [pause Xs] and canonical Sounds/Delivery [tag] expressions. Inspect voices with list_voices or get_voice first to see exact per-voice supported_tags, expression_support, accent, and style before annotating dialogue."""
         extra: dict[str, Any] = {}
         if emotion and emotion.strip():
             extra["emotion"] = emotion.strip()

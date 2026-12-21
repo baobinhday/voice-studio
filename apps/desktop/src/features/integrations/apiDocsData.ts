@@ -427,14 +427,28 @@ export const API_GROUPS: ApiGroupDoc[] = [
         path: "/api/v1/voices",
         titleEn: "List Voice Profiles & Presets",
         titleVi: "Danh sách giọng đã lưu & giọng mẫu",
-        descEn: "Queries `voice_profiles` for both cloned voices and installed TTS model preset voices (`type=all` by default).",
-        descVi: "Truy vấn bảng `voice_profiles` trả về cả giọng nhân bản lẫn giọng mẫu của các TTS model đang cài (`type=all` mặc định).",
+        descEn: "Queries `voice_profiles` for both cloned voices and installed TTS model preset voices (`type=all` by default), enriched with gender, age, accent, style, supported_tags, expression_support, and compatible_models (for cloned voices).",
+        descVi: "Truy vấn bảng `voice_profiles` trả về cả giọng nhân bản lẫn giọng mẫu của các TTS model đang cài (`type=all` mặc định), kèm đầy đủ gender, age, accent, style, supported_tags, expression_support và compatible_models (cho giọng clone).",
         params: [
           { name: "type", type: "string", descEn: "all (default), cloned, or preset", descVi: "all (mặc định), cloned hoặc preset" },
           { name: "model_id", type: "string", descEn: "Optional TTS model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
           { name: "favorite", type: "boolean", descEn: "Filter by favorite voices (true/false)", descVi: "Lọc theo giọng yêu thích (true/false)" },
         ],
         buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/voices"),
+      },
+      {
+        id: "get-voice",
+        method: "GET",
+        path: "/api/v1/voices/{voice_id}",
+        titleEn: "Get Voice Details & Expression Support",
+        titleVi: "Chi tiết giọng đọc & khả năng hỗ trợ ngữ điệu",
+        descEn: "Lookup any voice by UUID, display name (e.g. `Heart`), `preset_voice_id` (e.g. `af_heart`), or `preset:...`. Returns full attributes, `supported_tags`, `expression_support`, `delivery_instructions`, `compatible_models` (for cloned voices), and `usage_hint`.",
+        descVi: "Tra cứu một giọng theo UUID, tên hiển thị (VD: `Heart`), `preset_voice_id` (VD: `af_heart`) hoặc `preset:...`. Trả về đầy đủ thuộc tính, `supported_tags`, `expression_support`, `delivery_instructions`, `compatible_models` và `usage_hint`.",
+        params: [
+          { name: "voice_id", type: "string", required: true, descEn: "Voice UUID, name, preset_voice_id, or preset:...", descVi: "UUID, tên giọng, preset_voice_id hoặc preset:..." },
+          { name: "model_id", type: "string", descEn: "Optional target TTS model for cloned voices", descVi: "Tùy chọn model TTS đích cho giọng clone" },
+        ],
+        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/voices/Heart"),
       },
       {
         id: "create-voice",
@@ -730,8 +744,14 @@ export const MCP_TOOLS_REFERENCE: McpToolDoc[] = [
   {
     name: "list_voices",
     params: "(model_id?, voice_type?, include_presets?)",
-    descEn: "List cloned and built-in model preset voice profiles from the unified voice_profiles table.",
-    descVi: "Xem toàn bộ hồ sơ giọng nhân bản và giọng mẫu của các TTS model đang cài trong bảng voice_profiles.",
+    descEn: "List cloned and model preset voice profiles with gender, age, accent, style, supported_tags, expression_support, and compatible_models (for cloned voices).",
+    descVi: "Xem toàn bộ hồ sơ giọng nhân bản và giọng mẫu kèm giới tính, độ tuổi, vùng miền, phong cách, supported_tags, expression_support và compatible_models.",
+  },
+  {
+    name: "get_voice",
+    params: "(voice, model_id?)",
+    descEn: "Inspect a single voice by UUID, name (e.g. 'Heart'), preset_voice_id ('af_heart'), or 'preset:...'. Returns full metadata, supported_tags, expression_support, delivery_instructions, compatible_models, and usage_hint.",
+    descVi: "Tra cứu chi tiết 1 giọng theo UUID, tên (VD: 'Heart'), preset_voice_id ('af_heart') hoặc 'preset:...', kèm đầy đủ thuộc tính, supported_tags, expression_support, delivery_instructions và usage_hint.",
   },
   {
     name: "clone_voice",
