@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "native-worker-g2p"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "libloading 0.9.1",
  "thiserror",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "native-worker-rpc"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "hound",
  "libc",
@@ -1085,7 +1085,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vs-worker-gguf"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "llama-cpp-2",
  "native-worker-g2p",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "vs-worker-onnx"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "native-worker-g2p",
  "native-worker-rpc",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "vs-worker-whisper"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "native-worker-rpc",
  "serde_json",
