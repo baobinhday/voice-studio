@@ -16,8 +16,8 @@ use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::hf::catalog::{
-    find_bundle, get_compatible_catalog, repo_id_variants, resolve_feature_readiness,
-    resolve_install_plan, summarize_hardware,
+    detect_native_runtime_hint, find_bundle, get_compatible_catalog, repo_id_variants,
+    resolve_feature_readiness, resolve_install_plan, summarize_hardware,
 };
 use crate::hf::downloader::{
     ResumeSpec, install_bundle_job, install_hf_model_job, sync_local_hf_cache_report,
@@ -318,6 +318,7 @@ fn sort_catalog_items(items: &mut [Value], sort: &str) {
         let downloads = v.get("downloads").and_then(Value::as_u64).unwrap_or(0);
         let usage = v.get("usage_count").and_then(Value::as_u64).unwrap_or(0);
         let installed = u8::from(!v.get("installed").and_then(Value::as_bool).unwrap_or(false));
+        let native = u8::from(!v.get("native_supported").and_then(Value::as_bool).unwrap_or(false));
         let featured = u8::from(!v.get("featured").and_then(Value::as_bool).unwrap_or(false));
         let tier = tier_sort_rank(
             v.get("compatibility")
@@ -333,7 +334,12 @@ fn sort_catalog_items(items: &mut [Value], sort: &str) {
             "downloads" => (Reverse(downloads), featured as u64, tier as u64, ram),
             "usage" => (Reverse(usage), installed as u64, downloads ^ u64::MAX, tier as u64),
             "ram" => (Reverse(0), ram, tier as u64, downloads ^ u64::MAX),
-            _ => (Reverse(0), featured as u64, tier as u64, downloads ^ u64::MAX),
+            _ => (
+                Reverse(0),
+                ((native as u64) << 16) | ((featured as u64) << 8) | (tier as u64),
+                downloads ^ u64::MAX,
+                ram,
+            ),
         }
     });
 }
@@ -348,6 +354,19 @@ fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let rec_driver = obj
+            .get("recommended_driver")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let tags: Vec<String> = obj
+            .get("tags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let native_runtime = detect_native_runtime_hint(&repo_id, rec_driver, &tags);
         let mut candidates: Vec<String> = repo_id_variants(&repo_id).into_iter().collect();
         if let Some(aliases) = obj.get("aliases").and_then(Value::as_array) {
             for a in aliases {
@@ -366,6 +385,8 @@ fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String
             "loaded".to_string(),
             json!(matched.is_some_and(|(_, loaded)| *loaded)),
         );
+        obj.insert("native_supported".to_string(), json!(native_runtime.is_some()));
+        obj.insert("native_runtime".to_string(), json!(native_runtime));
     }
     items
 }

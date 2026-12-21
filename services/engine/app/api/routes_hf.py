@@ -36,6 +36,7 @@ from ..hf.catalog import (
     CatalogTaskFilter,
     ModelTaskType,
     compute_model_dependents,
+    detect_native_runtime_hint,
     get_compatible_catalog,
     get_model_capabilities,
     get_model_estimated_ram_bytes,
@@ -59,6 +60,10 @@ from ..workers.manager import (
     acquire_driver_worker,
     load_driver_registry,
     resolve_native_binary_for_driver,
+)
+from ..workers.runtimes import (
+    detect_local_model_format,
+    is_format_compatible_with_native_binary,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -233,21 +238,22 @@ async def hf_catalog(
         item["likes"] = likes
         item["usage_count"] = sum(usage_map.get(c, 0) for c in candidates)
 
-    def _sort_key(it: dict[str, Any]) -> tuple[int, int, int, int]:
+    def _sort_key(it: dict[str, Any]) -> tuple[int, int, int, int, int]:
         downloads = int(it.get("downloads") or 0)
         usage = int(it.get("usage_count") or 0)
         installed_rank = 0 if it.get("installed") else 1
+        native_rank = 0 if it.get("native_supported") else 1
         feat_rank = 0 if it.get("featured") else 1
         compat = it.get("compatibility") or {}
         tier = _tier_sort_rank(str(compat.get("tier") or ""))
         ram = int(it.get("estimated_ram_bytes") or 0)
         if sort == "downloads":
-            return (-downloads, feat_rank, tier, ram)
+            return (-downloads, feat_rank, tier, ram, native_rank)
         if sort == "usage":
-            return (-usage, installed_rank, -downloads, tier)
+            return (-usage, installed_rank, -downloads, tier, native_rank)
         if sort == "ram":
-            return (ram, tier, -downloads, feat_rank)
-        return (feat_rank, tier, -downloads, ram)
+            return (ram, tier, -downloads, feat_rank, native_rank)
+        return (native_rank, feat_rank, tier, -downloads, ram)
 
     annotated.sort(key=_sort_key)
     return {
@@ -294,8 +300,17 @@ async def hf_search(
             smooth_only,
         )
         installed_map = await _installed_repo_map(request)
+        annotated_search = _annotate_installed(result["items"], installed_map)
+        for s_item in annotated_search:
+            nat = detect_native_runtime_hint(
+                str(s_item.get("repo_id") or ""),
+                str(s_item.get("recommended_driver") or ""),
+                list(s_item.get("tags") or []),
+            )
+            s_item["native_supported"] = nat is not None
+            s_item["native_runtime"] = nat
         return {
-            "items": _annotate_installed(result["items"], installed_map),
+            "items": annotated_search,
             "filtered_out_count": result["filtered_out_count"],
             "hardware": summarize_hardware(state.hardware),
         }
@@ -602,8 +617,33 @@ async def list_models(request: Request) -> dict[str, object]:
             .all()
         )
 
-    return {
-        "models": [
+    def _resolve_installed_native(m: ModelRecord) -> str | None:
+        spec = registry.get(m.driver_id)
+        native_bin = getattr(spec.manifest, "native_binary", None) if spec is not None else None
+        if not native_bin:
+            return None
+        local_path = Path(m.local_path)
+        if local_path.exists():
+            fmt = detect_local_model_format(local_path)
+            if not is_format_compatible_with_native_binary(native_bin, fmt):
+                return None
+            stem = Path(native_bin).name.removesuffix(".exe")
+            if stem == "vs-worker-onnx":
+                return "onnx"
+            if stem == "vs-worker-gguf":
+                return "gguf"
+            if stem == "vs-worker-whisper":
+                return "whisper"
+        return detect_native_runtime_hint(m.hf_repo_id, m.driver_id, [])
+
+    models_out: list[dict[str, object]] = []
+    for m in rows:
+        nat_rt = _resolve_installed_native(m)
+        slot_rt = next(
+            (slot.get("runtime") for slot in pool_slots.values() if slot.get("model_id") == m.id),
+            None,
+        )
+        models_out.append(
             {
                 "id": m.id,
                 "hf_repo_id": m.hf_repo_id,
@@ -615,6 +655,9 @@ async def list_models(request: Request) -> dict[str, object]:
                 "trust_remote_code_approved": m.trust_remote_code_approved,
                 "status": m.status,
                 "loaded": m.id in loaded_ids,
+                "runtime": slot_rt or ("native" if nat_rt is not None else "python"),
+                "native_supported": nat_rt is not None,
+                "native_runtime": nat_rt,
                 "estimated_ram_bytes": get_model_estimated_ram_bytes(m.hf_repo_id, m.size_bytes),
                 "capabilities": sorted(
                     get_model_capabilities(
@@ -649,9 +692,8 @@ async def list_models(request: Request) -> dict[str, object]:
                 ),
                 "dependents": compute_model_dependents(m, rows, registry),
             }
-            for m in rows
-        ]
-    }
+        )
+    return {"models": models_out}
 
 
 _VOICE_PREVIEW_KEY_RE = re.compile(r"^[0-9a-f]{24}$")

@@ -111,6 +111,8 @@ export interface CatalogModelItem {
   estimated_disk_bytes: number;
   estimated_ram_bytes: number;
   featured: boolean;
+  native_supported?: boolean;
+  native_runtime?: "onnx" | "gguf" | "whisper" | null;
   github_url?: string | null;
   compatibility: ModelCompatibility;
   installed: boolean;
@@ -221,6 +223,9 @@ export interface InstalledModel {
   trust_remote_code_approved: boolean;
   status: string;
   loaded: boolean;
+  runtime?: "native" | "python" | null;
+  native_supported?: boolean;
+  native_runtime?: "onnx" | "gguf" | "whisper" | null;
   estimated_ram_bytes?: number;
   capabilities?: string[];
   requires_reference_audio?: boolean;
@@ -378,6 +383,16 @@ export interface HFSearchItem {
   installed?: boolean;
   installed_model_id?: string | null;
   loaded?: boolean;
+  native_supported?: boolean;
+  native_runtime?: "onnx" | "gguf" | "whisper" | null;
+}
+
+export function sortInstalledModels(models: InstalledModel[]): InstalledModel[] {
+  return [...models].sort((a, b) => {
+    const natA = a.native_supported ? 0 : 1;
+    const natB = b.native_supported ? 0 : 1;
+    return natA - natB;
+  });
 }
 
 export interface VoiceSample {

@@ -43,6 +43,7 @@ import {
   type DubTimingReportItem,
   formatBytes,
   type InstalledModel,
+  sortInstalledModels,
   isTauriRuntime,
   type ModelPresetVoice,
   type ModelVoicesResponse,
@@ -389,8 +390,8 @@ export function DubbingPage() {
   });
 
   const allModels = modelsQuery.data?.models ?? [];
-  const ttsModels = allModels.filter((m) => m.task_type === "tts");
-  const sttModels = allModels.filter((m) => m.task_type === "stt");
+  const ttsModels = sortInstalledModels(allModels.filter((m) => m.task_type === "tts"));
+  const sttModels = sortInstalledModels(allModels.filter((m) => m.task_type === "stt"));
   const activeModel =
     ttsModels.find((m) => m.id === selectedModelId) ??
     ttsModels.find((m) => m.loaded) ??
@@ -1645,7 +1646,14 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                     {ttsModels.map((m) => (
                       <ListBox.Item key={m.id} id={m.id} textValue={shortRepoName(m.hf_repo_id)}>
                         <div className="flex flex-col">
-                          <span className="text-sm font-medium">{shortRepoName(m.hf_repo_id)}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-medium">{shortRepoName(m.hf_repo_id)}</span>
+                            {m.native_supported && (
+                              <Chip size="sm" variant="soft" color="success" className="h-4 px-1.5 text-[10px]">
+                                {t("modelsNativeBadge")}
+                              </Chip>
+                            )}
+                          </div>
                           <Description className="text-[11px]">{m.hf_repo_id}</Description>
                         </div>
                         <ListBox.ItemIndicator />

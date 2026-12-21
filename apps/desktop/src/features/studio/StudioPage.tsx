@@ -42,6 +42,7 @@ import {
   type GenerationItem,
   type InstalledModel,
   type ModelVoicesResponse,
+  sortInstalledModels,
   useEngineUrlStore,
   useModelLoadStore,
   useTtsProgressStore,
@@ -170,7 +171,9 @@ export function StudioPage() {
     queryFn: () => apiFetch<{ generations: GenerationItem[] }>("/api/v1/generations"),
   });
 
-  const ttsModels = (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "tts");
+  const ttsModels = sortInstalledModels(
+    (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "tts"),
+  );
   const activeModel =
     ttsModels.find((m) => m.id === selectedModelId) ??
     ttsModels.find((m) => m.loaded) ??
@@ -642,7 +645,14 @@ export function StudioPage() {
                       {ttsModels.map((m) => (
                         <ListBox.Item key={m.id} id={m.id} textValue={shortRepoName(m.hf_repo_id)}>
                           <div className="flex flex-col">
-                            <span className="text-sm font-medium">{shortRepoName(m.hf_repo_id)}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-medium">{shortRepoName(m.hf_repo_id)}</span>
+                              {m.native_supported && (
+                                <Chip size="sm" variant="soft" color="success" className="h-4 px-1.5 text-[10px]">
+                                  {t("modelsNativeBadge")}
+                                </Chip>
+                              )}
+                            </div>
                             <Description className="text-[11px]">{m.hf_repo_id}</Description>
                           </div>
                           <ListBox.ItemIndicator />

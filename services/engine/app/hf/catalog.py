@@ -119,7 +119,7 @@ CURATED_CATALOG: list[CatalogModelEntry] = [
         estimated_disk_bytes=800 * MIB,
         estimated_ram_bytes=int(1.8 * GIB),
         featured=True,
-        tags=["text-to-speech", "gguf"],
+        tags=["text-to-speech"],
         github_url="https://github.com/pnnbao97/VieNeu-TTS",
     ),
     CatalogModelEntry(
@@ -848,6 +848,28 @@ def _pipeline_tag_for_task(task: ModelTaskType) -> str:
     return "audio-to-audio"
 
 
+def detect_native_runtime_hint(
+    repo_id: str,
+    driver_id: str,
+    tags: list[str] | tuple[str, ...] | None = None,
+) -> str | None:
+    """Return Native Rust runtime kind ('onnx', 'gguf', or 'whisper') when eligible."""
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    tag_set = {t.lower() for t in (tags or ())}
+    if driver == "kokoro" and ("onnx" in repo or "onnx" in tag_set):
+        return "onnx"
+    if driver == "zerotts":
+        return "onnx"
+    if driver == "vieneu-tts" and "gguf" in repo:
+        return "gguf"
+    if driver == "faster-whisper" and (
+        "whisper.cpp" in repo or "ggml" in repo or "ggml" in tag_set
+    ):
+        return "whisper"
+    return None
+
+
 def get_compatible_catalog(
     hardware: HardwareProfile,
     task: CatalogTaskFilter | None = None,
@@ -886,6 +908,9 @@ def get_compatible_catalog(
         if smooth_only and not compat.smooth:
             continue
 
+        native_runtime = detect_native_runtime_hint(
+            entry.repo_id, entry.recommended_driver, entry.tags
+        )
         items.append(
             {
                 "repo_id": entry.repo_id,
@@ -901,6 +926,8 @@ def get_compatible_catalog(
                 "estimated_disk_bytes": entry.estimated_disk_bytes,
                 "estimated_ram_bytes": entry.estimated_ram_bytes,
                 "featured": entry.featured,
+                "native_supported": native_runtime is not None,
+                "native_runtime": native_runtime,
                 "github_url": entry.github_url,
                 "compatibility": compat.model_dump(),
             }
@@ -908,6 +935,7 @@ def get_compatible_catalog(
 
     items.sort(
         key=lambda item: (
+            0 if item["native_supported"] else 1,
             0 if item["featured"] else 1,
             tier_order.get(str(item["compatibility"]["tier"]), 9),
             int(item["estimated_ram_bytes"]),

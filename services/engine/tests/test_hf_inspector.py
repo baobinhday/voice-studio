@@ -1357,6 +1357,40 @@ async def test_ensure_env_installs_sdk_non_editable(
     assert "-e" not in pip_cmds[0]
 
 
+def test_detect_native_runtime_hint_and_catalog_priority() -> None:
+    from app.hf.catalog import detect_native_runtime_hint
+
+    assert (
+        detect_native_runtime_hint("onnx-community/Kokoro-82M-v1.0-ONNX", "kokoro", ["onnx"])
+        == "onnx"
+    )
+    assert detect_native_runtime_hint("zeroweight-ai/ZeroTTS", "zerotts", ["onnx"]) == "onnx"
+    assert (
+        detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf", "vieneu-tts", [])
+        == "gguf"
+    )
+    assert (
+        detect_native_runtime_hint("ggerganov/whisper.cpp", "faster-whisper", ["ggml"])
+        == "whisper"
+    )
+    assert (
+        detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", ["text-to-speech"])
+        is None
+    )
+    assert detect_native_runtime_hint("hexgrad/Kokoro-82M", "kokoro", []) is None
+    assert detect_native_runtime_hint("k2-fsa/OmniVoice", "omnivoice", []) is None
+    assert (
+        detect_native_runtime_hint("Systran/faster-whisper-small", "faster-whisper", []) is None
+    )
+
+    items = get_compatible_catalog(_mac_hardware())
+    assert items
+    assert items[0]["native_supported"] is True
+    first_non_native = next(i for i, it in enumerate(items) if not it["native_supported"])
+    assert all(it["native_supported"] is True for it in items[:first_non_native])
+    assert all(it["native_supported"] is False for it in items[first_non_native:])
+
+
 
 
 

@@ -299,7 +299,14 @@ export function DubQueuePanel({
                           const shortName = shortRepoName(m.hf_repo_id);
                           return (
                             <ListBox.Item key={m.id} id={m.id} textValue={shortName}>
-                              {shortName}
+                              <div className="flex items-center gap-1.5">
+                                <span>{shortName}</span>
+                                {m.native_supported && (
+                                  <Chip size="sm" variant="soft" color="success" className="h-4 px-1.5 text-[10px]">
+                                    {t("modelsNativeBadge")}
+                                  </Chip>
+                                )}
+                              </div>
                               <ListBox.ItemIndicator />
                             </ListBox.Item>
                           );

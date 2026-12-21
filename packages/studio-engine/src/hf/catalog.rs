@@ -120,7 +120,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         required_accelerators: &[],
         hide_if_accelerators: &[],
         excluded_os: &[],
-        tags: &["text-to-speech", "gguf"],
+        tags: &["text-to-speech"],
         aliases: &[],
         github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
     },
@@ -1216,6 +1216,32 @@ fn tier_rank(tier: &str) -> u8 {
     }
 }
 
+/// Return the Native Rust runtime kind (`"onnx"`, `"gguf"`, or `"whisper"`) when the model
+/// runs directly via a compiled `vs-worker-*` binary without Python.
+#[must_use]
+pub fn detect_native_runtime_hint(
+    repo_id: &str,
+    driver_id: &str,
+    tags: &[String],
+) -> Option<&'static str> {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    let has_tag = |needle: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(needle));
+    if driver == "kokoro" && (repo.contains("onnx") || has_tag("onnx")) {
+        Some("onnx")
+    } else if driver == "zerotts" {
+        Some("onnx")
+    } else if driver == "vieneu-tts" && repo.contains("gguf") {
+        Some("gguf")
+    } else if driver == "faster-whisper"
+        && (repo.contains("whisper.cpp") || repo.contains("ggml") || has_tag("ggml"))
+    {
+        Some("whisper")
+    } else {
+        None
+    }
+}
+
 /// Filter and rank curated catalog entries compatible with host hardware.
 #[must_use]
 pub fn get_compatible_catalog(
@@ -1224,7 +1250,7 @@ pub fn get_compatible_catalog(
     smooth_only: bool,
 ) -> Vec<Value> {
     let accels: HashSet<String> = hw.accelerators.iter().map(|a| a.to_ascii_lowercase()).collect();
-    let mut rows: Vec<(u8, u8, u64, Value)> = Vec::new();
+    let mut rows: Vec<(u8, u8, u8, u64, Value)> = Vec::new();
 
     for entry in CURATED_CATALOG {
         match task {
@@ -1258,9 +1284,14 @@ pub fn get_compatible_catalog(
         if !compat.compatible || (smooth_only && !compat.smooth) {
             continue;
         }
+        let native_runtime =
+            detect_native_runtime_hint(entry.repo_id, entry.recommended_driver, &tags_owned);
+        let native_supported = native_runtime.is_some();
+        let native_rank = u8::from(!native_supported);
         let feat_rank = u8::from(!entry.featured);
         let t_rank = tier_rank(&compat.tier);
         rows.push((
+            native_rank,
             feat_rank,
             t_rank,
             entry.estimated_ram_bytes,
@@ -1278,13 +1309,15 @@ pub fn get_compatible_catalog(
                 "estimated_disk_bytes": entry.estimated_disk_bytes,
                 "estimated_ram_bytes": entry.estimated_ram_bytes,
                 "featured": entry.featured,
+                "native_supported": native_supported,
+                "native_runtime": native_runtime,
                 "github_url": entry.github_url,
                 "compatibility": compat,
             }),
         ));
     }
-    rows.sort_by_key(|(f, t, ram, _)| (*f, *t, *ram));
-    rows.into_iter().map(|(_, _, _, v)| v).collect()
+    rows.sort_by_key(|(n, f, t, ram, _)| (*n, *f, *t, *ram));
+    rows.into_iter().map(|(_, _, _, _, v)| v).collect()
 }
 
 /// Collect union of capability flags from catalog, driver manifest, and DB metadata JSON.
@@ -1662,4 +1695,87 @@ pub fn compute_model_dependents(
         }
     }
     json!({ "models": dep_models, "features": dep_features })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_native_runtime_hint, get_compatible_catalog};
+    use crate::hardware::HardwareProfile;
+
+    #[test]
+    fn detects_native_runtime_hint_accurately() {
+        let onnx_tags = vec!["text-to-speech".to_string(), "onnx".to_string()];
+        let ggml_tags = vec!["automatic-speech-recognition".to_string(), "ggml".to_string()];
+        let plain_tags = vec!["text-to-speech".to_string()];
+
+        assert_eq!(
+            detect_native_runtime_hint("onnx-community/Kokoro-82M-v1.0-ONNX", "kokoro", &onnx_tags),
+            Some("onnx")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("zeroweight-ai/ZeroTTS", "zerotts", &onnx_tags),
+            Some("onnx")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf", "vieneu-tts", &plain_tags),
+            Some("gguf")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("ggerganov/whisper.cpp", "faster-whisper", &ggml_tags),
+            Some("whisper")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", &plain_tags),
+            None
+        );
+        assert_eq!(
+            detect_native_runtime_hint("hexgrad/Kokoro-82M", "kokoro", &plain_tags),
+            None
+        );
+        assert_eq!(
+            detect_native_runtime_hint("k2-fsa/OmniVoice", "omnivoice", &plain_tags),
+            None
+        );
+        assert_eq!(
+            detect_native_runtime_hint("Systran/faster-whisper-small", "faster-whisper", &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn compatible_catalog_marks_and_prioritizes_native_models() {
+        let hw = HardwareProfile {
+            os: "macos".to_string(),
+            arch: "arm64".to_string(),
+            accelerators: vec!["mps".to_string(), "mlx".to_string(), "cpu".to_string()],
+            preferred_device: "mps".to_string(),
+            preferred_drivers: vec![
+                "mlx-audio".to_string(),
+                "onnxruntime".to_string(),
+                "llama-cpp".to_string(),
+                "transformers".to_string(),
+            ],
+            total_ram_bytes: 24 * 1024 * 1024 * 1024,
+            available_ram_bytes: 16 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let items = get_compatible_catalog(&hw, None, false);
+        assert!(!items.is_empty());
+        assert_eq!(items[0]["native_supported"], true);
+        let first_non_native = items
+            .iter()
+            .position(|it| it["native_supported"] == false)
+            .unwrap();
+        assert!(
+            items[..first_non_native]
+                .iter()
+                .all(|it| it["native_supported"] == true)
+        );
+        assert!(
+            items[first_non_native..]
+                .iter()
+                .all(|it| it["native_supported"] == false)
+        );
+    }
 }

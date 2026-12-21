@@ -367,6 +367,21 @@ function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilt
   });
 }
 
+function NativeBadge() {
+  const { t } = useT();
+  return (
+    <Tooltip delay={150}>
+      <Chip size="sm" variant="soft" color="success" className="shrink-0">
+        <Zap className="h-3 w-3" />
+        {t("modelsNativeBadge")}
+      </Chip>
+      <Tooltip.Content placement="top">
+        <p>{t("modelsNativeTooltip")}</p>
+      </Tooltip.Content>
+    </Tooltip>
+  );
+}
+
 export function ModelHubPage() {
   const { locale, t } = useT();
   const queryClient = useQueryClient();
@@ -379,6 +394,7 @@ export function ModelHubPage() {
   const [langFilter, setLangFilter] = useState<CatalogLanguageFilter>("all");
   const [sortBy, setSortBy] = useState<CatalogSortOption>("recommended");
   const [smoothOnly, setSmoothOnly] = useState(true);
+  const [nativeOnly, setNativeOnly] = useState(false);
   const [viewMode, setViewMode] = useState<ModelsViewMode>(readSavedViewMode);
   const [bundlePromptRepos, setBundlePromptRepos] = useState<{
     repoIds: string[];
@@ -757,7 +773,11 @@ export function ModelHubPage() {
     setSubmittedSearch(trimmedInput);
   }
 
-  const installedModels = modelsQuery.data?.models ?? [];
+  const installedModels = [...(modelsQuery.data?.models ?? [])].sort((a, b) => {
+    const loadDiff = (a.loaded ? 0 : 1) - (b.loaded ? 0 : 1);
+    if (loadDiff !== 0) return loadDiff;
+    return (a.native_supported ? 0 : 1) - (b.native_supported ? 0 : 1);
+  });
   const adaptersList = adaptersQuery.data?.adapters ?? [];
   const activeCount = installedModels.filter((m) => m.loaded).length;
   const downloads = Object.values(activeDownloads);
@@ -766,7 +786,11 @@ export function ModelHubPage() {
   const installedByRepo = new Map(installedModels.map((m) => [m.hf_repo_id.toLowerCase(), m]));
   const installedById = new Map(installedModels.map((m) => [m.id, m]));
   const filteredCatalogItems = [...catalogItems]
-    .filter((item) => matchesCatalogLanguage(item.languages, langFilter))
+    .filter(
+      (item) =>
+        matchesCatalogLanguage(item.languages, langFilter) &&
+        (!nativeOnly || Boolean(item.native_supported)),
+    )
     .sort((a, b) => {
       const dlA = a.downloads ?? 0;
       const dlB = b.downloads ?? 0;
@@ -774,6 +798,8 @@ export function ModelHubPage() {
       const useB = b.usage_count ?? 0;
       const instA = findInstalledModel(a.repo_id, a.aliases, a.installed_model_id) || a.installed ? 0 : 1;
       const instB = findInstalledModel(b.repo_id, b.aliases, b.installed_model_id) || b.installed ? 0 : 1;
+      const natA = a.native_supported ? 0 : 1;
+      const natB = b.native_supported ? 0 : 1;
       const featA = a.featured ? 0 : 1;
       const featB = b.featured ? 0 : 1;
       const tierA = tierSortRank(a.compatibility.tier);
@@ -789,9 +815,11 @@ export function ModelHubPage() {
       if (sortBy === "ram") {
         return ramA - ramB || tierA - tierB || dlB - dlA;
       }
-      return featA - featB || tierA - tierB || dlB - dlA || ramA - ramB;
+      return natA - natB || featA - featB || tierA - tierB || dlB - dlA || ramA - ramB;
     });
-  const searchItems = searchQuery.data?.items ?? [];
+  const searchItems = (searchQuery.data?.items ?? []).filter(
+    (item) => !nativeOnly || Boolean(item.native_supported),
+  );
   const catalogByRepo = new Map<string, CatalogModelItem>();
   for (const item of catalogItems) {
     catalogByRepo.set(item.repo_id.toLowerCase(), item);
@@ -1114,6 +1142,21 @@ export function ModelHubPage() {
 
                 <div className="flex shrink-0 items-center gap-2.5">
               <Tooltip delay={150}>
+                <Button
+                  size="sm"
+                  variant={nativeOnly ? "primary" : "secondary"}
+                  onPress={() => setNativeOnly((prev) => !prev)}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  {t("modelsNativeOnlyToggle")}
+                </Button>
+                <Tooltip.Content placement="top">
+                  <p>{t("modelsNativeTooltip")}</p>
+                </Tooltip.Content>
+              </Tooltip>
+
+              <Tooltip delay={150}>
                 <Switch
                   aria-label={t("modelsSmoothOnlyToggle")}
                   isSelected={smoothOnly}
@@ -1282,6 +1325,7 @@ export function ModelHubPage() {
                             <Chip size="sm" variant="soft" color="default">
                               {taskBadge}
                             </Chip>
+                            {item.native_supported && <NativeBadge />}
                             {item.estimated_ram_bytes ? (
                               <Chip size="sm" variant="soft" color="default">
                                 RAM ~{formatBytes(item.estimated_ram_bytes)}
@@ -1376,6 +1420,7 @@ export function ModelHubPage() {
                             <Chip size="sm" variant="soft" color="default">
                               {taskBadge}
                             </Chip>
+                            {item.native_supported && <NativeBadge />}
                             <Chip size="sm" variant="soft" color="default">
                               <Cpu className="h-3 w-3" />
                               {t("modelsDriverLabel")}: {item.recommended_driver}
@@ -1461,6 +1506,7 @@ export function ModelHubPage() {
                       setLangFilter("all");
                       setTaskFilter("all");
                       setSmoothOnly(false);
+                      setNativeOnly(false);
                     }}
                   >
                     {t("modelsResetFiltersBtn")}
@@ -1513,6 +1559,7 @@ export function ModelHubPage() {
                             <Chip size="sm" variant="soft" color="default">
                               {t(taskLabelKey(item.task_type))}
                             </Chip>
+                            {item.native_supported && <NativeBadge />}
                             <Chip size="sm" variant="soft" color="default">
                               {item.languages
                                 .slice(0, 3)
@@ -1634,6 +1681,7 @@ export function ModelHubPage() {
                             <Chip size="sm" variant="soft" color="default">
                               {t(taskLabelKey(item.task_type))}
                             </Chip>
+                            {item.native_supported && <NativeBadge />}
                             <Chip size="sm" variant="soft" color="default">
                               {item.languages
                                 .map((lang) => formatCatalogLang(lang, locale))
@@ -1843,6 +1891,7 @@ export function ModelHubPage() {
                           <Chip size="sm" variant="soft" color="default" className="uppercase">
                             {t(taskLabelKey(m.task_type))}
                           </Chip>
+                          {m.native_supported && <NativeBadge />}
                           <Chip size="sm" variant="soft" color="default">
                             <Cpu className="h-3 w-3" />
                             {m.driver_id}

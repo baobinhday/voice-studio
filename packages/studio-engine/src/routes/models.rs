@@ -1,6 +1,7 @@
 //! Installed model management and preset voice routes (`/api/v1/models`).
 
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -16,8 +17,8 @@ use uuid::Uuid;
 use crate::db::{NewVoiceProfile, VoiceProfilePatch};
 use crate::error::AppError;
 use crate::hf::catalog::{
-    compute_model_dependents, get_model_capabilities, get_model_estimated_ram_bytes,
-    get_model_requires_tasks,
+    compute_model_dependents, detect_native_runtime_hint, get_model_capabilities,
+    get_model_estimated_ram_bytes, get_model_requires_tasks,
 };
 use crate::inference::{
     SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
@@ -30,7 +31,9 @@ use crate::model_voices::{
     validate_voice_meta_fields, voice_preview_cache_dir, voice_preview_cache_key,
 };
 use crate::state::AppState;
-use crate::workers::load_driver_registry;
+use crate::workers::{
+    detect_local_model_format, is_format_compatible_with_native_binary, load_driver_registry,
+};
 
 /// Register installed model listing, loading, preset inspection/preview, and deletion routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -129,9 +132,39 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                     .find(|s| s.get("model_id").and_then(Value::as_str) == Some(&m.id))
             });
             let loaded = active_slot.is_some();
+            let native_runtime = registry
+                .get(&m.driver_id)
+                .and_then(|d| d.manifest.native_binary.as_deref())
+                .and_then(|bin| {
+                    let local_path = Path::new(&m.local_path);
+                    if local_path.exists() {
+                        let fmt = detect_local_model_format(local_path);
+                        if is_format_compatible_with_native_binary(bin, fmt) {
+                            let stem = Path::new(bin)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+                                .unwrap_or("");
+                            match stem {
+                                "vs-worker-onnx" => Some("onnx"),
+                                "vs-worker-gguf" => Some("gguf"),
+                                "vs-worker-whisper" => Some("whisper"),
+                                _ => detect_native_runtime_hint(&m.hf_repo_id, &m.driver_id, &[]),
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        detect_native_runtime_hint(&m.hf_repo_id, &m.driver_id, &[])
+                    }
+                });
+            let native_supported = native_runtime.is_some();
             let runtime = active_slot
                 .and_then(|s| s.get("runtime").and_then(Value::as_str))
-                .map(str::to_string);
+                .map(str::to_string)
+                .or_else(|| {
+                    Some(if native_supported { "native" } else { "python" }.to_string())
+                });
             let metadata: Value =
                 serde_json::from_str(&m.metadata_json).unwrap_or_else(|_| json!({}));
             let mut caps: Vec<String> =
@@ -171,6 +204,8 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 "created_at": m.created_at,
                 "loaded": loaded,
                 "runtime": runtime,
+                "native_supported": native_supported,
+                "native_runtime": native_runtime,
                 "estimated_ram_bytes": estimated_ram_bytes,
                 "capabilities": caps,
                 "requires_reference_audio": requires_reference_audio,

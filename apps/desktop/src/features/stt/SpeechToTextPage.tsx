@@ -37,6 +37,7 @@ import {
   apiFetch,
   formatBytes,
   type InstalledModel,
+  sortInstalledModels,
   isTauriRuntime,
   saveTextExport,
   type SttTranscribeResult,
@@ -116,7 +117,9 @@ export function SpeechToTextPage() {
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
   });
 
-  const sttModels = (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "stt");
+  const sttModels = sortInstalledModels(
+    (modelsQuery.data?.models ?? []).filter((m) => m.task_type === "stt"),
+  );
   const activeModel =
     sttModels.find((m) => m.id === selectedModelId) ??
     sttModels.find((m) => m.loaded) ??
@@ -357,7 +360,14 @@ export function SpeechToTextPage() {
                     <ListBox>
                       {sttModels.map((m) => (
                         <ListBox.Item key={m.id} id={m.id} textValue={shortRepoName(m.hf_repo_id)}>
-                          {shortRepoName(m.hf_repo_id)}
+                          <div className="flex items-center gap-1.5">
+                            <span>{shortRepoName(m.hf_repo_id)}</span>
+                            {m.native_supported && (
+                              <Chip size="sm" variant="soft" color="success" className="h-4 px-1.5 text-[10px]">
+                                {t("modelsNativeBadge")}
+                              </Chip>
+                            )}
+                          </div>
                           <ListBox.ItemIndicator />
                         </ListBox.Item>
                       ))}
@@ -788,7 +798,14 @@ export function SpeechToTextPage() {
                       </ListBox.Item>
                       {sttModels.map((m) => (
                         <ListBox.Item key={m.id} id={m.id} textValue={shortRepoName(m.hf_repo_id)}>
-                          {shortRepoName(m.hf_repo_id)}
+                          <div className="flex items-center gap-1.5">
+                            <span>{shortRepoName(m.hf_repo_id)}</span>
+                            {m.native_supported && (
+                              <Chip size="sm" variant="soft" color="success" className="h-4 px-1.5 text-[10px]">
+                                {t("modelsNativeBadge")}
+                              </Chip>
+                            )}
+                          </div>
                           <ListBox.ItemIndicator />
                         </ListBox.Item>
                       ))}

@@ -29,7 +29,11 @@ use tower::ServiceExt;
 
 async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = Settings::for_dirs(tmp.path().join("data"), tmp.path().join("hf"));
+    let mut cfg = Settings::for_dirs(tmp.path().join("data"), tmp.path().join("hf"));
+    let repo_drivers = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../services/engine/drivers");
+    if repo_drivers.is_dir() {
+        cfg.drivers_dir = repo_drivers;
+    }
     cfg.ensure_dirs().unwrap();
     let db = Database::connect(&cfg.db_path()).await.unwrap();
     db.init_schema().await.unwrap();
@@ -534,6 +538,7 @@ async fn hf_catalog_includes_new_models_and_supports_usage_and_ram_sorting() {
     assert_eq!(items[0]["featured"], true);
 
     let ram_resp = app
+        .clone()
         .oneshot(
             Request::get("/api/v1/hf/catalog?smooth_only=false&sort=ram")
                 .header(header::HOST, "127.0.0.1:6868")
@@ -550,6 +555,45 @@ async fn hf_catalog_includes_new_models_and_supports_usage_and_ram_sorting() {
         let b = pair[1]["estimated_ram_bytes"].as_u64().unwrap();
         assert!(a <= b, "expected RAM ascending, got {a} > {b}");
     }
+
+    // Verify /api/v1/models exposes native_supported and native_runtime accurately.
+    state
+        .db
+        .insert_model(
+            "onnx-community/Kokoro-82M-v1.0-ONNX",
+            "main",
+            "tts",
+            "kokoro",
+            "/tmp/nonexistent-kokoro-onnx",
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    let models_resp = app
+        .oneshot(
+            Request::get("/api/v1/models")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json = read_json(models_resp).await;
+    let models_arr = models_json["models"].as_array().unwrap();
+    let kokoro_m = models_arr
+        .iter()
+        .find(|m| m["hf_repo_id"] == "onnx-community/Kokoro-82M-v1.0-ONNX")
+        .unwrap();
+    assert_eq!(kokoro_m["native_supported"], true);
+    assert_eq!(kokoro_m["native_runtime"], "onnx");
+    let lux_m = models_arr
+        .iter()
+        .find(|m| m["hf_repo_id"] == "YatharthS/LuxTTS")
+        .unwrap();
+    assert_eq!(lux_m["native_supported"], false);
+    assert!(lux_m["native_runtime"].is_null());
 
     unsafe {
         std::env::remove_var("VOICE_STUDIO_DISABLE_HF_METRICS");
