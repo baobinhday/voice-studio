@@ -706,6 +706,7 @@ export const viDict: LocaleDict = {
   toastModelUnloaded: "Đã giải phóng bộ nhớ model",
   toastModelsCleared: "Đã giải phóng toàn bộ model",
   toastModelDeleted: "Đã xóa model",
+  toastModelDeletedFreed: "Đã xóa model · Giải phóng {size}",
   toastInstallStarted: "Đã bắt đầu tải model",
   toastDownloadCompleted: "Tải model hoàn tất",
   toastDownloadFailed: "Tải model thất bại",
@@ -810,6 +811,14 @@ export const viDict: LocaleDict = {
   capPitchShift: "Chỉnh cao độ",
   modelsRequiresLabel: "Cần thêm",
   modelsUsedByLabel: "Dùng bởi",
+  modelsDeleteConfirmTitle: "Xóa model này?",
+  modelsDeleteConfirmBody:
+    "Thao tác này sẽ gỡ model và xóa vĩnh viễn toàn bộ file đã tải trên ổ cứng ({size}) để giải phóng dung lượng.",
+  modelsDeleteConfirmBodyNoSize:
+    "Thao tác này sẽ gỡ model và xóa vĩnh viễn toàn bộ file đã tải trong bộ nhớ đệm cục bộ.",
+  modelsDeleteVenvNote:
+    "Đây là model cuối cùng dùng driver {driver}, môi trường Python đi kèm cũng sẽ được dọn sạch.",
+  modelsDeleteConfirmBtn: "Xóa model",
   modelsDeleteWarnTitle: "Tính năng khác đang dùng model này",
   modelsDeleteWarnBody:
     "Nếu xóa model này, các model hoặc tính năng phụ thuộc bên dưới sẽ tạm tắt cho đến khi bạn tải lại gói thay thế:",

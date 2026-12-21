@@ -688,6 +688,7 @@ export const koDict: LocaleDict = {
   toastModelUnloaded: "모델이 해제되었습니다",
   toastModelsCleared: "모든 모델이 메모리에서 해제되었습니다",
   toastModelDeleted: "모델이 삭제되었습니다",
+  toastModelDeletedFreed: "모델 삭제됨 · {size} 확보",
   toastInstallStarted: "모델 다운로드를 시작했습니다",
   toastDownloadCompleted: "모델 다운로드 완료",
   toastDownloadFailed: "모델 다운로드 실패",
@@ -792,6 +793,14 @@ export const koDict: LocaleDict = {
   capPitchShift: "음정 조절",
   modelsRequiresLabel: "필수",
   modelsUsedByLabel: "사용처",
+  modelsDeleteConfirmTitle: "모델을 삭제할까요?",
+  modelsDeleteConfirmBody:
+    "이 모델을 제거하고 디스크에 다운로드된 파일({size})을 영구 삭제하여 저장 공간을 확보합니다.",
+  modelsDeleteConfirmBodyNoSize:
+    "이 모델을 제거하고 로컬 캐시에 다운로드된 파일을 영구 삭제합니다.",
+  modelsDeleteVenvNote:
+    "드라이버 {driver}를 사용하는 마지막 모델이므로 관련 Python 환경도 함께 제거됩니다.",
+  modelsDeleteConfirmBtn: "모델 삭제",
   modelsDeleteWarnTitle: "다른 기능에서 이 모델을 사용 중입니다",
   modelsDeleteWarnBody:
     "이 모델을 삭제하면 대체 모델을 다시 설치할 때까지 아래 기능이 일시 중단됩니다:",

@@ -697,6 +697,7 @@ export const esDict: LocaleDict = {
   toastModelUnloaded: "Modelo descargado de memoria",
   toastModelsCleared: "Todos los modelos descargados",
   toastModelDeleted: "Modelo eliminado",
+  toastModelDeletedFreed: "Modelo eliminado · {size} liberados",
   toastInstallStarted: "Descarga iniciada",
   toastDownloadCompleted: "Descarga completada",
   toastDownloadFailed: "Error en la descarga",
@@ -801,6 +802,14 @@ export const esDict: LocaleDict = {
   capPitchShift: "Cambio de tono",
   modelsRequiresLabel: "Requiere",
   modelsUsedByLabel: "Usado por",
+  modelsDeleteConfirmTitle: "¿Eliminar modelo?",
+  modelsDeleteConfirmBody:
+    "Esto quitará el modelo y eliminará permanentemente sus archivos descargados del disco ({size}) para liberar espacio.",
+  modelsDeleteConfirmBodyNoSize:
+    "Esto quitará el modelo y eliminará permanentemente sus archivos descargados en la caché local.",
+  modelsDeleteVenvNote:
+    "Es el último modelo que usa el controlador {driver}, por lo que también se eliminará su entorno de Python.",
+  modelsDeleteConfirmBtn: "Eliminar modelo",
   modelsDeleteWarnTitle: "Otras funciones usan este modelo",
   modelsDeleteWarnBody:
     "Eliminar este modelo deshabilitará temporalmente las funciones dependientes hasta instalar un reemplazo:",

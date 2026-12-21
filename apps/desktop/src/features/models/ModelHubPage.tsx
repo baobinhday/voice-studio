@@ -821,8 +821,14 @@ export function ModelHubPage() {
   });
 
   const deleteModel = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/v1/models/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
+    mutationFn: (id: string) =>
+      apiFetch<{
+        deleted: boolean;
+        id: string;
+        freed_bytes?: number;
+        deleted_venv?: boolean;
+      }>(`/api/v1/models/${id}`, { method: "DELETE" }),
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["models"] });
       queryClient.invalidateQueries({ queryKey: ["voices"] });
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
@@ -831,7 +837,11 @@ export function ModelHubPage() {
       queryClient.invalidateQueries({ queryKey: ["hf-updates"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       setDeleteConfirmModel(null);
-      toast.success(t("toastModelDeleted"));
+      if (res?.freed_bytes && res.freed_bytes > 0) {
+        toast.success(t("toastModelDeletedFreed").replace("{size}", formatBytes(res.freed_bytes)));
+      } else {
+        toast.success(t("toastModelDeleted"));
+      }
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
@@ -936,13 +946,7 @@ export function ModelHubPage() {
   }
 
   function handleRequestDeleteModel(m: InstalledModel) {
-    const depModels = m.dependents?.models ?? [];
-    const depFeatures = m.dependents?.features ?? [];
-    if (depModels.length > 0 || depFeatures.length > 0) {
-      setDeleteConfirmModel(m);
-      return;
-    }
-    deleteModel.mutate(m.id);
+    setDeleteConfirmModel(m);
   }
 
   function requestLoadModel(
@@ -2633,7 +2637,7 @@ export function ModelHubPage() {
         bundleReadiness={bundlesQuery.data?.bundles}
       />
 
-      {/* Soft Uninstall Dependent Warning Modal */}
+      {/* Model Delete Confirmation Modal */}
       <Modal.Backdrop
         variant="blur"
         isOpen={deleteConfirmModel !== null}
@@ -2644,50 +2648,105 @@ export function ModelHubPage() {
         <Modal.Container placement="center" size="sm">
           <Modal.Dialog className="sm:max-w-md">
             <Modal.CloseTrigger />
-            <Modal.Header>
-              <Modal.Icon className="bg-warning-soft text-warning">
-                <ShieldAlert className="size-5" />
-              </Modal.Icon>
-              <Modal.Heading>{t("modelsDeleteWarnTitle")}</Modal.Heading>
-              {deleteConfirmModel && (
-                <p className="mt-0.5 text-xs text-muted">{shortRepoName(deleteConfirmModel.hf_repo_id)}</p>
-              )}
-            </Modal.Header>
-            <Modal.Body className="space-y-3 text-xs">
-              <p className="leading-relaxed text-muted">{t("modelsDeleteWarnBody")}</p>
-              {deleteConfirmModel && (
-                <div className="space-y-1 rounded-xl border border-separator bg-surface-secondary/50 p-3">
-                  {(deleteConfirmModel.dependents?.features ?? []).map((fid) => {
-                    const b = bundlesQuery.data?.bundles[fid];
-                    return (
-                      <div key={fid} className="font-medium text-foreground">
-                        • {b ? (locale === "vi" ? b.name_vi : b.name_en) : fid}
-                      </div>
-                    );
-                  })}
-                  {(deleteConfirmModel.dependents?.models ?? []).map((rid) => (
-                    <div key={rid} className="font-medium text-foreground">
-                      • {shortRepoName(rid)}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Modal.Body>
-            <Modal.Footer>
-              <Button slot="close" variant="secondary">
-                {t("installModalCancelBtn")}
-              </Button>
-              <Button
-                variant="danger"
-                isPending={deleteModel.isPending}
-                onPress={() => {
-                  if (deleteConfirmModel) deleteModel.mutate(deleteConfirmModel.id);
-                }}
-              >
-                <Trash2 className="h-4 w-4" />
-                {t("modelsDeleteWarnConfirm")}
-              </Button>
-            </Modal.Footer>
+            {(() => {
+              const depFeatures = deleteConfirmModel?.dependents?.features ?? [];
+              const depModels = deleteConfirmModel?.dependents?.models ?? [];
+              const hasDependents = depFeatures.length > 0 || depModels.length > 0;
+              const sameDriverCount = deleteConfirmModel
+                ? installedModels.filter((x) => x.driver_id === deleteConfirmModel.driver_id).length
+                : 0;
+              const willCleanVenv = Boolean(
+                deleteConfirmModel &&
+                  deleteConfirmModel.runtime !== "native" &&
+                  sameDriverCount <= 1,
+              );
+              return (
+                <>
+                  <Modal.Header>
+                    <Modal.Icon
+                      className={
+                        hasDependents
+                          ? "bg-warning-soft text-warning"
+                          : "bg-danger-soft text-danger"
+                      }
+                    >
+                      {hasDependents ? (
+                        <ShieldAlert className="size-5" />
+                      ) : (
+                        <Trash2 className="size-5" />
+                      )}
+                    </Modal.Icon>
+                    <Modal.Heading>
+                      {hasDependents
+                        ? t("modelsDeleteWarnTitle")
+                        : t("modelsDeleteConfirmTitle")}
+                    </Modal.Heading>
+                    {deleteConfirmModel && (
+                      <p className="mt-0.5 text-xs text-muted">
+                        {shortRepoName(deleteConfirmModel.hf_repo_id)}
+                      </p>
+                    )}
+                  </Modal.Header>
+                  <Modal.Body className="space-y-3 text-xs">
+                    {deleteConfirmModel && (
+                      <p className="leading-relaxed text-muted">
+                        {deleteConfirmModel.size_bytes > 0
+                          ? t("modelsDeleteConfirmBody").replace(
+                              "{size}",
+                              formatBytes(deleteConfirmModel.size_bytes),
+                            )
+                          : t("modelsDeleteConfirmBodyNoSize")}
+                      </p>
+                    )}
+                    {willCleanVenv && deleteConfirmModel && (
+                      <p className="rounded-lg border border-separator bg-surface-secondary/50 px-3 py-2 leading-relaxed text-muted">
+                        {t("modelsDeleteVenvNote").replace(
+                          "{driver}",
+                          deleteConfirmModel.driver_id,
+                        )}
+                      </p>
+                    )}
+                    {hasDependents && (
+                      <>
+                        <p className="leading-relaxed text-muted">{t("modelsDeleteWarnBody")}</p>
+                        <div className="space-y-1 rounded-xl border border-separator bg-surface-secondary/50 p-3">
+                          {depFeatures.map((fid) => {
+                            const b = bundlesQuery.data?.bundles[fid];
+                            return (
+                              <div key={fid} className="font-medium text-foreground">
+                                • {b ? (locale === "vi" ? b.name_vi : b.name_en) : fid}
+                              </div>
+                            );
+                          })}
+                          {depModels.map((rid) => (
+                            <div key={rid} className="font-medium text-foreground">
+                              • {shortRepoName(rid)}
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </Modal.Body>
+                  <Modal.Footer>
+                    <Button slot="close" variant="secondary">
+                      {t("installModalCancelBtn")}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      isPending={deleteModel.isPending}
+                      onPress={() => {
+                        if (deleteConfirmModel) deleteModel.mutate(deleteConfirmModel.id);
+                      }}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      {hasDependents
+                        ? t("modelsDeleteWarnConfirm")
+                        : t("modelsDeleteConfirmBtn")}
+                    </Button>
+                  </Modal.Footer>
+                </>
+              );
+            })()}
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>

@@ -687,6 +687,7 @@ export const zhDict: LocaleDict = {
   toastModelUnloaded: "已卸载模型",
   toastModelsCleared: "已释放全部模型",
   toastModelDeleted: "已删除模型",
+  toastModelDeletedFreed: "已删除模型 · 释放 {size}",
   toastInstallStarted: "已开始下载模型",
   toastDownloadCompleted: "模型下载完成",
   toastDownloadFailed: "模型下载失败",
@@ -791,6 +792,14 @@ export const zhDict: LocaleDict = {
   capPitchShift: "升降调",
   modelsRequiresLabel: "依赖",
   modelsUsedByLabel: "被以下使用",
+  modelsDeleteConfirmTitle: "删除此模型？",
+  modelsDeleteConfirmBody:
+    "此操作将移除该模型并永久删除磁盘上已下载的文件（{size}）以释放存储空间。",
+  modelsDeleteConfirmBodyNoSize:
+    "此操作将移除该模型并永久删除本地缓存中已下载的文件。",
+  modelsDeleteVenvNote:
+    "这是使用驱动 {driver} 的最后一个模型，其配套的 Python 环境也将一并清理。",
+  modelsDeleteConfirmBtn: "删除模型",
   modelsDeleteWarnTitle: "其他功能正在使用此模型",
   modelsDeleteWarnBody:
     "删除此模型将暂时停用以下依赖模型或功能，直到重新下载替代模型：",

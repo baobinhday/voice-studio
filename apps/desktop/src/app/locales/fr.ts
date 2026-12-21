@@ -697,6 +697,7 @@ export const frDict: LocaleDict = {
   toastModelUnloaded: "Modèle déchargé",
   toastModelsCleared: "Tous les modèles ont été déchargés",
   toastModelDeleted: "Modèle supprimé",
+  toastModelDeletedFreed: "Modèle supprimé · {size} libérés",
   toastInstallStarted: "Téléchargement lancé",
   toastDownloadCompleted: "Téléchargement terminé",
   toastDownloadFailed: "Échec du téléchargement",
@@ -801,6 +802,14 @@ export const frDict: LocaleDict = {
   capPitchShift: "Transposition",
   modelsRequiresLabel: "Requiert",
   modelsUsedByLabel: "Utilisé par",
+  modelsDeleteConfirmTitle: "Supprimer le modèle ?",
+  modelsDeleteConfirmBody:
+    "Cette action retirera le modèle et supprimera définitivement ses fichiers téléchargés ({size}) pour libérer de l'espace disque.",
+  modelsDeleteConfirmBodyNoSize:
+    "Cette action retirera le modèle et supprimera définitivement ses fichiers téléchargés du cache local.",
+  modelsDeleteVenvNote:
+    "C'est le dernier modèle utilisant le pilote {driver} ; son environnement Python sera également supprimé.",
+  modelsDeleteConfirmBtn: "Supprimer le modèle",
   modelsDeleteWarnTitle: "D'autres fonctions utilisent ce modèle",
   modelsDeleteWarnBody:
     "Supprimer ce modèle désactivera temporairement les fonctionnalités ci-dessous jusqu'à réinstallation :",

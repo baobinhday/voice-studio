@@ -693,6 +693,7 @@ export const enDict = {
   toastModelUnloaded: "Model unloaded",
   toastModelsCleared: "All models unloaded",
   toastModelDeleted: "Model deleted",
+  toastModelDeletedFreed: "Model deleted · Freed {size}",
   toastInstallStarted: "Model download started",
   toastDownloadCompleted: "Model download completed",
   toastDownloadFailed: "Model download failed",
@@ -797,6 +798,14 @@ export const enDict = {
   capPitchShift: "Pitch Shift",
   modelsRequiresLabel: "Requires",
   modelsUsedByLabel: "Used by",
+  modelsDeleteConfirmTitle: "Delete model?",
+  modelsDeleteConfirmBody:
+    "This will remove the model and permanently delete its downloaded files on disk ({size}) to free up storage.",
+  modelsDeleteConfirmBodyNoSize:
+    "This will remove the model and permanently delete its downloaded files in local cache.",
+  modelsDeleteVenvNote:
+    "This is the last model using driver {driver}, so its Python environment will also be removed.",
+  modelsDeleteConfirmBtn: "Delete model",
   modelsDeleteWarnTitle: "Other features use this model",
   modelsDeleteWarnBody:
     "Deleting this model will temporarily disable the dependent models or features below until you download a replacement:",

@@ -1,7 +1,8 @@
 //! Installed model management and preset voice routes (`/api/v1/models`).
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,7 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::db::{NewVoiceProfile, VoiceProfilePatch};
+use crate::config::Settings;
+use crate::db::{ModelRow, NewVoiceProfile, VoiceProfilePatch};
 use crate::error::AppError;
 use crate::hf::catalog::{
     compute_model_dependents, detect_native_runtime_hint, get_model_capabilities,
@@ -716,6 +718,228 @@ async fn preview_model_preset_voice(
     })))
 }
 
+#[derive(Debug, Default)]
+struct ModelDiskCleanupReport {
+    deleted_files: bool,
+    freed_bytes: u64,
+    deleted_venv: bool,
+    venv_freed_bytes: u64,
+    skipped_external_path: bool,
+    deleted_paths: Vec<String>,
+}
+
+fn dir_disk_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut sum = 0_u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            sum = sum.saturating_add(dir_disk_bytes(&p));
+        } else if meta.is_file() {
+            sum = sum.saturating_add(meta.len());
+        }
+    }
+    sum
+}
+
+fn is_safe_repo_component(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.contains("..") && !trimmed.contains('\0')
+}
+
+fn is_safe_driver_id(driver_id: &str) -> bool {
+    let trimmed = driver_id.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains("..")
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains('\0')
+}
+
+fn resolve_managed_model_roots(cfg: &Settings) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for cand in [
+        cfg.hf_home.clone(),
+        cfg.hf_home.join("hub"),
+        cfg.data_dir.join("models"),
+    ] {
+        if cand.is_dir()
+            && let Ok(canon) = fs::canonicalize(&cand)
+            && !roots.contains(&canon)
+        {
+            roots.push(canon);
+        }
+    }
+    roots
+}
+
+fn canonicalize_if_strictly_inside(target: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(target).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    let canon = fs::canonicalize(target).ok()?;
+    if roots.iter().any(|r| &canon == r) {
+        return None;
+    }
+    roots
+        .iter()
+        .any(|r| canon != *r && canon.starts_with(r))
+        .then_some(canon)
+}
+
+fn hf_repo_root_from_local_path(local_path: &Path) -> Option<PathBuf> {
+    let parent = local_path.parent()?;
+    if parent.file_name()?.to_str()? != "snapshots" {
+        return None;
+    }
+    let grandparent = parent.parent()?;
+    let gp_name = grandparent.file_name()?.to_str()?;
+    gp_name
+        .starts_with("models--")
+        .then(|| grandparent.to_path_buf())
+}
+
+fn purge_model_files_on_disk(
+    model: &ModelRow,
+    remaining_models: &[ModelRow],
+    cfg: &Settings,
+) -> ModelDiskCleanupReport {
+    let mut report = ModelDiskCleanupReport::default();
+    let managed_roots = resolve_managed_model_roots(cfg);
+
+    let mut remaining_repos: HashSet<String> = HashSet::new();
+    let mut protected_paths: Vec<PathBuf> = Vec::new();
+    for other in remaining_models {
+        remaining_repos.insert(other.hf_repo_id.to_ascii_lowercase());
+        let other_local = Path::new(&other.local_path);
+        if let Ok(canon) = fs::canonicalize(other_local) {
+            protected_paths.push(canon);
+        }
+        if let Some(repo_root) = hf_repo_root_from_local_path(other_local)
+            && let Ok(canon) = fs::canonicalize(&repo_root)
+        {
+            protected_paths.push(canon);
+        }
+        if is_safe_repo_component(&other.hf_repo_id) {
+            let folder = format!("models--{}", other.hf_repo_id.replace('/', "--"));
+            for base in [cfg.hf_home.join("hub"), cfg.hf_home.clone()] {
+                let p = base.join(&folder);
+                if let Ok(canon) = fs::canonicalize(&p) {
+                    protected_paths.push(canon);
+                }
+            }
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if !remaining_repos.contains(&model.hf_repo_id.to_ascii_lowercase())
+        && is_safe_repo_component(&model.hf_repo_id)
+    {
+        let repo_folder = format!("models--{}", model.hf_repo_id.replace('/', "--"));
+        for p in [
+            cfg.hf_home.join("hub").join(&repo_folder),
+            cfg.hf_home.join(&repo_folder),
+        ] {
+            if p.exists()
+                && let Some(canon) = canonicalize_if_strictly_inside(&p, &managed_roots)
+            {
+                candidates.push(canon);
+            }
+        }
+    }
+
+    let local = Path::new(&model.local_path);
+    if local.exists() {
+        let preferred = hf_repo_root_from_local_path(local)
+            .and_then(|gp| canonicalize_if_strictly_inside(&gp, &managed_roots));
+        let chosen = preferred.or_else(|| canonicalize_if_strictly_inside(local, &managed_roots));
+        if let Some(canon) = chosen {
+            candidates.push(canon);
+        } else {
+            report.skipped_external_path = true;
+        }
+    }
+
+    candidates.sort();
+    candidates.dedup();
+    let deduped: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|cand| {
+            !candidates
+                .iter()
+                .any(|other| *other != **cand && cand.starts_with(other))
+        })
+        .cloned()
+        .collect();
+
+    for cand in deduped {
+        let is_protected = protected_paths
+            .iter()
+            .any(|prot| prot == &cand || prot.starts_with(&cand) || cand.starts_with(prot));
+        if is_protected {
+            continue;
+        }
+        let bytes = dir_disk_bytes(&cand);
+        match fs::remove_dir_all(&cand) {
+            Ok(()) => {
+                report.deleted_files = true;
+                report.freed_bytes = report.freed_bytes.saturating_add(bytes);
+                report.deleted_paths.push(cand.to_string_lossy().into_owned());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to delete model directory {}: {err}",
+                    cand.display()
+                );
+            }
+        }
+    }
+
+    let driver_still_used = remaining_models
+        .iter()
+        .any(|m| m.driver_id.eq_ignore_ascii_case(&model.driver_id));
+    if !driver_still_used && is_safe_driver_id(&model.driver_id) {
+        let envs_root = cfg.envs_dir();
+        let venv_dir = envs_root.join(&model.driver_id);
+        if venv_dir.is_dir()
+            && fs::symlink_metadata(&venv_dir).is_ok_and(|m| !m.file_type().is_symlink())
+            && let (Ok(canon_envs), Ok(canon_venv)) =
+                (fs::canonicalize(&envs_root), fs::canonicalize(&venv_dir))
+            && canon_venv != canon_envs
+            && canon_venv.starts_with(&canon_envs)
+        {
+            let venv_bytes = dir_disk_bytes(&canon_venv);
+            match fs::remove_dir_all(&canon_venv) {
+                Ok(()) => {
+                    report.deleted_venv = true;
+                    report.venv_freed_bytes = venv_bytes;
+                    report.freed_bytes = report.freed_bytes.saturating_add(venv_bytes);
+                    report
+                        .deleted_paths
+                        .push(canon_venv.to_string_lossy().into_owned());
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed to remove unused driver venv {}: {err}",
+                        canon_venv.display()
+                    );
+                }
+            }
+        }
+    }
+
+    report
+}
+
 async fn delete_model(
     AxumPath(model_id): AxumPath<String>,
     State(state): State<Arc<AppState>>,
@@ -734,12 +958,25 @@ async fn delete_model(
         .collect();
     let _ = state.pool.unload_model(&model_id).await;
     let deleted = state.db.delete_model(&model_id).await?;
-    invalidate_model_updates_cache().await;
+    let remaining_models = state.db.list_models().await.unwrap_or_default();
     let cfg = state.settings.read().await.clone();
+    let model_for_disk = model.clone();
+    let cfg_for_disk = cfg.clone();
+    let cleanup = tokio::task::spawn_blocking(move || {
+        purge_model_files_on_disk(&model_for_disk, &remaining_models, &cfg_for_disk)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Disk cleanup task failed: {err}")))?;
+    invalidate_model_updates_cache().await;
     cleanup_model_preview_cache(&state.db, &model, &cfg, &preset_vids).await;
     Ok(Json(json!({
         "deleted": deleted,
         "id": model_id,
+        "deleted_files": cleanup.deleted_files,
+        "freed_bytes": cleanup.freed_bytes,
+        "deleted_venv": cleanup.deleted_venv,
+        "venv_freed_bytes": cleanup.venv_freed_bytes,
+        "skipped_external_path": cleanup.skipped_external_path,
     })))
 }
 
@@ -781,5 +1018,131 @@ mod tests {
             "chatterbox",
             false
         ));
+    }
+
+    fn make_model_row(id: &str, repo: &str, driver: &str, local_path: &Path) -> ModelRow {
+        ModelRow {
+            id: id.to_string(),
+            hf_repo_id: repo.to_string(),
+            revision_sha: "rev1".to_string(),
+            task_type: "tts".to_string(),
+            driver_id: driver.to_string(),
+            local_path: local_path.to_string_lossy().into_owned(),
+            size_bytes: 0,
+            trust_remote_code_approved: false,
+            status: "installed".to_string(),
+            metadata_json: "{}".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn purge_model_files_removes_hf_repo_and_unused_driver_venv() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let repo_root = hf_home.join("hub").join("models--org--demo");
+        let snap = repo_root.join("snapshots").join("rev1");
+        let blobs = repo_root.join("blobs");
+        fs::create_dir_all(&snap).unwrap();
+        fs::create_dir_all(&blobs).unwrap();
+        let blob_file = blobs.join("abc");
+        fs::write(&blob_file, vec![42_u8; 4096]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&blob_file, snap.join("weights.bin")).unwrap();
+        #[cfg(not(unix))]
+        fs::write(snap.join("weights.bin"), vec![42_u8; 4096]).unwrap();
+
+        let venv = data_dir.join("envs").join("qwen3-tts");
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin").join("python"), vec![1_u8; 1024]).unwrap();
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let model = make_model_row("m1", "org/demo", "qwen3-tts", &snap);
+        let report = purge_model_files_on_disk(&model, &[], &cfg);
+
+        assert!(report.deleted_files);
+        assert!(report.deleted_venv);
+        assert!(!report.skipped_external_path);
+        assert!(!repo_root.exists());
+        assert!(!venv.exists());
+        #[cfg(unix)]
+        assert_eq!(report.freed_bytes, 4096 + 1024);
+        assert_eq!(report.venv_freed_bytes, 1024);
+    }
+
+    #[test]
+    fn purge_model_files_keeps_venv_when_another_model_uses_same_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let snap1 = hf_home
+            .join("hub")
+            .join("models--org--first")
+            .join("snapshots")
+            .join("r1");
+        let snap2 = hf_home
+            .join("hub")
+            .join("models--org--second")
+            .join("snapshots")
+            .join("r2");
+        fs::create_dir_all(&snap1).unwrap();
+        fs::create_dir_all(&snap2).unwrap();
+        fs::write(snap1.join("model.bin"), vec![1_u8; 2048]).unwrap();
+        fs::write(snap2.join("model.bin"), vec![2_u8; 2048]).unwrap();
+
+        let venv = data_dir.join("envs").join("qwen3-tts");
+        fs::create_dir_all(&venv).unwrap();
+        fs::write(venv.join("marker"), b"ok").unwrap();
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let m1 = make_model_row("m1", "org/first", "qwen3-tts", &snap1);
+        let m2 = make_model_row("m2", "org/second", "qwen3-tts", &snap2);
+        let report = purge_model_files_on_disk(&m1, &[m2], &cfg);
+
+        assert!(report.deleted_files);
+        assert!(!report.deleted_venv);
+        assert!(!snap1.exists());
+        assert!(snap2.exists());
+        assert!(venv.exists());
+    }
+
+    #[test]
+    fn purge_model_files_never_deletes_external_path_outside_hf_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let external = dir.path().join("user_custom_model");
+        fs::create_dir_all(&hf_home).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("weights.bin"), b"keep-me").unwrap();
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let model = make_model_row("m1", "org/external", "kokoro", &external);
+        let report = purge_model_files_on_disk(&model, &[], &cfg);
+
+        assert!(!report.deleted_files);
+        assert!(report.skipped_external_path);
+        assert!(external.join("weights.bin").is_file());
+    }
+
+    #[test]
+    fn purge_model_files_keeps_shared_repo_folder_if_referenced_by_remaining_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let repo_root = hf_home.join("hub").join("models--org--shared");
+        let snap = repo_root.join("snapshots").join("r1");
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("weights.bin"), b"shared").unwrap();
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let m1 = make_model_row("m1", "org/shared", "kokoro", &snap);
+        let m2 = make_model_row("m2", "org/shared", "kokoro", &snap);
+        let report = purge_model_files_on_disk(&m1, &[m2], &cfg);
+
+        assert!(!report.deleted_files);
+        assert!(!report.deleted_venv);
+        assert!(snap.join("weights.bin").is_file());
     }
 }

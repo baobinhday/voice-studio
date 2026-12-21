@@ -688,6 +688,7 @@ export const jaDict: LocaleDict = {
   toastModelUnloaded: "モデルを解放しました",
   toastModelsCleared: "全モデルをメモリから解放しました",
   toastModelDeleted: "モデルを削除しました",
+  toastModelDeletedFreed: "モデルを削除しました · {size} 解放",
   toastInstallStarted: "ダウンロードを開始しました",
   toastDownloadCompleted: "ダウンロードが完了しました",
   toastDownloadFailed: "ダウンロードに失敗しました",
@@ -792,6 +793,14 @@ export const jaDict: LocaleDict = {
   capPitchShift: "ピッチ調整",
   modelsRequiresLabel: "必須",
   modelsUsedByLabel: "使用先",
+  modelsDeleteConfirmTitle: "このモデルを削除しますか？",
+  modelsDeleteConfirmBody:
+    "このモデルを解除し、ディスクにダウンロード済みのファイル（{size}）を完全に削除して空き容量を確保します。",
+  modelsDeleteConfirmBodyNoSize:
+    "このモデルを解除し、ローカルキャッシュ内のダウンロード済みファイルを完全に削除します。",
+  modelsDeleteVenvNote:
+    "ドライバ {driver} を使用する最後のモデルのため、関連する Python 環境も削除されます。",
+  modelsDeleteConfirmBtn: "モデルを削除",
   modelsDeleteWarnTitle: "他の機能がこのモデルを使用しています",
   modelsDeleteWarnBody:
     "このモデルを削除すると、代替モデルをインストールするまで以下の機能が利用できなくなります:",
