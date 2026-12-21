@@ -22,6 +22,7 @@ import {
 } from "@heroui/react";
 import {
   ArrowLeft,
+  ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
   Cpu,
@@ -65,12 +66,15 @@ import {
   type HFSearchItem,
   type InstalledModel,
   type ModelTaskType,
+  type ModelUpdateItem,
   type SystemStatus,
   cancelHfDownload,
   fetchHfBundles,
+  fetchModelUpdates,
   pauseHfDownload,
   rescanLocalHfCache,
   resumeHfDownload,
+  updateInstalledModel,
   useDownloadStore,
   useModelLoadStore,
 } from "../../lib/api";
@@ -613,6 +617,15 @@ export function ModelHubPage() {
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
   });
 
+  const installedCountForUpdates = modelsQuery.data?.models.length ?? 0;
+  const updatesQuery = useQuery({
+    queryKey: ["hf-updates"],
+    queryFn: () => fetchModelUpdates(false),
+    enabled: installedCountForUpdates > 0,
+    staleTime: 6 * 60 * 60 * 1000,
+    retry: false,
+  });
+
   const bundlesQuery = useQuery({
     queryKey: ["hf-bundles"],
     queryFn: fetchHfBundles,
@@ -815,11 +828,56 @@ export function ModelHubPage() {
       queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
       queryClient.invalidateQueries({ queryKey: ["hf-search"] });
       queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-updates"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       setDeleteConfirmModel(null);
       toast.success(t("toastModelDeleted"));
     },
     onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const checkUpdatesMut = useMutation({
+    mutationFn: () => fetchModelUpdates(true),
+    onSuccess: (res) => {
+      queryClient.setQueryData(["hf-updates"], res);
+      if (res.updates_available > 0) {
+        toast.success(
+          t("modelsUpdatesFoundToast").replace("{count}", String(res.updates_available)),
+        );
+      } else {
+        toast(t("modelsUpdatesUpToDateToast"));
+      }
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const updateModelMut = useMutation({
+    mutationFn: (payload: { model_id: string; repo_id: string; total_bytes?: number }) =>
+      updateInstalledModel({ model_id: payload.model_id }),
+    onMutate: (payload) => {
+      useDownloadStore.getState().setProgress(payload.repo_id, "queued", 0, {
+        downloaded_bytes: 0,
+        total_bytes: payload.total_bytes ?? 0,
+        speed_bytes_per_sec: 0,
+      });
+    },
+    onSuccess: (res, payload) => {
+      if (res.status === "up_to_date") {
+        useDownloadStore.getState().clearProgress(payload.repo_id);
+        queryClient.invalidateQueries({ queryKey: ["hf-updates"] });
+        toast(t("modelsUpdatesUpToDateToast"));
+        return;
+      }
+      toast.success(t("modelsUpdateStartedToast"), {
+        description: shortRepoName(payload.repo_id),
+      });
+    },
+    onError: (err: Error, payload) => {
+      useDownloadStore.getState().clearProgress(payload.repo_id);
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });
@@ -1002,6 +1060,32 @@ export function ModelHubPage() {
   const downloadsByRepoLower = new Map(
     Object.entries(activeDownloads).map(([key, item]) => [key.toLowerCase(), item]),
   );
+  const updatesByModelId = new Map<string, ModelUpdateItem>(
+    (updatesQuery.data?.items ?? []).map((item) => [item.model_id, item]),
+  );
+  const updatableItems = (updatesQuery.data?.items ?? []).filter((item) => item.has_update);
+  const updatesAvailableCount = updatableItems.length;
+
+  function handleUpdateAll() {
+    let skippedForApproval = 0;
+    for (const item of updatableItems) {
+      if (item.requires_new_trust_approval) {
+        skippedForApproval += 1;
+        continue;
+      }
+      if (findDownloadState(item.repo_id)) continue;
+      updateModelMut.mutate({
+        model_id: item.model_id,
+        repo_id: item.repo_id,
+        total_bytes: item.delta_download_bytes,
+      });
+    }
+    if (skippedForApproval > 0) {
+      toast.warning(
+        t("modelsUpdateApprovalNeededToast").replace("{count}", String(skippedForApproval)),
+      );
+    }
+  }
 
   function findInstalledModel(
     repoId: string,
@@ -1133,7 +1217,16 @@ export function ModelHubPage() {
                   <Tabs.Indicator />
                 </Tabs.Tab>
                 <Tabs.Tab id="installed">
-                  {t("modelsTabInstalled")} ({installedModels.length})
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      {t("modelsTabInstalled")} ({installedModels.length})
+                    </span>
+                    {updatesAvailableCount > 0 && (
+                      <Chip size="sm" variant="soft" color="accent" className="h-4 min-w-4 px-1 text-[10px]">
+                        +{updatesAvailableCount}
+                      </Chip>
+                    )}
+                  </span>
                   <Tabs.Indicator />
                 </Tabs.Tab>
                 <Tabs.Tab id="runtime">
@@ -2030,21 +2123,47 @@ export function ModelHubPage() {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{t("installedModels")}</h2>
-              <Button
-                size="sm"
-                variant="secondary"
-                isPending={rescanCacheMut.isPending}
-                onPress={() => rescanCacheMut.mutate()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {t("modelsRescanCacheBtn")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {updatesAvailableCount >= 2 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    isPending={updateModelMut.isPending}
+                    onPress={handleUpdateAll}
+                  >
+                    <ArrowUpCircle className="h-3.5 w-3.5" />
+                    {t("modelsUpdateAllBtn")} ({updatesAvailableCount})
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={installedModels.length === 0}
+                  isPending={checkUpdatesMut.isPending}
+                  onPress={() => checkUpdatesMut.mutate()}
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  {t("modelsCheckUpdatesBtn")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isPending={rescanCacheMut.isPending}
+                  onPress={() => rescanCacheMut.mutate()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("modelsRescanCacheBtn")}
+                </Button>
+              </div>
             </div>
             {installedModels.length > 0 ? (
               <div className="space-y-2.5">
                 {installedModels.map((m) => {
                   const catalogMatch = catalogByRepo.get(m.hf_repo_id.toLowerCase());
                   const displayName = catalogMatch?.name ?? shortRepoName(m.hf_repo_id);
+                  const updateInfo = updatesByModelId.get(m.id);
+                  const hasUpdate = Boolean(updateInfo?.has_update);
+                  const isUpdatingRepo = Boolean(findDownloadState(m.hf_repo_id, catalogMatch?.aliases));
                   return (
                     <div
                       key={m.id}
@@ -2059,6 +2178,14 @@ export function ModelHubPage() {
                           {m.loaded && (
                             <Chip size="sm" variant="soft" color="success">
                               {t("loaded")}
+                            </Chip>
+                          )}
+                          {hasUpdate && updateInfo && (
+                            <Chip size="sm" variant="soft" color="accent">
+                              {t("modelsUpdateAvailableBadge")}
+                              {updateInfo.delta_download_bytes > 0
+                                ? ` · ~${formatBytes(updateInfo.delta_download_bytes)}`
+                                : ""}
                             </Chip>
                           )}
                           {((m.dependents?.models?.length ?? 0) > 0 ||
@@ -2087,6 +2214,33 @@ export function ModelHubPage() {
                       </div>
 
                       <div className="flex items-center gap-2">
+                        {hasUpdate && updateInfo && !isUpdatingRepo && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            isPending={
+                              updateModelMut.isPending &&
+                              updateModelMut.variables?.model_id === m.id
+                            }
+                            onPress={() => {
+                              if (updateInfo.requires_new_trust_approval) {
+                                openInstallModal({
+                                  repoId: m.hf_repo_id,
+                                  displayName,
+                                });
+                              } else {
+                                updateModelMut.mutate({
+                                  model_id: m.id,
+                                  repo_id: m.hf_repo_id,
+                                  total_bytes: updateInfo.delta_download_bytes,
+                                });
+                              }
+                            }}
+                          >
+                            <ArrowUpCircle className="h-3.5 w-3.5" />
+                            {t("modelsUpdateBtn")}
+                          </Button>
+                        )}
                         {m.loaded ? (
                           <Button
                             size="sm"

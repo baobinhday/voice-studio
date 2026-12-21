@@ -20,6 +20,7 @@ use crate::hf::catalog::{
     compute_model_dependents, detect_native_runtime_hint, get_model_capabilities,
     get_model_estimated_ram_bytes, get_model_requires_tasks,
 };
+use crate::routes::hf::invalidate_model_updates_cache;
 use crate::inference::{
     SynthesizeWavParams, acquire_driver_worker, resolve_driver, synthesize_to_wav_unlocked,
 };
@@ -733,6 +734,7 @@ async fn delete_model(
         .collect();
     let _ = state.pool.unload_model(&model_id).await;
     let deleted = state.db.delete_model(&model_id).await?;
+    invalidate_model_updates_cache().await;
     let cfg = state.settings.read().await.clone();
     cleanup_model_preview_cache(&state.db, &model, &cfg, &preset_vids).await;
     Ok(Json(json!({

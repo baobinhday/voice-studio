@@ -1121,6 +1121,40 @@ export function rescanLocalHfCache(): Promise<{
   return apiFetch("/api/v1/hf/rescan", { method: "POST" });
 }
 
+export interface ModelUpdateItem {
+  model_id: string;
+  repo_id: string;
+  current_sha: string;
+  latest_sha: string | null;
+  has_update: boolean;
+  changed_files_count: number;
+  delta_download_bytes: number;
+  requires_new_trust_approval: boolean;
+  last_modified: string | null;
+  error: string | null;
+}
+
+export interface ModelUpdatesResponse {
+  checked_at: string;
+  updates_available: number;
+  cached?: boolean;
+  items: ModelUpdateItem[];
+}
+
+export function fetchModelUpdates(force = false): Promise<ModelUpdatesResponse> {
+  return apiFetch<ModelUpdatesResponse>(`/api/v1/hf/updates?force=${force ? "true" : "false"}`);
+}
+
+export function updateInstalledModel(payload: {
+  model_id: string;
+  trust_remote_code_approved?: boolean;
+}): Promise<{ status: string; job_id?: string; model_id: string; repo_id?: string }> {
+  return apiFetch("/api/v1/hf/update", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchMusicTracks(): Promise<{ tracks: MusicTrackItem[] }> {
   return apiFetch<{ tracks: MusicTrackItem[] }>("/api/v1/music/tracks");
 }
@@ -1904,8 +1938,10 @@ export function useEngineEvents() {
       if (status === "completed") {
         clearProgress(repo_id);
         queryClient.invalidateQueries({ queryKey: ["models"] });
+        queryClient.invalidateQueries({ queryKey: ["voices"] });
         queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
         queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
+        queryClient.invalidateQueries({ queryKey: ["hf-updates"] });
         toast.success(translate("toastDownloadCompleted"), { description: shortName });
       } else if (status === "failed") {
         clearProgress(repo_id);

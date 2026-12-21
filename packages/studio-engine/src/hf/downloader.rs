@@ -2,16 +2,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use futures_util::StreamExt;
 use reqwest::header::RANGE;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
-use tokio::task::AbortHandle;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::{AbortHandle, JoinSet};
 use tracing::{info, warn};
 
 use crate::config::Settings;
@@ -21,12 +23,15 @@ use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
 use crate::hf::catalog::{find_catalog_entry, repo_id_variants};
 use crate::hf::inspector::{
-    CACHE_WEIGHT_EXTENSIONS, HFInspectResult, NON_WEIGHT_AUX_FILENAMES, build_security_report,
-    classify_task, inspect_repo, is_auxiliary_audio_repo, is_supported_mlx_audio_config,
-    is_supported_transformers_config, resolve_hf_endpoint, select_driver,
+    CACHE_WEIGHT_EXTENSIONS, HFInspectResult, HFSibling, NON_WEIGHT_AUX_FILENAMES,
+    build_security_report, classify_task, inspect_repo, is_auxiliary_audio_repo,
+    is_supported_mlx_audio_config, is_supported_transformers_config, resolve_hf_endpoint,
+    select_driver, sibling_fingerprint,
 };
-use crate::inference::can_python_adapter_load_format;
+use crate::inference::{acquire_driver_worker, can_python_adapter_load_format};
+use crate::model_voices::sync_model_preset_voices;
 use crate::queue::PriorityJobQueue;
+use crate::state::AppState;
 use crate::workers::{
     DriverSpec, EnvProvisioner, RuntimeProvisioner, detect_local_model_format,
     is_vieneu_v3_onnx_dir, load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
@@ -371,6 +376,107 @@ fn is_allowed_file(filename: &str, allow_patterns: &[&str]) -> bool {
         .any(|pat| wildcard_match(&pat.to_ascii_lowercase(), &lower))
 }
 
+fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
+fn link_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    if fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)?;
+    Ok(())
+}
+
+/// Build a map of allowed repository relative paths to their strongest HF fingerprint.
+#[must_use]
+pub fn build_file_hashes_map(
+    siblings: &[HFSibling],
+    allow_patterns: &[&str],
+) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for sib in siblings {
+        if sib.rfilename.starts_with('/')
+            || sib.rfilename.split('/').any(|p| p == "..")
+            || !is_allowed_file(&sib.rfilename, allow_patterns)
+        {
+            continue;
+        }
+        if let Some(fp) = sibling_fingerprint(sib) {
+            map.insert(sib.rfilename.clone(), fp.to_string());
+        }
+    }
+    map
+}
+
+fn parse_saved_file_hashes(metadata_json: &str) -> Option<HashMap<String, String>> {
+    let val: Value = serde_json::from_str(metadata_json).ok()?;
+    let obj = val.get("file_hashes")?.as_object()?;
+    let mut out = HashMap::with_capacity(obj.len());
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            out.insert(k.clone(), s.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn try_reuse_from_previous_snapshot(
+    prev_dir: &Path,
+    prev_hashes: Option<&HashMap<String, String>>,
+    sib: &HFSibling,
+    dst: &Path,
+) -> bool {
+    let prev_path = prev_dir.join(&sib.rfilename);
+    let Ok(meta) = prev_path.metadata() else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if sib.size > 0 && meta.len() != sib.size {
+        return false;
+    }
+    let Some(expected_fp) = sibling_fingerprint(sib) else {
+        return false;
+    };
+    let matches_saved = prev_hashes
+        .and_then(|m| m.get(&sib.rfilename))
+        .is_some_and(|saved| saved == expected_fp);
+    let matches_lfs = if matches_saved {
+        true
+    } else if let Some(expected_sha) = sib.lfs_sha256.as_deref() {
+        sha256_file_hex(&prev_path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_sha))
+    } else {
+        false
+    };
+    if !matches_lfs {
+        return false;
+    }
+    link_or_copy_file(&prev_path, dst).is_ok()
+}
+
 /// Download repository snapshot files into `<hf_home>/hub/models--<owner>--<repo>/snapshots/<sha>/`.
 #[allow(clippy::too_many_arguments)]
 pub async fn download_repo_snapshot(
@@ -383,6 +489,7 @@ pub async fn download_repo_snapshot(
     downloads: &DownloadRegistry,
     event_bus: &EventBus,
     bundle_meta: Option<&Value>,
+    previous_snapshot: Option<(&Path, Option<&HashMap<String, String>>)>,
 ) -> Result<(PathBuf, u64), AppError> {
     let base = resolve_hf_endpoint(Some(endpoint));
     let repo_folder = format!("models--{}", inspect.repo_id.replace('/', "--"));
@@ -458,6 +565,15 @@ pub async fn download_repo_snapshot(
         }
         if target.is_file()
             && (sib.size == 0 || target.metadata().is_ok_and(|m| m.len() >= sib.size))
+        {
+            downloaded_total = downloaded_total.saturating_add(
+                target.metadata().map(|m| m.len()).unwrap_or(sib.size),
+            );
+            emit_progress("downloading", downloaded_total, idx + 1, false, Instant::now(), last_emit);
+            continue;
+        }
+        if let Some((prev_dir, prev_hashes)) = previous_snapshot
+            && try_reuse_from_previous_snapshot(prev_dir, prev_hashes, sib, &target)
         {
             downloaded_total = downloaded_total.saturating_add(
                 target.metadata().map(|m| m.len()).unwrap_or(sib.size),
@@ -766,6 +882,7 @@ pub async fn install_hf_model_job(
                     &dl_reg,
                     &bus,
                     None,
+                    None,
                 )
                 .await;
                 let cancel_reason = dl_reg.unregister_active(&repo_for_job, reg_token).await;
@@ -773,10 +890,13 @@ pub async fn install_hf_model_job(
                     return Err(format!("Download {reason}"));
                 }
                 let (snap_dir, size_bytes) = outcome.map_err(|e| e.to_string())?;
+                let file_hashes = build_file_hashes_map(&inspect.siblings, &allow_patterns);
                 let meta_json = json!({
                     "pipeline_tag": inspect.pipeline_tag,
                     "tags": inspect.tags,
                     "security": inspect.security,
+                    "file_hashes": file_hashes,
+                    "last_modified": inspect.last_modified,
                 })
                 .to_string();
                 let saved = db
@@ -941,13 +1061,17 @@ pub async fn install_bundle_job(
                             &dl_reg,
                             &bus,
                             Some(&bmeta),
+                            None,
                         )
                         .await
                         .map_err(|e| e.to_string())?;
+                        let file_hashes = build_file_hashes_map(&inspect.siblings, &allow_patterns);
                         let meta_json = json!({
                             "pipeline_tag": inspect.pipeline_tag,
                             "tags": inspect.tags,
                             "security": inspect.security,
+                            "file_hashes": file_hashes,
+                            "last_modified": inspect.last_modified,
                         })
                         .to_string();
                         let saved = db
@@ -1212,6 +1336,380 @@ pub async fn prewarm_native_runtimes_for_installed_models(
     }
 }
 
+/// Check all installed models against Hugging Face Hub to detect newer revisions and delta sizes.
+pub async fn check_installed_model_updates(
+    settings: &Settings,
+    db: &Database,
+    hw: &HardwareProfile,
+    http_client: &reqwest::Client,
+) -> Result<Value, AppError> {
+    let models = db.list_models().await?;
+    let endpoint = resolve_hf_endpoint(settings.hf_endpoint.as_deref());
+    let token = settings.hf_token.clone();
+    let sem = Arc::new(Semaphore::new(4));
+    let mut set = JoinSet::new();
+
+    for model in models {
+        let permit = sem.clone();
+        let client = http_client.clone();
+        let ep = endpoint.clone();
+        let tok = token.clone();
+        let hw_clone = hw.clone();
+        set.spawn(async move {
+            let Ok(_guard) = permit.acquire_owned().await else {
+                return None;
+            };
+            let inspect_res = tokio::time::timeout(
+                Duration::from_secs(15),
+                inspect_repo(&client, &ep, &model.hf_repo_id, &hw_clone, tok.as_deref()),
+            )
+            .await;
+            let inspect = match inspect_res {
+                Ok(Ok(res)) => res,
+                Ok(Err(err)) => {
+                    return Some(json!({
+                        "model_id": model.id,
+                        "repo_id": model.hf_repo_id,
+                        "current_sha": model.revision_sha,
+                        "latest_sha": Value::Null,
+                        "has_update": false,
+                        "changed_files_count": 0,
+                        "delta_download_bytes": 0,
+                        "requires_new_trust_approval": false,
+                        "last_modified": Value::Null,
+                        "error": err.to_string(),
+                    }));
+                }
+                Err(_) => {
+                    return Some(json!({
+                        "model_id": model.id,
+                        "repo_id": model.hf_repo_id,
+                        "current_sha": model.revision_sha,
+                        "latest_sha": Value::Null,
+                        "has_update": false,
+                        "changed_files_count": 0,
+                        "delta_download_bytes": 0,
+                        "requires_new_trust_approval": false,
+                        "last_modified": Value::Null,
+                        "error": "timeout",
+                    }));
+                }
+            };
+
+            let has_update = inspect.revision_sha != model.revision_sha
+                && !(inspect.revision_sha == "main" && model.revision_sha == "main");
+            let mut changed_files_count = 0_usize;
+            let mut delta_download_bytes = 0_u64;
+            if has_update {
+                let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
+                    .map(|e| e.allow_patterns.to_vec())
+                    .unwrap_or_default();
+                let prev_hashes = parse_saved_file_hashes(&model.metadata_json);
+                let prev_dir = Path::new(&model.local_path);
+                for sib in &inspect.siblings {
+                    if sib.rfilename.starts_with('/')
+                        || sib.rfilename.split('/').any(|p| p == "..")
+                        || !is_allowed_file(&sib.rfilename, &allow_patterns)
+                    {
+                        continue;
+                    }
+                    let unchanged = if let (Some(hashes), Some(fp)) =
+                        (prev_hashes.as_ref(), sibling_fingerprint(sib))
+                    {
+                        hashes.get(&sib.rfilename).is_some_and(|h| h == fp)
+                    } else {
+                        let local_f = prev_dir.join(&sib.rfilename);
+                        local_f.is_file()
+                            && sib.size > 0
+                            && local_f.metadata().is_ok_and(|m| m.len() == sib.size)
+                    };
+                    if !unchanged {
+                        changed_files_count += 1;
+                        delta_download_bytes = delta_download_bytes.saturating_add(sib.size);
+                    }
+                }
+            }
+            let requires_new_trust_approval =
+                inspect.security.requires_trust_remote_code && !model.trust_remote_code_approved;
+
+            Some(json!({
+                "model_id": model.id,
+                "repo_id": model.hf_repo_id,
+                "current_sha": model.revision_sha,
+                "latest_sha": inspect.revision_sha,
+                "has_update": has_update,
+                "changed_files_count": changed_files_count,
+                "delta_download_bytes": delta_download_bytes,
+                "requires_new_trust_approval": requires_new_trust_approval,
+                "last_modified": inspect.last_modified,
+                "error": Value::Null,
+            }))
+        });
+    }
+
+    let mut items = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some(item)) = joined {
+            items.push(item);
+        }
+    }
+    items.sort_by_key(|item| {
+        let has = item.get("has_update").and_then(Value::as_bool).unwrap_or(false);
+        let repo = item.get("repo_id").and_then(Value::as_str).unwrap_or("").to_string();
+        (!has, repo)
+    });
+    let updates_available = items
+        .iter()
+        .filter(|i| i.get("has_update").and_then(Value::as_bool).unwrap_or(false))
+        .count();
+
+    Ok(json!({
+        "checked_at": Utc::now().to_rfc3339(),
+        "updates_available": updates_available,
+        "items": items,
+    }))
+}
+
+/// Queue a delta update for an installed Hugging Face model, safely preserving ID & user data.
+pub async fn update_installed_model_job(
+    model_id: String,
+    trust_remote_code_approved: bool,
+    hf_token: Option<String>,
+    state: Arc<AppState>,
+) -> Result<Value, AppError> {
+    let existing = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    let cfg = state.settings.read().await.clone();
+    let endpoint = resolve_hf_endpoint(cfg.hf_endpoint.as_deref());
+    let eff_token = hf_token.or_else(|| cfg.hf_token.clone());
+
+    let inspect = inspect_repo(
+        &state.http_client,
+        &endpoint,
+        &existing.hf_repo_id,
+        &state.hardware,
+        eff_token.as_deref(),
+    )
+    .await?;
+
+    if inspect.security.requires_trust_remote_code
+        && !existing.trust_remote_code_approved
+        && !trust_remote_code_approved
+    {
+        return Err(AppError::BadRequest(format!(
+            "Repository '{}' requires explicit trust_remote_code approval before update",
+            inspect.repo_id
+        )));
+    }
+
+    let prev_dir = PathBuf::from(&existing.local_path);
+    if inspect.revision_sha == existing.revision_sha && prev_dir.is_dir() {
+        return Ok(json!({
+            "status": "up_to_date",
+            "model_id": existing.id,
+            "repo_id": existing.hf_repo_id,
+            "revision_sha": existing.revision_sha,
+        }));
+    }
+
+    let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
+        .map(|e| e.allow_patterns.to_vec())
+        .unwrap_or_default();
+    let prev_hashes = parse_saved_file_hashes(&existing.metadata_json);
+    let canonical_repo = existing.hf_repo_id.clone();
+    let approved_flag = existing.trust_remote_code_approved || trust_remote_code_approved;
+
+    let reg_token = state
+        .downloads
+        .register_active(
+            &canonical_repo,
+            json!({
+                "repo_id": canonical_repo,
+                "revision_sha": inspect.revision_sha,
+                "status": "downloading",
+                "progress": 0.0,
+                "downloaded_bytes": 0,
+                "total_bytes": inspect.estimated_disk_bytes,
+                "speed_bytes_per_sec": 0.0,
+                "is_update": true,
+            }),
+            ResumeSpec::Single {
+                repo_id: canonical_repo.clone(),
+                driver_override: Some(existing.driver_id.clone()),
+                trust_remote_code_approved: approved_flag,
+                hf_token: eff_token.clone(),
+            },
+            cfg.hf_home.clone(),
+            None,
+        )
+        .await;
+
+    let st = state.clone();
+    let repo_for_job = canonical_repo.clone();
+    let existing_for_job = existing.clone();
+    let job = state
+        .queue
+        .submit_background(
+            "hf_update",
+            json!({ "model_id": existing.id, "repo_id": canonical_repo }),
+            Some(format!("hf_update:{canonical_repo}")),
+            move || async move {
+                let outcome = download_repo_snapshot(
+                    &st.http_client,
+                    &endpoint,
+                    &inspect,
+                    &cfg.hf_home,
+                    eff_token.as_deref(),
+                    &allow_patterns,
+                    &st.downloads,
+                    &st.event_bus,
+                    None,
+                    prev_dir
+                        .is_dir()
+                        .then_some((prev_dir.as_path(), prev_hashes.as_ref())),
+                )
+                .await;
+                let cancel_reason = st
+                    .downloads
+                    .unregister_active(&repo_for_job, reg_token)
+                    .await;
+                if let Some(reason) = cancel_reason {
+                    return Err(format!("Update {reason}"));
+                }
+                let (snap_dir, size_bytes) = outcome.map_err(|e| e.to_string())?;
+
+                let was_loaded = st
+                    .pool
+                    .get_loaded_worker(&existing_for_job.id)
+                    .await
+                    .is_some();
+                if was_loaded {
+                    let _ = st.pool.unload_model(&existing_for_job.id).await;
+                }
+
+                let file_hashes = build_file_hashes_map(&inspect.siblings, &allow_patterns);
+                let meta_json = json!({
+                    "pipeline_tag": inspect.pipeline_tag,
+                    "tags": inspect.tags,
+                    "security": inspect.security,
+                    "file_hashes": file_hashes,
+                    "last_modified": inspect.last_modified,
+                })
+                .to_string();
+                let next_driver = if inspect.recommended_driver.is_empty() {
+                    existing_for_job.driver_id.as_str()
+                } else {
+                    inspect.recommended_driver.as_str()
+                };
+                let next_task = if inspect.task_type == "unknown" {
+                    existing_for_job.task_type.as_str()
+                } else {
+                    inspect.task_type.as_str()
+                };
+
+                let saved = st
+                    .db
+                    .upsert_model(NewModel {
+                        hf_repo_id: &existing_for_job.hf_repo_id,
+                        revision_sha: &inspect.revision_sha,
+                        task_type: next_task,
+                        driver_id: next_driver,
+                        local_path: &snap_dir.to_string_lossy(),
+                        size_bytes: size_bytes as i64,
+                        trust_remote_code_approved: approved_flag,
+                        status: "ready",
+                        metadata_json: &meta_json,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                provision_model_runtime_after_download(
+                    &saved.hf_repo_id,
+                    &saved.revision_sha,
+                    &saved.driver_id,
+                    &snap_dir,
+                    size_bytes,
+                    &cfg,
+                    &st.hardware,
+                    &st.provisioner,
+                    &st.runtime_provisioner,
+                    &st.http_client,
+                    &st.event_bus,
+                    None,
+                )
+                .await;
+
+                // Remove old snapshot only when it is a sibling folder inside `<repo>/snapshots/`.
+                if prev_dir != snap_dir
+                    && prev_dir.is_dir()
+                    && prev_dir.parent().is_some()
+                    && prev_dir.parent() == snap_dir.parent()
+                    && let Err(err) = fs::remove_dir_all(&prev_dir)
+                {
+                    warn!(
+                        "Could not remove old snapshot {}: {err}",
+                        prev_dir.display()
+                    );
+                }
+
+                if saved.task_type.eq_ignore_ascii_case("tts") {
+                    let _ = sync_model_preset_voices(&st.db, &saved, &cfg, Some(&st.pool)).await;
+                }
+
+                let mut reloaded = false;
+                if was_loaded {
+                    let registry = load_driver_registry(&cfg);
+                    if let Some(driver) = registry.get(&saved.driver_id) {
+                        match acquire_driver_worker(&st, &saved, driver, &saved.task_type).await {
+                            Ok(_) => reloaded = true,
+                            Err(err) => warn!(
+                                "Updated model {} could not reload automatically: {err}",
+                                saved.hf_repo_id
+                            ),
+                        }
+                    }
+                }
+
+                st.event_bus.publish(
+                    "download.progress",
+                    json!({
+                        "repo_id": saved.hf_repo_id,
+                        "revision_sha": saved.revision_sha,
+                        "status": "completed",
+                        "progress": 1.0,
+                        "downloaded_bytes": size_bytes,
+                        "total_bytes": size_bytes,
+                        "speed_bytes_per_sec": 0.0,
+                        "model_id": saved.id,
+                        "updated": true,
+                        "reloaded": reloaded,
+                    }),
+                );
+                Ok(json!({
+                    "model_id": saved.id,
+                    "repo_id": saved.hf_repo_id,
+                    "revision_sha": saved.revision_sha,
+                    "reloaded": reloaded,
+                }))
+            },
+        )
+        .await;
+
+    state
+        .downloads
+        .attach_job_id(&canonical_repo, reg_token, job.id.clone())
+        .await;
+    Ok(json!({
+        "status": "queued",
+        "job_id": job.id,
+        "model_id": existing.id,
+        "repo_id": canonical_repo,
+    }))
+}
+
 /// Reconcile SQLite models table with local `HF_HOME` cache snapshots.
 pub async fn sync_local_hf_cache_report(
     settings: &Settings,
@@ -1396,5 +1894,52 @@ mod tests {
         let updated = db.get_model(&model.id).await.unwrap().unwrap();
         assert_eq!(updated.driver_id, "vieneu-tts");
         db.close().await;
+    }
+
+    #[test]
+    fn delta_snapshot_reuse_hardlinks_matching_hash_and_skips_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev_dir = dir.path().join("snap_old");
+        let next_dir = dir.path().join("snap_new");
+        fs::create_dir_all(&prev_dir).unwrap();
+        fs::create_dir_all(&next_dir).unwrap();
+
+        let payload_unchanged = b"same-model-weights-data";
+        let payload_changed = b"old-config-json";
+        fs::write(prev_dir.join("model.bin"), payload_unchanged).unwrap();
+        fs::write(prev_dir.join("config.json"), payload_changed).unwrap();
+        let real_sha = sha256_file_hex(&prev_dir.join("model.bin")).unwrap();
+
+        let mut saved_hashes = HashMap::new();
+        saved_hashes.insert("config.json".to_string(), "blob-old".to_string());
+
+        let unchanged_sib = HFSibling {
+            rfilename: "model.bin".to_string(),
+            size: payload_unchanged.len() as u64,
+            blob_id: None,
+            lfs_sha256: Some(real_sha),
+        };
+        let changed_sib = HFSibling {
+            rfilename: "config.json".to_string(),
+            size: payload_changed.len() as u64,
+            blob_id: Some("blob-new".to_string()),
+            lfs_sha256: None,
+        };
+
+        assert!(try_reuse_from_previous_snapshot(
+            &prev_dir,
+            Some(&saved_hashes),
+            &unchanged_sib,
+            &next_dir.join("model.bin"),
+        ));
+        assert_eq!(fs::read(next_dir.join("model.bin")).unwrap(), payload_unchanged);
+
+        assert!(!try_reuse_from_previous_snapshot(
+            &prev_dir,
+            Some(&saved_hashes),
+            &changed_sib,
+            &next_dir.join("config.json"),
+        ));
+        assert!(!next_dir.join("config.json").exists());
     }
 }

@@ -900,3 +900,41 @@ async fn voice_preview_route_and_tone_patch_work() {
     state.queue.stop().await;
     state.db.close().await;
 }
+
+#[tokio::test]
+async fn hf_updates_and_update_model_routes_work() {
+    let (_dir, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    let updates_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/hf/updates?force=true")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updates_resp.status(), StatusCode::OK);
+    let updates_json = read_json(updates_resp).await;
+    assert_eq!(updates_json["updates_available"], 0);
+    assert_eq!(updates_json["items"].as_array().unwrap().len(), 0);
+
+    let missing_resp = app
+        .oneshot(
+            Request::post("/api/v1/hf/update")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "model_id": "nonexistent-id" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    let missing_json = read_json(missing_resp).await;
+    assert_eq!(missing_json["detail"], "Model not found");
+
+    state.queue.stop().await;
+    state.db.close().await;
+}

@@ -135,6 +135,16 @@ pub struct HFSecurityReport {
 pub struct HFSibling {
     pub rfilename: String,
     pub size: u64,
+    #[serde(default)]
+    pub blob_id: Option<String>,
+    #[serde(default)]
+    pub lfs_sha256: Option<String>,
+}
+
+/// Return the strongest available Hugging Face content fingerprint for a sibling file.
+#[must_use]
+pub fn sibling_fingerprint(s: &HFSibling) -> Option<&str> {
+    s.lfs_sha256.as_deref().or(s.blob_id.as_deref())
 }
 
 /// Structured inspection output returned before downloading a repository.
@@ -142,6 +152,8 @@ pub struct HFSibling {
 pub struct HFInspectResult {
     pub repo_id: String,
     pub revision_sha: String,
+    #[serde(default)]
+    pub last_modified: Option<String>,
     pub pipeline_tag: Option<String>,
     pub task_type: String,
     pub recommended_driver: String,
@@ -531,6 +543,10 @@ pub async fn inspect_repo(
         .and_then(Value::as_str)
         .unwrap_or("main")
         .to_string();
+    let last_modified = info
+        .get("lastModified")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let pipeline_tag = info
         .get("pipeline_tag")
         .and_then(Value::as_str)
@@ -559,10 +575,20 @@ pub async fn inspect_repo(
             if WEIGHT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
                 weight_bytes = weight_bytes.saturating_add(size);
             }
+            let blob_id = s
+                .get("blobId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let lfs_sha256 = s
+                .pointer("/lfs/oid")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             filenames.push(name.to_string());
             siblings.push(HFSibling {
                 rfilename: name.to_string(),
                 size,
+                blob_id,
+                lfs_sha256,
             });
         }
     }
@@ -615,6 +641,7 @@ pub async fn inspect_repo(
     Ok(HFInspectResult {
         repo_id: resolved_id,
         revision_sha,
+        last_modified,
         pipeline_tag,
         task_type,
         recommended_driver,

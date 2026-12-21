@@ -20,11 +20,38 @@ use crate::hf::catalog::{
     resolve_feature_readiness, resolve_install_plan, summarize_hardware,
 };
 use crate::hf::downloader::{
-    ResumeSpec, install_bundle_job, install_hf_model_job, sync_local_hf_cache_report,
+    ResumeSpec, check_installed_model_updates, install_bundle_job, install_hf_model_job,
+    sync_local_hf_cache_report, update_installed_model_job,
 };
 use crate::hf::inspector::{inspect_repo, resolve_hf_endpoint, search_hf_models};
 use crate::state::AppState;
 use crate::workers::load_driver_registry;
+
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+static UPDATE_CHECK_CACHE: OnceLock<RwLock<Option<(Instant, Value)>>> = OnceLock::new();
+
+fn updates_cache() -> &'static RwLock<Option<(Instant, Value)>> {
+    UPDATE_CHECK_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// Clear the cached Hugging Face model update check result (called on install/update/delete/rescan).
+pub async fn invalidate_model_updates_cache() {
+    *updates_cache().write().await = None;
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct UpdatesQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateModelRequest {
+    model_id: String,
+    #[serde(default)]
+    trust_remote_code_approved: bool,
+    hf_token: Option<String>,
+}
 
 /// Register `/api/v1/hf/*` routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -35,6 +62,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/hf/inspect", post(hf_inspect))
         .route("/api/v1/hf/install", post(hf_install))
         .route("/api/v1/hf/install-bundle", post(hf_install_bundle))
+        .route("/api/v1/hf/updates", get(hf_check_updates))
+        .route("/api/v1/hf/update", post(hf_update_model))
         .route("/api/v1/hf/downloads", get(hf_downloads))
         .route("/api/v1/hf/downloads/pause", post(hf_download_pause))
         .route("/api/v1/hf/downloads/resume", post(hf_download_resume))
@@ -542,6 +571,7 @@ async fn hf_install(
         state.http_client.clone(),
     )
     .await?;
+    invalidate_model_updates_cache().await;
     Ok(Json(json!({ "job_id": job_id, "status": "queued" })))
 }
 
@@ -600,6 +630,7 @@ async fn hf_install_bundle(
         state.http_client.clone(),
     )
     .await?;
+    invalidate_model_updates_cache().await;
     Ok(Json(json!({
         "job_id": job_id,
         "status": "queued",
@@ -710,6 +741,46 @@ async fn hf_download_cancel(
     Ok(Json(res))
 }
 
+async fn hf_check_updates(
+    Query(query): Query<UpdatesQuery>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, AppError> {
+    if !query.force
+        && let Some((ts, cached_val)) = updates_cache().read().await.clone()
+        && ts.elapsed() < UPDATE_CACHE_TTL
+    {
+        let mut val = cached_val;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("cached".to_string(), json!(true));
+        }
+        return Ok(Json(val));
+    }
+
+    let cfg = state.settings.read().await.clone();
+    let mut fresh =
+        check_installed_model_updates(&cfg, &state.db, &state.hardware, &state.http_client).await?;
+    *updates_cache().write().await = Some((Instant::now(), fresh.clone()));
+    if let Some(obj) = fresh.as_object_mut() {
+        obj.insert("cached".to_string(), json!(false));
+    }
+    Ok(Json(fresh))
+}
+
+async fn hf_update_model(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<UpdateModelRequest>,
+) -> Result<Json<Value>, AppError> {
+    invalidate_model_updates_cache().await;
+    let res = update_installed_model_job(
+        payload.model_id,
+        payload.trust_remote_code_approved,
+        payload.hf_token,
+        state,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
 async fn hf_rescan_cache(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
     let cfg = state.settings.read().await.clone();
     let report = sync_local_hf_cache_report(&cfg, &state.db, &state.hardware).await?;
@@ -720,5 +791,6 @@ async fn hf_rescan_cache(State(state): State<Arc<AppState>>) -> Result<Json<Valu
             }
         }
     }
+    invalidate_model_updates_cache().await;
     Ok(Json(report))
 }
