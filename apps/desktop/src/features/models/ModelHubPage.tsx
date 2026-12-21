@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
+  Autocomplete,
   Button,
   Card,
   Checkbox,
@@ -12,6 +13,7 @@ import {
   ListBox,
   Modal,
   ProgressBar,
+  SearchField,
   Select,
   Spinner,
   Tabs,
@@ -223,7 +225,7 @@ function formatCatalogLang(tag: string, locale: Locale): string {
   return tag;
 }
 
-type CatalogSortOption = "recommended" | "downloads" | "usage" | "ram";
+type CatalogSortOption = "recommended" | "native" | "downloads" | "usage" | "ram";
 
 function tierSortRank(tier: string): number {
   if (tier === "optimal") return 0;
@@ -232,18 +234,78 @@ function tierSortRank(tier: string): number {
   return 3;
 }
 
-type CatalogLanguageFilter = "all" | "VI" | "EN" | "ZH" | "JA" | "KO" | "ES" | "FR" | "DE";
+type CatalogLanguageFilter = string;
 
-const CATALOG_LANGUAGE_OPTIONS: ReadonlyArray<{ id: Exclude<CatalogLanguageFilter, "all">; label: string }> = [
-  { id: "VI", label: "Tiếng Việt (VI)" },
-  { id: "EN", label: "English (EN)" },
-  { id: "ZH", label: "中文 (ZH)" },
-  { id: "JA", label: "日本語 (JA)" },
-  { id: "KO", label: "한국어 (KO)" },
-  { id: "ES", label: "Español (ES)" },
-  { id: "FR", label: "Français (FR)" },
-  { id: "DE", label: "Deutsch (DE)" },
+interface LanguageOption {
+  id: string;
+  label: string;
+  search: string;
+}
+
+const CATALOG_LANGUAGE_OPTIONS: ReadonlyArray<LanguageOption> = [
+  { id: "VI", label: "Tiếng Việt (VI)", search: "vietnamese tieng viet vi" },
+  { id: "EN", label: "English (EN)", search: "english tieng anh en" },
+  { id: "ZH", label: "中文 (ZH)", search: "chinese mandarin tieng trung zh" },
+  { id: "JA", label: "日本語 (JA)", search: "japanese tieng nhat ja" },
+  { id: "KO", label: "한국어 (KO)", search: "korean tieng han ko" },
+  { id: "ES", label: "Español (ES)", search: "spanish tieng tay ban nha es" },
+  { id: "FR", label: "Français (FR)", search: "french tieng phap fr" },
+  { id: "DE", label: "Deutsch (DE)", search: "german tieng duc de" },
+  { id: "IT", label: "Italiano (IT)", search: "italian tieng y it" },
+  { id: "PT", label: "Português (PT)", search: "portuguese tieng bo dao nha pt" },
+  { id: "RU", label: "Русский (RU)", search: "russian tieng nga ru" },
+  { id: "AR", label: "العربية (AR)", search: "arabic tieng a rap ar" },
+  { id: "HI", label: "हिन्दी (HI)", search: "hindi tieng an do hi" },
+  { id: "TH", label: "ไทย (TH)", search: "thai tieng thai th" },
+  { id: "ID", label: "Bahasa Indonesia (ID)", search: "indonesian tieng indonesia id" },
+  { id: "NL", label: "Nederlands (NL)", search: "dutch tieng ha lan nl" },
+  { id: "PL", label: "Polski (PL)", search: "polish tieng ba lan pl" },
+  { id: "TR", label: "Türkçe (TR)", search: "turkish tieng tho nhi ky tr" },
+  { id: "SV", label: "Svenska (SV)", search: "swedish tieng thuy dien sv" },
+  { id: "UK", label: "Українська (UK)", search: "ukrainian tieng ukraina uk" },
+  { id: "MS", label: "Bahasa Melayu (MS)", search: "malay tieng ma lai ms" },
+  { id: "CS", label: "Čeština (CS)", search: "czech tieng sec cs" },
+  { id: "EL", label: "Ελληνικά (EL)", search: "greek tieng hy lap el" },
+  { id: "HE", label: "עברית (HE)", search: "hebrew tieng do thai he" },
+  { id: "TL", label: "Tagalog (TL)", search: "tagalog filipino tieng philippines tl" },
+  { id: "YUE", label: "廣東話 (YUE)", search: "cantonese quang dong yue" },
+  { id: "KM", label: "ភាសាខ្មែរ (KM)", search: "khmer cambodian tieng campuchia km" },
+  { id: "LO", label: "ພາສາລາວ (LO)", search: "lao tieng lao lo" },
+  { id: "MY", label: "မြန်မာ (MY)", search: "burmese myanmar tieng mien dien my" },
+  { id: "BN", label: "বাংলা (BN)", search: "bengali tieng bengal bn" },
+  { id: "TA", label: "தமிழ் (TA)", search: "tamil tieng tamil ta" },
+  { id: "UR", label: "اردو (UR)", search: "urdu tieng urdu ur" },
+  { id: "FA", label: "فارسی (FA)", search: "persian farsi tieng ba tu fa" },
+  { id: "FI", label: "Suomi (FI)", search: "finnish tieng phan lan fi" },
+  { id: "DA", label: "Dansk (DA)", search: "danish tieng dan mach da" },
+  { id: "NO", label: "Norsk (NO)", search: "norwegian tieng na uy no" },
+  { id: "RO", label: "Română (RO)", search: "romanian tieng rumani ro" },
+  { id: "HU", label: "Magyar (HU)", search: "hungarian tieng hungary hu" },
+  { id: "BG", label: "Български (BG)", search: "bulgarian tieng bulgaria bg" },
+  { id: "HR", label: "Hrvatski (HR)", search: "croatian tieng croatia hr" },
+  { id: "SK", label: "Slovenčina (SK)", search: "slovak tieng slovakia sk" },
 ];
+
+const VOX30_LANGS = new Set([
+  "AR", "CS", "DA", "DE", "EL", "EN", "ES", "FA", "FI", "FR",
+  "HE", "HI", "HR", "HU", "ID", "IT", "JA", "KO", "MS", "NL",
+  "NO", "PL", "PT", "RO", "RU", "SK", "SV", "TH", "TR", "UK",
+  "VI", "ZH",
+]);
+
+const XTTS17_LANGS = new Set([
+  "AR", "CS", "DE", "EN", "ES", "FR", "HI", "HU", "IT", "JA",
+  "KO", "NL", "PL", "PT", "RU", "TR", "ZH",
+]);
+
+function normalizeSearchText(input: string): string {
+  return input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .trim();
+}
 
 type ModelsViewMode = "grid" | "list";
 const VIEW_MODE_STORAGE_KEY = "vs_models_view_mode";
@@ -356,6 +418,15 @@ function ModelExternalLinks({
 function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilter): boolean {
   if (filter === "all") return true;
   const target = filter.toUpperCase();
+  if (target === "INSTRUMENTAL") {
+    return languages.some((raw) => raw.trim().toUpperCase() === "INSTRUMENTAL");
+  }
+  if (target === "MULTILINGUAL") {
+    return languages.some((raw) => {
+      const upper = raw.trim().toUpperCase();
+      return upper === "MULTILINGUAL" || upper.includes("LANGUAGES");
+    });
+  }
   return languages.some((raw) => {
     const upper = raw.trim().toUpperCase();
     return (
@@ -363,20 +434,18 @@ function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilt
       upper.startsWith(`${target} (`) ||
       upper === "MULTILINGUAL" ||
       upper.includes("600+ LANGUAGES") ||
-      upper.includes("30 LANGUAGES")
+      upper.includes("50+ LANGUAGES") ||
+      (upper.includes("30 LANGUAGES") && VOX30_LANGS.has(target)) ||
+      (upper.includes("18 LANGUAGES") && (XTTS17_LANGS.has(target) || target === "VI")) ||
+      (upper.includes("17 LANGUAGES") && XTTS17_LANGS.has(target))
     );
   });
 }
 
-type ModelFilterOption = "all" | "native" | CatalogTaskFilter;
+type ModelFilterOption = "all" | CatalogTaskFilter;
 
-function matchesTaskFilter(
-  taskType: string,
-  nativeSupported: boolean | undefined,
-  filter: ModelFilterOption,
-): boolean {
+function matchesTaskFilter(taskType: string, filter: ModelFilterOption): boolean {
   if (filter === "all") return true;
-  if (filter === "native") return Boolean(nativeSupported);
   if (filter === "music_suite") {
     return taskType === "music" || taskType === "stem" || taskType === "svc";
   }
@@ -564,7 +633,7 @@ export function ModelHubPage() {
         compatible_only: "true",
         smooth_only: "false",
       });
-      if (taskFilter !== "all" && taskFilter !== "native") {
+      if (taskFilter !== "all") {
         params.set("task", taskFilter);
       }
       return apiFetch<SearchResponse>(`/api/v1/hf/search?${params.toString()}`);
@@ -890,8 +959,9 @@ export function ModelHubPage() {
   const filteredCatalogItems = [...catalogItems]
     .filter(
       (item) =>
-        matchesTaskFilter(item.task_type, item.native_supported, taskFilter) &&
-        matchesCatalogLanguage(item.languages, langFilter),
+        matchesTaskFilter(item.task_type, taskFilter) &&
+        matchesCatalogLanguage(item.languages, langFilter) &&
+        (sortBy !== "native" || Boolean(item.native_supported)),
     )
     .sort((a, b) => {
       const dlA = a.downloads ?? 0;
@@ -920,7 +990,7 @@ export function ModelHubPage() {
       return natA - natB || featA - featB || tierA - tierB || dlB - dlA || ramA - ramB;
     });
   const searchItems = (searchQuery.data?.items ?? []).filter(
-    (item) => taskFilter !== "native" || Boolean(item.native_supported),
+    (item) => sortBy !== "native" || Boolean(item.native_supported),
   );
   const catalogByRepo = new Map<string, CatalogModelItem>();
   for (const item of catalogItems) {
@@ -1160,21 +1230,11 @@ export function ModelHubPage() {
                     </Select.Trigger>
                     <Select.Popover>
                       <ListBox>
-                        {(["all", "native", "tts", "stt", "music_suite"] as const).map((key) => {
-                          const label =
-                            key === "all"
-                              ? t("allTasks")
-                              : key === "native"
-                                ? t("modelsNativeOnlyToggle")
-                                : t(taskLabelKey(key));
+                        {(["all", "tts", "stt", "music_suite"] as const).map((key) => {
+                          const label = key === "all" ? t("allTasks") : t(taskLabelKey(key));
                           return (
                             <ListBox.Item key={key} id={key} textValue={label}>
-                              <span className="inline-flex items-center gap-1.5">
-                                {key === "native" && (
-                                  <Zap className="h-3.5 w-3.5 shrink-0 text-success" />
-                                )}
-                                {label}
-                              </span>
+                              {label}
                               <ListBox.ItemIndicator />
                             </ListBox.Item>
                           );
@@ -1184,34 +1244,68 @@ export function ModelHubPage() {
                   </Select>
 
                   {submittedSearch === null && (
-                    <Select
+                    <Autocomplete
                       variant="secondary"
                       aria-label={t("modelsLangFilterLabel")}
                       value={langFilter}
-                      onChange={(val) =>
-                        setLangFilter((val ? String(val) : "all") as CatalogLanguageFilter)
-                      }
-                      className="w-40 shrink-0"
+                      onChange={(val) => setLangFilter(val ? String(val) : "all")}
+                      className="w-48 shrink-0"
                     >
-                      <Select.Trigger>
-                        <Select.Value />
-                        <Select.Indicator />
-                      </Select.Trigger>
-                      <Select.Popover>
-                        <ListBox>
-                          <ListBox.Item id="all" textValue={t("modelsAllLanguages")}>
-                            {t("modelsAllLanguages")}
-                            <ListBox.ItemIndicator />
-                          </ListBox.Item>
-                          {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
-                            <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
-                              {opt.label}
+                      <Autocomplete.Trigger>
+                        <Autocomplete.Value />
+                        <Autocomplete.Indicator />
+                      </Autocomplete.Trigger>
+                      <Autocomplete.Popover>
+                        <Autocomplete.Filter
+                          filter={(textValue, inputValue) => {
+                            const q = normalizeSearchText(inputValue);
+                            if (!q) return true;
+                            return normalizeSearchText(textValue).includes(q);
+                          }}
+                        >
+                          <SearchField autoFocus className="m-2">
+                            <SearchField.Group>
+                              <SearchField.SearchIcon />
+                              <SearchField.Input placeholder={t("modelsLangSearchPlaceholder")} />
+                              <SearchField.ClearButton />
+                            </SearchField.Group>
+                          </SearchField>
+                          <ListBox className="max-h-64 overflow-y-auto">
+                            <ListBox.Item
+                              id="all"
+                              textValue={`${t("modelsAllLanguages")} all tat ca`}
+                            >
+                              {t("modelsAllLanguages")}
                               <ListBox.ItemIndicator />
                             </ListBox.Item>
-                          ))}
-                        </ListBox>
-                      </Select.Popover>
-                    </Select>
+                            <ListBox.Item
+                              id="MULTILINGUAL"
+                              textValue={`${t("modelsLangMultilingual")} multilingual da ngon ngu multi`}
+                            >
+                              {t("modelsLangMultilingual")}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item
+                              id="INSTRUMENTAL"
+                              textValue={`${t("modelsLangInstrumental")} instrumental khong loi nhac nen`}
+                            >
+                              {t("modelsLangInstrumental")}
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            {CATALOG_LANGUAGE_OPTIONS.map((opt) => (
+                              <ListBox.Item
+                                key={opt.id}
+                                id={opt.id}
+                                textValue={`${opt.label} ${opt.search}`}
+                              >
+                                {opt.label}
+                                <ListBox.ItemIndicator />
+                              </ListBox.Item>
+                            ))}
+                          </ListBox>
+                        </Autocomplete.Filter>
+                      </Autocomplete.Popover>
+                    </Autocomplete>
                   )}
 
                   {submittedSearch === null && (
@@ -1233,6 +1327,7 @@ export function ModelHubPage() {
                           {(
                             [
                               ["recommended", "modelsSortRecommended"],
+                              ["native", "modelsNativeOnlyToggle"],
                               ["downloads", "modelsSortDownloads"],
                               ["usage", "modelsSortUsage"],
                               ["ram", "modelsSortRam"],
@@ -1349,8 +1444,8 @@ export function ModelHubPage() {
                     </p>
                     <p className="text-xs text-muted">{t("modelsEmptySearchHint")}</p>
                   </div>
-                  {taskFilter === "native" && (
-                    <Button size="sm" variant="secondary" onPress={() => setTaskFilter("all")}>
+                  {sortBy === "native" && (
+                    <Button size="sm" variant="secondary" onPress={() => setSortBy("recommended")}>
                       {t("modelsResetFiltersBtn")}
                     </Button>
                   )}
@@ -1581,6 +1676,7 @@ export function ModelHubPage() {
                     onPress={() => {
                       setLangFilter("all");
                       setTaskFilter("all");
+                      setSortBy("recommended");
                     }}
                   >
                     {t("modelsResetFiltersBtn")}

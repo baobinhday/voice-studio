@@ -418,7 +418,16 @@ impl RuntimeProvisioner {
             dst
         };
 
-        emit_runtime_progress(event_bus, "sea-g2p", "SEA-G2P", "ready", 1.0, 0, None, None);
+        emit_runtime_progress(
+            event_bus,
+            "sea-g2p",
+            "SEA-G2P",
+            "completed",
+            1.0,
+            0,
+            None,
+            None,
+        );
         Ok((lib_path, dict_path))
     }
 
@@ -489,7 +498,7 @@ impl RuntimeProvisioner {
             event_bus,
             "moss-codec",
             "MOSS Audio Codec",
-            "ready",
+            "completed",
             1.0,
             0,
             None,

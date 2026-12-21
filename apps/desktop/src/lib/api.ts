@@ -1979,7 +1979,7 @@ export function useEngineEvents() {
               variant: "accent",
             });
           }
-        } else if (status === "completed") {
+        } else if (status === "completed" || status === "ready") {
           if (existingId) {
             toast.close(existingId);
             runtimeToasts.delete(runtime);

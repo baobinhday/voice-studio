@@ -12,6 +12,7 @@ use reqwest::header::RANGE;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
+use tracing::warn;
 
 use crate::config::Settings;
 use crate::db::{Database, NewModel};
@@ -24,7 +25,13 @@ use crate::hf::inspector::{
     classify_task, inspect_repo, is_auxiliary_audio_repo, is_supported_mlx_audio_config,
     is_supported_transformers_config, resolve_hf_endpoint, select_driver,
 };
+use crate::inference::can_python_adapter_load_format;
 use crate::queue::PriorityJobQueue;
+use crate::workers::{
+    EnvProvisioner, RuntimeProvisioner, detect_local_model_format, is_vieneu_v3_onnx_dir,
+    load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
+    resolve_native_binary_for_driver, resolve_ort_dylib, resolve_sea_g2p_runtime,
+};
 
 /// Spec saved so a paused single-repo or bundle download can resume cleanly.
 #[derive(Debug, Clone)]
@@ -532,6 +539,146 @@ pub async fn download_repo_snapshot(
     Ok((snap_dir, actual_size))
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn provision_model_runtime_after_download(
+    repo_id: &str,
+    revision_sha: &str,
+    driver_id: &str,
+    snap_dir: &Path,
+    size_bytes: u64,
+    settings: &Settings,
+    hardware: &HardwareProfile,
+    provisioner: &EnvProvisioner,
+    runtime_provisioner: &RuntimeProvisioner,
+    http_client: &reqwest::Client,
+    event_bus: &EventBus,
+    bundle_meta: Option<&Value>,
+) {
+    let registry = load_driver_registry(settings);
+    let Some(driver) = registry.get(driver_id) else {
+        return;
+    };
+
+    let emit_provisioning = || {
+        let mut payload = json!({
+            "repo_id": repo_id,
+            "revision_sha": revision_sha,
+            "status": "provisioning",
+            "progress": 0.96,
+            "downloaded_bytes": size_bytes,
+            "total_bytes": size_bytes,
+            "speed_bytes_per_sec": 0.0,
+        });
+        if let (Some(obj), Some(Value::Object(meta))) = (payload.as_object_mut(), bundle_meta) {
+            for (k, v) in meta {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        event_bus.publish("download.progress", payload);
+    };
+
+    if let Some(bin) = resolve_native_binary_for_driver(driver, Some(snap_dir), settings) {
+        let stem = bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+            .unwrap_or("");
+        let needs_ort = matches!(stem, "vs-worker-onnx" | "vs-worker-gguf");
+        let driver_low = driver.manifest.id.to_ascii_lowercase();
+        let repo_low = repo_id.to_ascii_lowercase();
+        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(snap_dir);
+        let needs_espeak = !is_vieneu_v3
+            && (stem == "vs-worker-gguf"
+                || (stem == "vs-worker-onnx"
+                    && (driver_low.contains("kokoro")
+                        || repo_low.contains("kokoro")
+                        || driver_low.contains("vieneu")
+                        || repo_low.contains("vieneu"))));
+
+        let missing_ort = needs_ort && resolve_ort_dylib(settings).is_none();
+        let missing_espeak = needs_espeak && resolve_espeak_ng_dylib(settings).0.is_none();
+        let missing_sea_g2p = is_vieneu_v3 && {
+            let (sl, sd) = resolve_sea_g2p_runtime(settings);
+            sl.is_none() || sd.is_none()
+        };
+        let missing_moss = is_vieneu_v3 && resolve_moss_codec_dir(settings).is_none();
+
+        if !(missing_ort || missing_espeak || missing_sea_g2p || missing_moss) {
+            return;
+        }
+        emit_provisioning();
+
+        let mut runtime_err: Option<AppError> = None;
+        if missing_ort
+            && let Err(err) = runtime_provisioner
+                .ensure_ort_dylib(http_client, settings, Some(event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && missing_espeak
+            && let Err(err) = runtime_provisioner
+                .ensure_espeak_ng_runtime(http_client, settings, Some(event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && missing_sea_g2p
+            && let Err(err) = runtime_provisioner
+                .ensure_sea_g2p_runtime(http_client, settings, Some(event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && missing_moss
+            && let Err(err) = runtime_provisioner
+                .ensure_moss_codec_runtime(http_client, settings, Some(event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+
+        if let Some(err) = runtime_err {
+            warn!(
+                "Pre-provisioning native runtime failed for {} ({}): {}",
+                repo_id, driver.manifest.id, err
+            );
+            let local_fmt = detect_local_model_format(snap_dir);
+            let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt);
+            let can_fallback_python = driver.manifest.runtime == "hybrid"
+                && driver.adapter_path.is_some()
+                && python_compatible;
+            if can_fallback_python && !provisioner.is_env_ready(driver, None, settings)
+                && let Err(py_err) = provisioner.ensure_env(driver, hardware, None, settings).await
+            {
+                warn!(
+                    "Fallback Python env pre-provisioning failed for {} ({}): {}",
+                    repo_id, driver.manifest.id, py_err
+                );
+            }
+        }
+        return;
+    }
+
+    if driver.manifest.runtime != "native"
+        && !provisioner.is_env_ready(driver, Some(snap_dir), settings)
+    {
+        emit_provisioning();
+        if let Err(err) = provisioner
+            .ensure_env(driver, hardware, Some(snap_dir), settings)
+            .await
+        {
+            warn!(
+                "Pre-provisioning Python environment failed for {} ({}): {}",
+                repo_id, driver.manifest.id, err
+            );
+        }
+    }
+}
+
 /// Queue a single Hugging Face model install background job with security enforcement.
 #[allow(clippy::too_many_arguments)]
 pub async fn install_hf_model_job(
@@ -545,6 +692,8 @@ pub async fn install_hf_model_job(
     hardware: HardwareProfile,
     queue: PriorityJobQueue,
     downloads: DownloadRegistry,
+    provisioner: EnvProvisioner,
+    runtime_provisioner: RuntimeProvisioner,
     http_client: reqwest::Client,
 ) -> Result<String, AppError> {
     let endpoint = resolve_hf_endpoint(settings.hf_endpoint.as_deref());
@@ -649,6 +798,22 @@ pub async fn install_hf_model_job(
                     .await
                     .map_err(|e| e.to_string())?;
 
+                provision_model_runtime_after_download(
+                    &inspect.repo_id,
+                    &inspect.revision_sha,
+                    &driver_id,
+                    &snap_dir,
+                    size_bytes,
+                    &settings,
+                    &hardware,
+                    &provisioner,
+                    &runtime_provisioner,
+                    &http_client,
+                    &bus,
+                    None,
+                )
+                .await;
+
                 bus.publish(
                     "download.progress",
                     json!({
@@ -685,6 +850,8 @@ pub async fn install_bundle_job(
     hardware: HardwareProfile,
     queue: PriorityJobQueue,
     downloads: DownloadRegistry,
+    provisioner: EnvProvisioner,
+    runtime_provisioner: RuntimeProvisioner,
     http_client: reqwest::Client,
 ) -> Result<String, AppError> {
     if plan.is_empty() {
@@ -801,6 +968,21 @@ pub async fn install_bundle_job(
                             })
                             .await
                             .map_err(|e| e.to_string())?;
+                        provision_model_runtime_after_download(
+                            &inspect.repo_id,
+                            &inspect.revision_sha,
+                            &inspect.recommended_driver,
+                            &snap_dir,
+                            size_bytes,
+                            &settings,
+                            &hardware,
+                            &provisioner,
+                            &runtime_provisioner,
+                            &http_client,
+                            &bus,
+                            Some(&bmeta),
+                        )
+                        .await;
                         installed_ids.push(saved.id.clone());
                         bus.publish(
                             "download.progress",

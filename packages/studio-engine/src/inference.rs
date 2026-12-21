@@ -48,7 +48,7 @@ fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {
     }
 }
 
-fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
+pub(crate) fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
     !matches!(
         (driver_id, fmt),
         ("kokoro", ModelFormat::Onnx) | ("faster-whisper", ModelFormat::GgmlWhisper)

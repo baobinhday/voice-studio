@@ -517,6 +517,8 @@ async fn hf_install(
                 state.hardware.clone(),
                 state.queue.clone(),
                 state.downloads.clone(),
+                state.provisioner.clone(),
+                state.runtime_provisioner.clone(),
                 state.http_client.clone(),
             )
             .await?;
@@ -535,6 +537,8 @@ async fn hf_install(
         state.hardware.clone(),
         state.queue.clone(),
         state.downloads.clone(),
+        state.provisioner.clone(),
+        state.runtime_provisioner.clone(),
         state.http_client.clone(),
     )
     .await?;
@@ -591,6 +595,8 @@ async fn hf_install_bundle(
         state.hardware.clone(),
         state.queue.clone(),
         state.downloads.clone(),
+        state.provisioner.clone(),
+        state.runtime_provisioner.clone(),
         state.http_client.clone(),
     )
     .await?;
@@ -646,6 +652,8 @@ async fn hf_download_resume(
                 state.hardware.clone(),
                 state.queue.clone(),
                 state.downloads.clone(),
+                state.provisioner.clone(),
+                state.runtime_provisioner.clone(),
                 state.http_client.clone(),
             )
             .await?
@@ -669,6 +677,8 @@ async fn hf_download_resume(
                 state.hardware.clone(),
                 state.queue.clone(),
                 state.downloads.clone(),
+                state.provisioner.clone(),
+                state.runtime_provisioner.clone(),
                 state.http_client.clone(),
             )
             .await?

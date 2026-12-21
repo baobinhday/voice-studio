@@ -404,6 +404,8 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                 state.hardware.clone(),
                 state.queue.clone(),
                 state.downloads.clone(),
+                state.provisioner.clone(),
+                state.runtime_provisioner.clone(),
                 state.http_client.clone(),
             )
             .await

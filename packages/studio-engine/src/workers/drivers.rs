@@ -332,9 +332,9 @@ pub fn adapt_packages_for_hardware(
 }
 
 /// Manages isolated `uv` Python virtual environments for Tier-2 Python driver fallback.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct EnvProvisioner {
-    locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    locks: std::sync::Arc<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>>,
 }
 
 impl EnvProvisioner {
