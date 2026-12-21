@@ -34,13 +34,16 @@ export interface RecentClientError {
 interface DiagnosticsState {
   errors: RecentClientError[];
   lastError: RecentClientError | null;
+  unreportedError: boolean;
   pushError: (entry: RecentClientError) => void;
+  markReported: () => void;
   clear: () => void;
 }
 
 export const useDiagnosticsStore = create<DiagnosticsState>((set) => ({
   errors: [],
   lastError: null,
+  unreportedError: false,
   pushError: (entry) =>
     set((state) => {
       const prev = state.errors[state.errors.length - 1];
@@ -53,9 +56,10 @@ export const useDiagnosticsStore = create<DiagnosticsState>((set) => ({
         return state;
       }
       const next = [...state.errors, entry].slice(-MAX_CLIENT_ERRORS);
-      return { errors: next, lastError: entry };
+      return { errors: next, lastError: entry, unreportedError: true };
     }),
-  clear: () => set({ errors: [], lastError: null }),
+  markReported: () => set({ unreportedError: false }),
+  clear: () => set({ errors: [], lastError: null, unreportedError: false }),
 }));
 
 export interface BackendDiagnostics {
@@ -446,6 +450,7 @@ export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promi
 
   try {
     await openExternalUrl(url);
+    useDiagnosticsStore.getState().markReported();
     toast.success(
       truncatedForUrl && copied
         ? translate("reportIssueOpenedCopiedToast")

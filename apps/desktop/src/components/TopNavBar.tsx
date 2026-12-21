@@ -29,7 +29,11 @@ import { useNavStore } from "../app/nav";
 import { useThemeStore } from "../app/theme";
 import { AboutModal } from "./AboutModal";
 import { LocaleFlag } from "./LocaleFlag";
-import { reportIssueToGitHub } from "../lib/bugReport";
+import {
+  recordClientError,
+  reportIssueToGitHub,
+  useDiagnosticsStore,
+} from "../lib/bugReport";
 import {
   apiFetch,
   cancelHfDownload,
@@ -80,6 +84,7 @@ export function TopNavBar() {
   const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
   const activeDownloads = useDownloadStore((s) => s.active);
   const activeModelLoads = useModelLoadStore((s) => s.active);
+  const hasUnreportedError = useDiagnosticsStore((s) => s.unreportedError);
   const queryClient = useQueryClient();
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -89,6 +94,8 @@ export function TopNavBar() {
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [downloadBusyRepo, setDownloadBusyRepo] = useState<string | null>(null);
   const notifiedUpdateRef = useRef<string | null>(null);
+  const seenSidecarErrRef = useRef<string | null>(null);
+  const seenFailedJobIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -241,6 +248,33 @@ export function TopNavBar() {
   });
 
   const sys = statusQuery.data;
+
+  useEffect(() => {
+    const sidecar = sidecarQuery.data;
+    if (sidecar?.phase === "error" || sidecar?.last_error) {
+      const msg = (sidecar.last_error || "Sidecar failed to start").trim();
+      if (msg && seenSidecarErrRef.current !== msg) {
+        seenSidecarErrRef.current = msg;
+        recordClientError({
+          source: "api",
+          title: "Engine startup error",
+          message: msg,
+        });
+      }
+    }
+  }, [sidecarQuery.data]);
+
+  useEffect(() => {
+    const newestFailed = sys?.jobs.find((j) => j.status === "failed");
+    if (newestFailed && seenFailedJobIdRef.current !== newestFailed.id) {
+      seenFailedJobIdRef.current = newestFailed.id;
+      recordClientError({
+        source: "api",
+        title: `Job failed (${newestFailed.job_type})`,
+        message: newestFailed.error_message || "Background job failed",
+      });
+    }
+  }, [sys?.jobs]);
   const models = modelsQuery.data?.models ?? [];
   const ttsModels = models.filter((m) => m.task_type === "tts");
   const sttModels = models.filter((m) => m.task_type === "stt");
@@ -850,22 +884,28 @@ export function TopNavBar() {
           <Tooltip.Content>{t("navBarToggleTheme")}</Tooltip.Content>
         </Tooltip>
 
-        {/* Quick Report Bug to GitHub */}
-        <Tooltip delay={150}>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            aria-label={t("navBarReportBug")}
-            onPress={() => {
-              void reportIssueToGitHub();
-            }}
-            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
-          >
-            <Bug className="h-4 w-4" />
-          </Button>
-          <Tooltip.Content>{t("navBarReportBug")}</Tooltip.Content>
-        </Tooltip>
+        {/* Conditional Report Bug to GitHub (shown only when an unreported error occurs) */}
+        {hasUnreportedError && (
+          <Tooltip delay={150}>
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={t("navBarReportBug")}
+              onPress={() => {
+                void reportIssueToGitHub();
+              }}
+              className="relative h-8 w-8 rounded-lg border border-danger/45 bg-danger/10 text-danger transition-colors hover:bg-danger/15"
+            >
+              <Bug className="h-4 w-4" />
+              <span aria-hidden="true" className="absolute right-1.5 top-1.5 flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-danger ring-2 ring-surface" />
+              </span>
+            </Button>
+            <Tooltip.Content>{t("navBarReportBug")}</Tooltip.Content>
+          </Tooltip>
+        )}
 
         {/* About Modal Trigger */}
         <Tooltip delay={150}>

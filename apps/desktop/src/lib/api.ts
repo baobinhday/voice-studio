@@ -1060,13 +1060,15 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       },
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    recordClientError({
-      source: "api",
-      title: "Network Error",
-      message: msg,
-      endpoint: path,
-    });
+    if (path !== "/api/v1/system/status" && path !== "/health") {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordClientError({
+        source: "api",
+        title: "Network Error",
+        message: msg,
+        endpoint: path,
+      });
+    }
     throw err;
   }
   if (!res.ok) {
