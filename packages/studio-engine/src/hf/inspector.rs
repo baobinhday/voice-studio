@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 use crate::error::AppError;
 use crate::hardware::HardwareProfile;
 use crate::hf::catalog::{
-    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility,
+    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility, find_catalog_entry,
 };
+use crate::hf::downloader::is_allowed_file;
 
 pub const WEIGHT_EXTENSIONS: &[&str] = &[
-    ".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth",
+    ".safetensors", ".onnx", ".onnx_data", ".gguf", ".bin", ".pt", ".ckpt", ".pth",
 ];
 pub const CACHE_WEIGHT_EXTENSIONS: &[&str] = &[
     ".safetensors", ".onnx", ".gguf", ".bin", ".pt", ".ckpt", ".pth", ".th",
@@ -84,6 +85,8 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
             Some(("tts", "chatterbox", true))
         }
+        "resembleai/chatterbox-turbo-onnx" => Some(("tts", "chatterbox-onnx", true)),
+        "resembleai/chatterbox-flash" => Some(("tts", "chatterbox-flash", true)),
         "qwen/qwen3-tts-12hz-1.7b-customvoice"
         | "qwen/qwen3-tts-12hz-1.7b-voicedesign"
         | "qwen/qwen3-tts-12hz-1.7b-base"
@@ -400,6 +403,10 @@ pub fn select_driver(
         push_front(&mut candidates, "faster-whisper");
     } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts") && !is_mlx {
         push_front(&mut candidates, "qwen3-tts");
+    } else if lowered_repo.contains("chatterbox") && lowered_repo.contains("onnx") {
+        push_front(&mut candidates, "chatterbox-onnx");
+    } else if lowered_repo.contains("chatterbox") && lowered_repo.contains("flash") {
+        push_front(&mut candidates, "chatterbox-flash");
     } else if lowered_repo.contains("chatterbox") && !is_mlx {
         push_front(&mut candidates, "chatterbox");
     } else if lowered_repo.contains("luxtts") && !is_mlx {
@@ -560,6 +567,9 @@ pub async fn inspect_repo(
         .map(str::to_string)
         .collect();
 
+    let allow_patterns: &[&str] = find_catalog_entry(&resolved_id)
+        .or_else(|| find_catalog_entry(&repo_id))
+        .map_or(&[], |e| e.allow_patterns);
     let mut siblings = Vec::new();
     let mut filenames = Vec::new();
     let mut weight_bytes = 0_u64;
@@ -570,10 +580,12 @@ pub async fn inspect_repo(
                 continue;
             };
             let size = s.get("size").and_then(Value::as_u64).unwrap_or(0);
-            total_bytes = total_bytes.saturating_add(size);
-            let lower = name.to_ascii_lowercase();
-            if WEIGHT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
-                weight_bytes = weight_bytes.saturating_add(size);
+            if is_allowed_file(name, allow_patterns) {
+                total_bytes = total_bytes.saturating_add(size);
+                let lower = name.to_ascii_lowercase();
+                if WEIGHT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+                    weight_bytes = weight_bytes.saturating_add(size);
+                }
             }
             let blob_id = s
                 .get("blobId")

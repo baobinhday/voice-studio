@@ -399,7 +399,7 @@ pub fn resolve_model_native_inline_tags(
 ) -> Vec<String> {
     let repo = repo_id.to_ascii_lowercase();
     let driver = driver_id.to_ascii_lowercase();
-    if driver == "chatterbox" {
+    if matches!(driver.as_str(), "chatterbox" | "chatterbox-onnx" | "chatterbox-flash") {
         return if repo.contains("turbo") {
             vec_strings(CANONICAL_SOUND_TAGS)
         } else {
@@ -445,7 +445,7 @@ pub fn resolve_model_supported_tags(
     let driver = driver_id.to_ascii_lowercase();
     let pause = Some("[pause Xs]".to_string());
 
-    if driver == "chatterbox" {
+    if matches!(driver.as_str(), "chatterbox" | "chatterbox-onnx" | "chatterbox-flash") {
         return if repo.contains("turbo") {
             ModelSupportedTags {
                 sounds: vec_strings(CANONICAL_SOUND_TAGS),
@@ -1734,6 +1734,24 @@ mod tests {
         let cb = resolve_model_supported_tags("ResembleAI/chatterbox", "chatterbox", "tts", &[]);
         assert!(cb.sounds.is_empty());
         assert!(cb.delivery.is_empty());
+
+        let cb_onnx = resolve_model_supported_tags(
+            "ResembleAI/chatterbox-turbo-ONNX",
+            "chatterbox-onnx",
+            "tts",
+            &[],
+        );
+        assert_eq!(cb_onnx.sounds.len(), 9);
+        assert!(cb_onnx.delivery.is_empty());
+
+        let cb_flash = resolve_model_supported_tags(
+            "ResembleAI/chatterbox-flash",
+            "chatterbox-flash",
+            "tts",
+            &[],
+        );
+        assert!(cb_flash.sounds.is_empty());
+        assert!(cb_flash.delivery.is_empty());
 
         let fish = resolve_model_supported_tags("fishaudio/openaudio-s1-mini", "fish-speech", "tts", &[]);
         assert_eq!(fish.sounds.len(), 6);

@@ -366,7 +366,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     pi == p_bytes.len()
 }
 
-fn is_allowed_file(filename: &str, allow_patterns: &[&str]) -> bool {
+pub(crate) fn is_allowed_file(filename: &str, allow_patterns: &[&str]) -> bool {
     if allow_patterns.is_empty() {
         return true;
     }

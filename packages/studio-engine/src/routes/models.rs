@@ -114,6 +114,12 @@ fn model_requires_reference_audio(
         return true;
     }
     let repo_low = repo_id.to_ascii_lowercase();
+    if matches!(driver_id, "chatterbox-onnx" | "chatterbox-flash")
+        || repo_low.contains("chatterbox-turbo-onnx")
+        || repo_low.contains("chatterbox-flash")
+    {
+        return true;
+    }
     if repo_low.contains("qwen3-tts")
         && repo_low.contains("-base")
         && !repo_low.contains("customvoice")
@@ -1016,6 +1022,16 @@ mod tests {
         assert!(!model_requires_reference_audio(
             "ResembleAI/chatterbox",
             "chatterbox",
+            false
+        ));
+        assert!(model_requires_reference_audio(
+            "ResembleAI/chatterbox-turbo-ONNX",
+            "chatterbox-onnx",
+            false
+        ));
+        assert!(model_requires_reference_audio(
+            "ResembleAI/chatterbox-flash",
+            "chatterbox-flash",
             false
         ));
     }
