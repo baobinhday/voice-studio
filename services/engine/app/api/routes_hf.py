@@ -59,6 +59,7 @@ from ..media.audio_ops import get_wav_duration_sec
 from ..workers.manager import (
     acquire_driver_worker,
     load_driver_registry,
+    resolve_effective_native_binary_name,
     resolve_native_binary_for_driver,
 )
 from ..workers.runtimes import (
@@ -619,10 +620,14 @@ async def list_models(request: Request) -> dict[str, object]:
 
     def _resolve_installed_native(m: ModelRecord) -> str | None:
         spec = registry.get(m.driver_id)
-        native_bin = getattr(spec.manifest, "native_binary", None) if spec is not None else None
-        if not native_bin:
+        if spec is None:
             return None
         local_path = Path(m.local_path)
+        native_bin = resolve_effective_native_binary_name(
+            spec, local_path if local_path.exists() else None
+        )
+        if not native_bin:
+            return None
         if local_path.exists():
             fmt = detect_local_model_format(local_path)
             if not is_format_compatible_with_native_binary(native_bin, fmt):

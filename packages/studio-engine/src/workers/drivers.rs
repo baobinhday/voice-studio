@@ -15,7 +15,7 @@ use crate::error::AppError;
 use crate::hardware::HardwareProfile;
 use crate::workers::runtimes::{
     ModelFormat, detect_local_model_format, is_format_compatible_with_native_binary,
-    resolve_native_binary,
+    is_vieneu_v3_onnx_dir, resolve_native_binary,
 };
 
 /// Capability flags declared inside `manifest.yaml`.
@@ -122,6 +122,24 @@ pub fn load_driver_registry(settings: &Settings) -> HashMap<String, DriverSpec> 
     registry
 }
 
+/// Return the effective native worker binary name for `driver` + `model_dir`.
+///
+/// Routes `vieneu-tts` v3 Turbo/Nano ONNX snapshots to `vs-worker-onnx` while keeping
+/// legacy VieNeu-TTS GGUF snapshots on `vs-worker-gguf`.
+#[must_use]
+pub fn resolve_effective_native_binary_name<'a>(
+    driver: &'a DriverSpec,
+    model_dir: Option<&Path>,
+) -> Option<&'a str> {
+    if driver.manifest.id == "vieneu-tts"
+        && model_dir.is_some_and(is_vieneu_v3_onnx_dir)
+    {
+        return Some("vs-worker-onnx");
+    }
+    let binary_name = driver.manifest.native_binary.as_deref()?.trim();
+    (!binary_name.is_empty()).then_some(binary_name)
+}
+
 /// Return a compiled native worker binary path when `driver` supports native execution for `model_dir`.
 ///
 /// For `runtime == "hybrid"`, requires an existing `model_dir` whose detected weight format
@@ -135,10 +153,7 @@ pub fn resolve_native_binary_for_driver(
     if !matches!(driver.manifest.runtime.as_str(), "native" | "hybrid") {
         return None;
     }
-    let binary_name = driver.manifest.native_binary.as_deref()?.trim();
-    if binary_name.is_empty() {
-        return None;
-    }
+    let binary_name = resolve_effective_native_binary_name(driver, model_dir)?;
     let binary_path = resolve_native_binary(binary_name, settings)?;
     match model_dir {
         Some(dir) => {

@@ -24,6 +24,7 @@ from ..media.audio_ops import subprocess_no_window_kwargs
 from .runtimes import (
     detect_local_model_format,
     is_format_compatible_with_native_binary,
+    is_vieneu_v3_onnx_dir,
     resolve_espeak_ng_dylib,
     resolve_native_binary,
     resolve_ort_dylib,
@@ -136,6 +137,18 @@ class DriverSpec:
         self.is_builtin = is_builtin
 
 
+def resolve_effective_native_binary_name(
+    driver: DriverSpec,
+    model_dir: str | Path | None,
+) -> str | None:
+    """Route VieNeu-TTS v3 Turbo/Nano ONNX dirs to vs-worker-onnx; keep GGUF on vs-worker-gguf."""
+    if driver.manifest.id == "vieneu-tts" and model_dir is not None:
+        if is_vieneu_v3_onnx_dir(model_dir):
+            return "vs-worker-onnx"
+    binary_name = (driver.manifest.native_binary or "").strip()
+    return binary_name or None
+
+
 def resolve_native_binary_for_driver(
     driver: DriverSpec,
     model_dir: str | Path | None,
@@ -144,7 +157,7 @@ def resolve_native_binary_for_driver(
     """Return compiled native binary path if driver supports native execution for model_dir."""
     if driver.manifest.runtime not in {"native", "hybrid"}:
         return None
-    binary_name = (driver.manifest.native_binary or "").strip()
+    binary_name = resolve_effective_native_binary_name(driver, model_dir)
     if not binary_name:
         return None
     binary_path = resolve_native_binary(binary_name, settings)

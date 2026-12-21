@@ -20,18 +20,33 @@ use crate::config::Settings;
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::workers::runtimes::{
-    is_macho_dsym, resolve_espeak_ng_dylib, resolve_ort_dylib, verify_file_sha256,
+    is_macho_dsym, resolve_espeak_ng_dylib, resolve_moss_codec_dir, resolve_ort_dylib,
+    resolve_sea_g2p_runtime, verify_file_sha256,
 };
 
 const MAX_ORT_ARCHIVE_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_ESPEAK_WHEEL_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_SEA_G2P_FILE_BYTES: u64 = 150 * 1024 * 1024;
+const MAX_MOSS_CODEC_FILE_BYTES: u64 = 250 * 1024 * 1024;
 const ORT_FALLBACK_VERSION: &str = "1.22.0";
+const SEA_G2P_RELEASE_BASE: &str = "https://github.com/pnnbao97/sea-g2p/releases/download/v0.13.0";
+const MOSS_CODEC_REPO: &str = "OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX";
+const MOSS_CODEC_FILES: &[&str] = &[
+    "moss_audio_tokenizer_decode_full.onnx",
+    "moss_audio_tokenizer_decode_shared.data",
+    "moss_audio_tokenizer_decode_step.onnx",
+    "codec_browser_onnx_meta.json",
+    "moss_audio_tokenizer_encode.onnx",
+    "moss_audio_tokenizer_encode.data",
+];
 
 /// Thread-safe on-demand provisioner for native shared library runtimes.
 #[derive(Clone, Default)]
 pub struct RuntimeProvisioner {
     ort_lock: Arc<Mutex<()>>,
     espeak_lock: Arc<Mutex<()>>,
+    sea_g2p_lock: Arc<Mutex<()>>,
+    moss_codec_lock: Arc<Mutex<()>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,6 +304,198 @@ impl RuntimeProvisioner {
             );
         }
         result
+    }
+
+    /// Ensure `libsea_g2p_rs` and `sea_g2p.bin` are installed locally for native VieNeu-TTS v3 Turbo.
+    pub async fn ensure_sea_g2p_runtime(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+        event_bus: Option<&EventBus>,
+    ) -> Result<(PathBuf, PathBuf), AppError> {
+        if let (Some(lib), Some(dict)) = resolve_sea_g2p_runtime(settings) {
+            return Ok((lib, dict));
+        }
+        let _guard = self.sea_g2p_lock.lock().await;
+        if let (Some(lib), Some(dict)) = resolve_sea_g2p_runtime(settings) {
+            return Ok((lib, dict));
+        }
+        if runtime_downloads_disabled() {
+            return Err(AppError::Internal(
+                "sea-g2p runtime not found and runtime auto-download is disabled".into(),
+            ));
+        }
+
+        let (lib_asset, lib_target_name) = match (env::consts::OS, env::consts::ARCH) {
+            ("macos", "aarch64") => ("libsea_g2p_rs-macos-aarch64.dylib", "libsea_g2p_rs.dylib"),
+            ("linux", "x86_64") => ("libsea_g2p_rs-linux-x86_64.so", "libsea_g2p_rs.so"),
+            ("windows", "x86_64") => ("sea_g2p_rs-windows-x86_64.dll", "sea_g2p_rs.dll"),
+            (os, arch) => {
+                return Err(AppError::Internal(format!(
+                    "No prebuilt sea-g2p native library for {os}/{arch}"
+                )));
+            }
+        };
+
+        let target_dir = settings.runtimes_dir().join("sea-g2p");
+        fs::create_dir_all(&target_dir)?;
+
+        let (existing_lib, existing_dict) = resolve_sea_g2p_runtime(settings);
+        let lib_path = if let Some(found) = existing_lib {
+            found
+        } else {
+            let dst = target_dir.join(lib_target_name);
+            let part = target_dir.join(format!("{lib_target_name}.{}.part", Uuid::new_v4().simple()));
+            let url = format!("{SEA_G2P_RELEASE_BASE}/{lib_asset}");
+            if let Err(err) = download_to_part(
+                client,
+                &url,
+                &part,
+                MAX_SEA_G2P_FILE_BYTES,
+                None,
+                event_bus,
+                "sea-g2p",
+                "SEA-G2P",
+            )
+            .await
+            {
+                let _ = fs::remove_file(&part);
+                emit_runtime_progress(
+                    event_bus,
+                    "sea-g2p",
+                    "SEA-G2P",
+                    "failed",
+                    0.0,
+                    0,
+                    None,
+                    Some(&err.to_string()),
+                );
+                return Err(err);
+            }
+            if dst.exists() {
+                let _ = fs::remove_file(&dst);
+            }
+            fs::rename(&part, &dst)?;
+            set_shared_lib_executable(&dst);
+            dst
+        };
+
+        let dict_path = if let Some(found) = existing_dict {
+            found
+        } else {
+            let dst = target_dir.join("sea_g2p.bin");
+            let part = target_dir.join(format!("sea_g2p.bin.{}.part", Uuid::new_v4().simple()));
+            let url = format!("{SEA_G2P_RELEASE_BASE}/sea_g2p.bin");
+            if let Err(err) = download_to_part(
+                client,
+                &url,
+                &part,
+                MAX_SEA_G2P_FILE_BYTES,
+                None,
+                event_bus,
+                "sea-g2p",
+                "SEA-G2P",
+            )
+            .await
+            {
+                let _ = fs::remove_file(&part);
+                emit_runtime_progress(
+                    event_bus,
+                    "sea-g2p",
+                    "SEA-G2P",
+                    "failed",
+                    0.0,
+                    0,
+                    None,
+                    Some(&err.to_string()),
+                );
+                return Err(err);
+            }
+            if dst.exists() {
+                let _ = fs::remove_file(&dst);
+            }
+            fs::rename(&part, &dst)?;
+            dst
+        };
+
+        emit_runtime_progress(event_bus, "sea-g2p", "SEA-G2P", "ready", 1.0, 0, None, None);
+        Ok((lib_path, dict_path))
+    }
+
+    /// Ensure `MOSS-Audio-Tokenizer-Nano-ONNX` codec files are present locally (reusing `HF_HOME` cache if available).
+    pub async fn ensure_moss_codec_runtime(
+        &self,
+        client: &reqwest::Client,
+        settings: &Settings,
+        event_bus: Option<&EventBus>,
+    ) -> Result<PathBuf, AppError> {
+        if let Some(found) = resolve_moss_codec_dir(settings) {
+            return Ok(found);
+        }
+        let _guard = self.moss_codec_lock.lock().await;
+        if let Some(found) = resolve_moss_codec_dir(settings) {
+            return Ok(found);
+        }
+        if runtime_downloads_disabled() {
+            return Err(AppError::Internal(
+                "MOSS-Audio-Tokenizer-Nano-ONNX codec not found and runtime auto-download is disabled".into(),
+            ));
+        }
+
+        let target_dir = settings.runtimes_dir().join("moss-codec");
+        fs::create_dir_all(&target_dir)?;
+        let endpoint = settings
+            .hf_endpoint
+            .as_deref()
+            .unwrap_or("https://huggingface.co")
+            .trim_end_matches('/');
+
+        for fname in MOSS_CODEC_FILES {
+            let dst = target_dir.join(fname);
+            if dst.is_file() {
+                continue;
+            }
+            let part = target_dir.join(format!("{fname}.{}.part", Uuid::new_v4().simple()));
+            let url = format!("{endpoint}/{MOSS_CODEC_REPO}/resolve/main/{fname}");
+            if let Err(err) = download_to_part(
+                client,
+                &url,
+                &part,
+                MAX_MOSS_CODEC_FILE_BYTES,
+                None,
+                event_bus,
+                "moss-codec",
+                "MOSS Audio Codec",
+            )
+            .await
+            {
+                let _ = fs::remove_file(&part);
+                emit_runtime_progress(
+                    event_bus,
+                    "moss-codec",
+                    "MOSS Audio Codec",
+                    "failed",
+                    0.0,
+                    0,
+                    None,
+                    Some(&err.to_string()),
+                );
+                return Err(err);
+            }
+            fs::rename(&part, &dst)?;
+        }
+
+        emit_runtime_progress(
+            event_bus,
+            "moss-codec",
+            "MOSS Audio Codec",
+            "ready",
+            1.0,
+            0,
+            None,
+            None,
+        );
+        Ok(target_dir)
     }
 }
 

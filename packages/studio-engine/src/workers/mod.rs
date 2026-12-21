@@ -8,13 +8,14 @@ pub mod runtimes;
 
 pub use drivers::{
     AdapterManifest, DriverCapabilities, DriverSpec, EnvProvisioner, evaluate_driver_host_status,
-    load_driver_registry, resolve_native_binary_for_driver,
+    load_driver_registry, resolve_effective_native_binary_name, resolve_native_binary_for_driver,
 };
 pub use pool::{AcquireRequest, LoadedSlot, ModelPool, SlotMode};
 pub use process::{NotificationCallback, WorkerProcess};
 pub use runtime_downloader::RuntimeProvisioner;
 pub use runtimes::{
     ModelFormat, build_sanitized_env, detect_local_model_format,
-    is_format_compatible_with_native_binary, resolve_espeak_ng_dylib, resolve_native_binary,
-    resolve_ort_dylib, verify_file_sha256,
+    is_format_compatible_with_native_binary, is_vieneu_v3_onnx_dir, resolve_espeak_ng_dylib,
+    resolve_moss_codec_dir, resolve_native_binary, resolve_ort_dylib, resolve_sea_g2p_runtime,
+    verify_file_sha256,
 };

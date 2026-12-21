@@ -1269,6 +1269,51 @@ fn find_vieneu_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         }
     }
     if merged.is_empty() {
+        for folder in candidate_model_dirs(model, settings) {
+            let manifest_path = folder.join("gguf").join("voices").join("manifest.json");
+            let Ok(raw) = fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let def_id = parsed
+                .get("default")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some(arr) = parsed.get("voices").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut voices = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let Some(vid) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(vid);
+                let raw_desc = item.get("label").and_then(Value::as_str).unwrap_or("");
+                let is_default = if def_id.is_empty() {
+                    idx == 0
+                } else {
+                    vid == def_id
+                };
+                voices.push(json!({
+                    "id": vid,
+                    "name": name,
+                    "description": clean_voice_description(raw_desc, name),
+                    "language": "vi",
+                    "is_default": is_default,
+                }));
+            }
+            if !voices.is_empty() {
+                return voices;
+            }
+        }
         return Vec::new();
     }
     let mut voices = Vec::with_capacity(merged.len());

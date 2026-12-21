@@ -33,6 +33,7 @@ use crate::model_voices::{
 use crate::state::AppState;
 use crate::workers::{
     detect_local_model_format, is_format_compatible_with_native_binary, load_driver_registry,
+    resolve_effective_native_binary_name,
 };
 
 /// Register installed model listing, loading, preset inspection/preview, and deletion routes.
@@ -134,7 +135,11 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
             let loaded = active_slot.is_some();
             let native_runtime = registry
                 .get(&m.driver_id)
-                .and_then(|d| d.manifest.native_binary.as_deref())
+                .and_then(|d| {
+                    let local_path = Path::new(&m.local_path);
+                    let dir_opt = local_path.exists().then_some(local_path);
+                    resolve_effective_native_binary_name(d, dir_opt)
+                })
                 .and_then(|bin| {
                     let local_path = Path::new(&m.local_path);
                     if local_path.exists() {

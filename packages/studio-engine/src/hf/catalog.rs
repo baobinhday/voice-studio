@@ -1231,6 +1231,13 @@ pub fn detect_native_runtime_hint(
         Some("onnx")
     } else if driver == "zerotts" {
         Some("onnx")
+    } else if driver == "vieneu-tts"
+        && (repo.contains("v3-turbo")
+            || repo.contains("v3turbo")
+            || repo.contains("v3-nano")
+            || repo.contains("v3nano"))
+    {
+        Some("onnx")
     } else if driver == "vieneu-tts" && repo.contains("gguf") {
         Some("gguf")
     } else if driver == "faster-whisper"
@@ -1726,7 +1733,7 @@ mod tests {
         );
         assert_eq!(
             detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", &plain_tags),
-            None
+            Some("onnx")
         );
         assert_eq!(
             detect_native_runtime_hint("hexgrad/Kokoro-82M", "kokoro", &plain_tags),

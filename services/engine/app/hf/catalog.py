@@ -861,6 +861,10 @@ def detect_native_runtime_hint(
         return "onnx"
     if driver == "zerotts":
         return "onnx"
+    if driver == "vieneu-tts" and any(
+        tok in repo for tok in ("v3-turbo", "v3turbo", "v3-nano", "v3nano")
+    ):
+        return "onnx"
     if driver == "vieneu-tts" and "gguf" in repo:
         return "gguf"
     if driver == "faster-whisper" and (

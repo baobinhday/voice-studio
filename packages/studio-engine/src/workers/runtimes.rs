@@ -34,6 +34,9 @@ const SAFE_ENV_KEYS: &[&str] = &[
     "ORT_DYLIB_PATH",
     "ESPEAK_NG_DYLIB_PATH",
     "ESPEAK_NG_DATA_PATH",
+    "SEA_G2P_DYLIB_PATH",
+    "SEA_G2P_DICT_PATH",
+    "MOSS_CODEC_DIR",
     "UV_CACHE_DIR",
     "UV_PYTHON_INSTALL_DIR",
     "ZEROTTS_VOICES_HOME",
@@ -154,6 +157,100 @@ pub fn detect_local_model_format(model_dir: &Path) -> ModelFormat {
         return ModelFormat::PyTorch;
     }
     ModelFormat::Unknown
+}
+
+/// Return `true` when `model_dir` contains VieNeu-TTS v3 Turbo ONNX graphs.
+#[must_use]
+pub fn is_vieneu_v3_onnx_dir(model_dir: &Path) -> bool {
+    [
+        "onnx_update/vieneu_prefill.onnx",
+        "onnx_int8/vieneu_prefill.onnx",
+        "onnx/vieneu_prefill.onnx",
+        "vieneu_prefill.onnx",
+    ]
+    .iter()
+    .any(|rel| model_dir.join(rel).is_file())
+}
+
+fn sea_g2p_platform_lib_names() -> &'static [&'static str] {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        &["libsea_g2p_rs.dylib", "libsea_g2p_rs-macos-aarch64.dylib"]
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        &["libsea_g2p_rs.dylib"]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &["sea_g2p_rs.dll", "sea_g2p_rs-windows-x86_64.dll"]
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        &["libsea_g2p_rs.so", "libsea_g2p_rs-linux-x86_64.so"]
+    }
+}
+
+/// Locate dynamic `libsea_g2p_rs` shared library and `sea_g2p.bin` dictionary.
+#[must_use]
+pub fn resolve_sea_g2p_runtime(settings: &Settings) -> (Option<PathBuf>, Option<PathBuf>) {
+    let runtime_dir = settings.runtimes_dir().join("sea-g2p");
+    let lib = env::var("SEA_G2P_DYLIB_PATH")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            sea_g2p_platform_lib_names()
+                .iter()
+                .map(|n| runtime_dir.join(n))
+                .find(|p| p.is_file())
+        });
+    let dict = env::var("SEA_G2P_DICT_PATH")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let p = runtime_dir.join("sea_g2p.bin");
+            p.is_file().then_some(p)
+        });
+    (lib, dict)
+}
+
+fn is_valid_moss_codec_dir(dir: &Path) -> bool {
+    dir.join("moss_audio_tokenizer_decode_shared.data").is_file()
+        && (dir.join("moss_audio_tokenizer_decode_step.onnx").is_file()
+            || dir.join("moss_audio_tokenizer_decode_full.onnx").is_file())
+}
+
+/// Locate a complete `MOSS-Audio-Tokenizer-Nano-ONNX` codec directory (env, runtimes, or `HF_HOME`).
+#[must_use]
+pub fn resolve_moss_codec_dir(settings: &Settings) -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("MOSS_CODEC_DIR") {
+        let p = PathBuf::from(explicit.trim());
+        if is_valid_moss_codec_dir(&p) {
+            return Some(p);
+        }
+    }
+    let runtime_cand = settings.runtimes_dir().join("moss-codec");
+    if is_valid_moss_codec_dir(&runtime_cand) {
+        return Some(runtime_cand);
+    }
+    let snaps = settings
+        .hf_home
+        .join("hub")
+        .join("models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano-ONNX")
+        .join("snapshots");
+    if let Ok(entries) = fs::read_dir(snaps) {
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        dirs.reverse();
+        for dir in dirs {
+            if is_valid_moss_codec_dir(&dir) {
+                return Some(dir);
+            }
+        }
+    }
+    None
 }
 
 /// Return `true` if `fmt` can be executed natively by `binary_name`.
@@ -531,6 +628,25 @@ pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
         env_map.insert(
             "ESPEAK_NG_DATA_PATH".to_string(),
             data.to_string_lossy().into_owned(),
+        );
+    }
+    let (sea_lib, sea_dict) = resolve_sea_g2p_runtime(settings);
+    if let Some(lib) = sea_lib {
+        env_map.insert(
+            "SEA_G2P_DYLIB_PATH".to_string(),
+            lib.to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(dict) = sea_dict {
+        env_map.insert(
+            "SEA_G2P_DICT_PATH".to_string(),
+            dict.to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(moss_dir) = resolve_moss_codec_dir(settings) {
+        env_map.insert(
+            "MOSS_CODEC_DIR".to_string(),
+            moss_dir.to_string_lossy().into_owned(),
         );
     }
     env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());

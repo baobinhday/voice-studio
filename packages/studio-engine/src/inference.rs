@@ -21,8 +21,9 @@ use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
     AcquireRequest, DriverSpec, ModelFormat, NotificationCallback, WorkerProcess,
-    build_sanitized_env, detect_local_model_format, load_driver_registry,
-    resolve_espeak_ng_dylib, resolve_native_binary_for_driver, resolve_ort_dylib,
+    build_sanitized_env, detect_local_model_format, is_vieneu_v3_onnx_dir, load_driver_registry,
+    resolve_espeak_ng_dylib, resolve_moss_codec_dir, resolve_native_binary_for_driver,
+    resolve_ort_dylib, resolve_sea_g2p_runtime,
 };
 
 const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
@@ -307,12 +308,14 @@ pub async fn acquire_driver_worker_opts(
         let needs_ort = matches!(stem, "vs-worker-onnx" | "vs-worker-gguf");
         let driver_low = driver.manifest.id.to_ascii_lowercase();
         let repo_low = model.hf_repo_id.to_ascii_lowercase();
-        let needs_espeak = stem == "vs-worker-gguf"
-            || (stem == "vs-worker-onnx"
-                && (driver_low.contains("kokoro")
-                    || repo_low.contains("kokoro")
-                    || driver_low.contains("vieneu")
-                    || repo_low.contains("vieneu")));
+        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(model_dir_path);
+        let needs_espeak = !is_vieneu_v3
+            && (stem == "vs-worker-gguf"
+                || (stem == "vs-worker-onnx"
+                    && (driver_low.contains("kokoro")
+                        || repo_low.contains("kokoro")
+                        || driver_low.contains("vieneu")
+                        || repo_low.contains("vieneu"))));
         let can_fallback_python =
             driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some() && python_compatible;
 
@@ -332,6 +335,29 @@ pub async fn acquire_driver_worker_opts(
             && let Err(err) = state
                 .runtime_provisioner
                 .ensure_espeak_ng_runtime(&state.http_client, &cfg, Some(&state.event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && is_vieneu_v3
+            && {
+                let (sl, sd) = resolve_sea_g2p_runtime(&cfg);
+                sl.is_none() || sd.is_none()
+            }
+            && let Err(err) = state
+                .runtime_provisioner
+                .ensure_sea_g2p_runtime(&state.http_client, &cfg, Some(&state.event_bus))
+                .await
+        {
+            runtime_err = Some(err);
+        }
+        if runtime_err.is_none()
+            && is_vieneu_v3
+            && resolve_moss_codec_dir(&cfg).is_none()
+            && let Err(err) = state
+                .runtime_provisioner
+                .ensure_moss_codec_runtime(&state.http_client, &cfg, Some(&state.event_bus))
                 .await
         {
             runtime_err = Some(err);

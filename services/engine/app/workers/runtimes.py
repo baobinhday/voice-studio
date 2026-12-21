@@ -108,6 +108,22 @@ def detect_local_model_format(model_dir: str | Path) -> ModelFormat:
     return "unknown"
 
 
+def is_vieneu_v3_onnx_dir(model_dir: str | Path) -> bool:
+    """Return True when model_dir contains VieNeu-TTS v3 Turbo/Nano ONNX graphs."""
+    root = Path(model_dir)
+    if not root.exists():
+        return False
+    return any(
+        (root / rel).is_file()
+        for rel in (
+            "onnx_update/vieneu_prefill.onnx",
+            "onnx_int8/vieneu_prefill.onnx",
+            "onnx/vieneu_prefill.onnx",
+            "vieneu_prefill.onnx",
+        )
+    )
+
+
 def is_format_compatible_with_native_binary(native_binary: str, fmt: ModelFormat) -> bool:
     """Return True if the detected local model format can be executed by native_binary."""
     stem = Path(native_binary).name

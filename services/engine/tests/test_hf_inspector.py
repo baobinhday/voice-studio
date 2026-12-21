@@ -1376,7 +1376,7 @@ def test_detect_native_runtime_hint_and_catalog_priority() -> None:
     )
     assert (
         detect_native_runtime_hint("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", ["text-to-speech"])
-        is None
+        == "onnx"
     )
     assert detect_native_runtime_hint("hexgrad/Kokoro-82M", "kokoro", []) is None
     assert detect_native_runtime_hint("k2-fsa/OmniVoice", "omnivoice", []) is None

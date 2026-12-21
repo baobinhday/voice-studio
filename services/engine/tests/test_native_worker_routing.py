@@ -131,6 +131,11 @@ def test_detect_local_model_format_and_compatibility(tmp_path: Path) -> None:
     (v3_dir / "onnx" / "vieneu_prefill.onnx").write_bytes(b"onnx")
     assert detect_local_model_format(v3_dir) == "onnx"
     assert is_format_compatible_with_native_binary("vs-worker-gguf", "onnx") is False
+    assert is_format_compatible_with_native_binary("vs-worker-onnx", "onnx") is True
+
+    from app.workers.runtimes import is_vieneu_v3_onnx_dir
+
+    assert is_vieneu_v3_onnx_dir(v3_dir) is True
 
     llama_dir = tmp_path / "llama_gguf"
     llama_dir.mkdir()
