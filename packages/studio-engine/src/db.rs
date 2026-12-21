@@ -1,16 +1,22 @@
 //! SQLite persistence layer (`sqlx`) matching the 12-table `studio.db` schema.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::error::AppError;
+
+/// Monotonic schema version stored in SQLite `PRAGMA user_version`.
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Active API key row returned by [`Database::list_active_api_keys`].
 #[derive(Debug, Clone)]
@@ -262,7 +268,7 @@ pub struct NewMusicTrack<'a> {
     pub params_json: &'a str,
 }
 
-const SCHEMA_STATEMENTS: &[&str] = &[
+const TABLE_STATEMENTS: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS models (
         id VARCHAR(36) PRIMARY KEY,
         hf_repo_id VARCHAR(255) NOT NULL UNIQUE,
@@ -276,8 +282,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at DATETIME NOT NULL
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_models_hf_repo_id ON models (hf_repo_id)",
-    "CREATE INDEX IF NOT EXISTS ix_models_task_type ON models (task_type)",
     r#"CREATE TABLE IF NOT EXISTS adapters (
         id VARCHAR(64) PRIMARY KEY,
         name VARCHAR(128) NOT NULL,
@@ -309,10 +313,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         brightness_db REAL NOT NULL DEFAULT 0.0,
         created_at DATETIME NOT NULL
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_voice_type ON voice_profiles (voice_type)",
-    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_source_model_id ON voice_profiles (source_model_id)",
-    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_preset_voice_id ON voice_profiles (preset_voice_id)",
-    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_name ON voice_profiles (name)",
     r#"CREATE TABLE IF NOT EXISTS voice_samples (
         id VARCHAR(36) PRIMARY KEY,
         voice_id VARCHAR(36) NOT NULL REFERENCES voice_profiles(id) ON DELETE CASCADE,
@@ -320,7 +320,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         transcript TEXT NOT NULL DEFAULT '',
         duration_sec FLOAT NOT NULL DEFAULT 0.0
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_voice_samples_voice_id ON voice_samples (voice_id)",
     r#"CREATE TABLE IF NOT EXISTS generations (
         id VARCHAR(36) PRIMARY KEY,
         model_id VARCHAR(36) REFERENCES models(id) ON DELETE SET NULL,
@@ -342,8 +341,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         result_json TEXT NOT NULL DEFAULT '{}',
         created_at DATETIME NOT NULL
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_jobs_job_type ON jobs (job_type)",
-    "CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status)",
     r#"CREATE TABLE IF NOT EXISTS settings (
         key VARCHAR(128) PRIMARY KEY,
         value_json TEXT NOT NULL DEFAULT 'null'
@@ -357,7 +354,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         revoked BOOLEAN NOT NULL DEFAULT 0,
         created_at DATETIME NOT NULL
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_api_keys_key_hash ON api_keys (key_hash)",
     r#"CREATE TABLE IF NOT EXISTS projects (
         id VARCHAR(36) PRIMARY KEY,
         name VARCHAR(128) NOT NULL,
@@ -377,7 +373,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         muted BOOLEAN NOT NULL DEFAULT 0,
         solo BOOLEAN NOT NULL DEFAULT 0
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_timeline_tracks_project_id ON timeline_tracks (project_id)",
     r#"CREATE TABLE IF NOT EXISTS timeline_clips (
         id VARCHAR(36) PRIMARY KEY,
         track_id VARCHAR(36) NOT NULL REFERENCES timeline_tracks(id) ON DELETE CASCADE,
@@ -391,7 +386,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         fade_out_sec FLOAT NOT NULL DEFAULT 0.0,
         gain_db FLOAT NOT NULL DEFAULT 0.0
     )"#,
-    "CREATE INDEX IF NOT EXISTS ix_timeline_clips_track_id ON timeline_clips (track_id)",
     r#"CREATE TABLE IF NOT EXISTS music_tracks (
         id VARCHAR(36) PRIMARY KEY,
         title VARCHAR(200) NOT NULL DEFAULT 'Untitled Track',
@@ -416,10 +410,97 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     )"#,
 ];
 
+/// Additive columns introduced since `v1.0.0`, applied strictly BEFORE `INDEX_STATEMENTS`.
+const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("api_keys", "secret_key", "TEXT"),
+    (
+        "voice_profiles",
+        "voice_type",
+        "VARCHAR(16) NOT NULL DEFAULT 'cloned'",
+    ),
+    ("voice_profiles", "source_model_id", "VARCHAR(36)"),
+    ("voice_profiles", "preset_voice_id", "VARCHAR(128)"),
+    ("voice_profiles", "default_model_id", "VARCHAR(36)"),
+    ("voice_profiles", "design_prompt", "TEXT"),
+    ("voice_profiles", "tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("voice_profiles", "gender", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("voice_profiles", "age", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("voice_profiles", "accent", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    ("voice_profiles", "style", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    (
+        "voice_profiles",
+        "favorite",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    ),
+    (
+        "voice_profiles",
+        "is_default",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    ),
+    (
+        "voice_profiles",
+        "is_customized",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    ),
+    (
+        "voice_profiles",
+        "pitch_semitones",
+        "REAL NOT NULL DEFAULT 0.0",
+    ),
+    ("voice_profiles", "warmth_db", "REAL NOT NULL DEFAULT 0.0"),
+    (
+        "voice_profiles",
+        "brightness_db",
+        "REAL NOT NULL DEFAULT 0.0",
+    ),
+    (
+        "models",
+        "revision_sha",
+        "VARCHAR(64) NOT NULL DEFAULT 'main'",
+    ),
+    (
+        "models",
+        "trust_remote_code_approved",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    ),
+    ("models", "status", "VARCHAR(32) NOT NULL DEFAULT 'ready'"),
+    ("models", "metadata_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("music_tracks", "parent_track_id", "VARCHAR(36)"),
+    ("music_tracks", "voice_id", "VARCHAR(36)"),
+    ("music_tracks", "style_tags", "TEXT NOT NULL DEFAULT ''"),
+    (
+        "music_tracks",
+        "instrumental",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    ),
+    ("music_tracks", "language", "VARCHAR(32)"),
+    ("music_tracks", "bpm", "INTEGER"),
+    ("music_tracks", "musical_key", "VARCHAR(32)"),
+    ("music_tracks", "seed", "INTEGER"),
+    ("music_tracks", "stems_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("music_tracks", "params_json", "TEXT NOT NULL DEFAULT '{}'"),
+];
+
+const INDEX_STATEMENTS: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_models_hf_repo_id ON models (hf_repo_id)",
+    "CREATE INDEX IF NOT EXISTS ix_models_task_type ON models (task_type)",
+    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_voice_type ON voice_profiles (voice_type)",
+    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_source_model_id ON voice_profiles (source_model_id)",
+    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_preset_voice_id ON voice_profiles (preset_voice_id)",
+    "CREATE INDEX IF NOT EXISTS ix_voice_profiles_name ON voice_profiles (name)",
+    "CREATE INDEX IF NOT EXISTS ix_voice_samples_voice_id ON voice_samples (voice_id)",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_job_type ON jobs (job_type)",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status)",
+    "CREATE INDEX IF NOT EXISTS ix_api_keys_key_hash ON api_keys (key_hash)",
+    "CREATE INDEX IF NOT EXISTS ix_timeline_tracks_project_id ON timeline_tracks (project_id)",
+    "CREATE INDEX IF NOT EXISTS ix_timeline_clips_track_id ON timeline_clips (track_id)",
+];
+
 /// Thin handle over the shared `sqlx::SqlitePool`.
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+    db_path: Option<PathBuf>,
 }
 
 impl Database {
@@ -438,7 +519,10 @@ impl Database {
             .max_connections(8)
             .connect_with(opts)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            db_path: Some(db_path.to_path_buf()),
+        })
     }
 
     #[must_use]
@@ -446,24 +530,115 @@ impl Database {
         &self.pool
     }
 
-    /// Initialize all 12 tables and indexes if they do not exist.
+    async fn backup_before_migration(&self, from_version: i64) {
+        let Some(ref db_path) = self.db_path else {
+            return;
+        };
+        let Ok(meta) = fs::metadata(db_path) else {
+            return;
+        };
+        if meta.len() == 0 {
+            return;
+        }
+        let table_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+        if table_count == 0 {
+            return;
+        }
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await;
+
+        let Some(parent) = db_path.parent() else {
+            return;
+        };
+        let backups_dir = parent.join("backups");
+        if let Err(err) = fs::create_dir_all(&backups_dir) {
+            warn!("Could not create DB backup dir {}: {err}", backups_dir.display());
+            return;
+        }
+        let epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let backup_name = format!("studio.db.bak-v{from_version}-{epoch_ms}");
+        let backup_path = backups_dir.join(backup_name);
+        if let Err(err) = fs::copy(db_path, &backup_path) {
+            warn!("Failed to back up DB to {}: {err}", backup_path.display());
+            return;
+        }
+
+        if let Ok(entries) = fs::read_dir(&backups_dir) {
+            let mut baks: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("studio.db.bak-"))
+                })
+                .collect();
+            baks.sort_by_key(|p| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(|t| (t, p.clone()))
+            });
+            while baks.len() > 3 {
+                let oldest = baks.remove(0);
+                let _ = fs::remove_file(oldest);
+            }
+        }
+    }
+
+    /// Initialize all 12 tables, run additive column migrations with backup, and create indexes.
     pub async fn init_schema(&self) -> Result<(), AppError> {
-        for stmt in SCHEMA_STATEMENTS {
+        let current_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.backup_before_migration(current_version).await;
+        }
+
+        for stmt in TABLE_STATEMENTS {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
-        let cols: Vec<String> = sqlx::query("PRAGMA table_info(voice_profiles)")
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .filter_map(|row| row.try_get::<String, _>("name").ok())
-            .collect();
-        for col in ["pitch_semitones", "warmth_db", "brightness_db"] {
-            if !cols.iter().any(|c| c == col) {
-                let ddl = format!(
-                    "ALTER TABLE voice_profiles ADD COLUMN {col} REAL NOT NULL DEFAULT 0.0"
-                );
+
+        let mut table_cols: HashMap<&'static str, HashSet<String>> = HashMap::new();
+        for &(table, col, col_def) in COLUMN_MIGRATIONS {
+            let cols = match table_cols.get(table) {
+                Some(cached) => cached,
+                None => {
+                    let pragma = format!("PRAGMA table_info({table})");
+                    let fetched: HashSet<String> = sqlx::query(&pragma)
+                        .fetch_all(&self.pool)
+                        .await?
+                        .into_iter()
+                        .filter_map(|row| row.try_get::<String, _>("name").ok())
+                        .collect();
+                    table_cols.entry(table).or_insert(fetched)
+                }
+            };
+            if !cols.is_empty() && !cols.contains(col) {
+                let ddl = format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}");
                 sqlx::query(&ddl).execute(&self.pool).await?;
             }
+        }
+
+        for stmt in INDEX_STATEMENTS {
+            sqlx::query(stmt).execute(&self.pool).await?;
+        }
+
+        if current_version < CURRENT_SCHEMA_VERSION {
+            let set_ver = format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}");
+            sqlx::query(&set_ver).execute(&self.pool).await?;
         }
         Ok(())
     }
@@ -795,6 +970,22 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Update a model's `task_type` and `driver_id` (used by startup reconciliation & cache rescan).
+    pub async fn update_model_driver_and_task(
+        &self,
+        model_id: &str,
+        task_type: &str,
+        driver_id: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE models SET task_type = ?2, driver_id = ?3 WHERE id = ?1")
+            .bind(model_id)
+            .bind(task_type)
+            .bind(driver_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Count local generations and music tracks per `model_id`.
@@ -1652,6 +1843,73 @@ mod tests {
         assert!((updated.pitch_semitones + 1.2).abs() < 1e-4);
         assert_eq!(updated.warmth_db, 2.0);
         assert_eq!(updated.brightness_db, 1.0);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn init_schema_upgrades_v1_0_0_legacy_db_with_backup_and_user_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("studio.db");
+        let db = Database::connect(&db_path).await.unwrap();
+        sqlx::query(
+            r#"CREATE TABLE voice_profiles (
+                id VARCHAR(36) PRIMARY KEY,
+                name VARCHAR(128) NOT NULL,
+                language VARCHAR(32) NOT NULL DEFAULT 'vi',
+                description TEXT NOT NULL DEFAULT '',
+                created_at DATETIME NOT NULL
+            )"#,
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"CREATE TABLE api_keys (
+                id VARCHAR(36) PRIMARY KEY,
+                name VARCHAR(128) NOT NULL,
+                key_prefix VARCHAR(16) NOT NULL,
+                key_hash VARCHAR(64) NOT NULL UNIQUE,
+                revoked BOOLEAN NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL
+            )"#,
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO voice_profiles (id, name, created_at) VALUES ('old_v1', 'Old Voice', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        db.init_schema().await.unwrap();
+        let ver_after_first: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(ver_after_first, CURRENT_SCHEMA_VERSION);
+
+        // Second init_schema must be idempotent and NOT create a second backup.
+        db.init_schema().await.unwrap();
+        let backups_dir = dir.path().join("backups");
+        let bak_count = fs::read_dir(&backups_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("studio.db.bak-v0-")
+            })
+            .count();
+        assert_eq!(bak_count, 1);
+
+        let migrated = db.get_voice_profile("old_v1").await.unwrap().unwrap();
+        assert_eq!(migrated.voice_type, "cloned");
+        assert_eq!(migrated.pitch_semitones, 0.0);
+        assert_eq!(migrated.warmth_db, 0.0);
+        assert_eq!(migrated.brightness_db, 0.0);
+        assert!(!migrated.favorite);
         db.close().await;
     }
 }

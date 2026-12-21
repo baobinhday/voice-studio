@@ -119,8 +119,9 @@ export function VoiceToneControls({
         })}
       </div>
 
-      <div className={compact ? "grid grid-cols-1 gap-2 sm:grid-cols-3" : "space-y-2.5"}>
+      <div className={compact ? "space-y-2" : "space-y-2.5"}>
         <Slider
+          className="voice-tone-slider"
           minValue={-4}
           maxValue={4}
           step={0.1}
@@ -148,6 +149,7 @@ export function VoiceToneControls({
         </Slider>
 
         <Slider
+          className="voice-tone-slider"
           minValue={-6}
           maxValue={6}
           step={0.5}
@@ -175,6 +177,7 @@ export function VoiceToneControls({
         </Slider>
 
         <Slider
+          className="voice-tone-slider"
           minValue={-6}
           maxValue={6}
           step={0.5}

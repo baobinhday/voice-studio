@@ -12,10 +12,10 @@ use reqwest::header::RANGE;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::config::Settings;
-use crate::db::{Database, NewModel};
+use crate::db::{Database, ModelRow, NewModel};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
@@ -28,8 +28,8 @@ use crate::hf::inspector::{
 use crate::inference::can_python_adapter_load_format;
 use crate::queue::PriorityJobQueue;
 use crate::workers::{
-    EnvProvisioner, RuntimeProvisioner, detect_local_model_format, is_vieneu_v3_onnx_dir,
-    load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
+    DriverSpec, EnvProvisioner, RuntimeProvisioner, detect_local_model_format,
+    is_vieneu_v3_onnx_dir, load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
     resolve_native_binary_for_driver, resolve_ort_dylib, resolve_sea_g2p_runtime,
 };
 
@@ -1055,6 +1055,163 @@ fn collect_relative_files(root: &Path) -> Vec<String> {
     out
 }
 
+fn resolve_reconciled_model_driver(
+    model: &ModelRow,
+    registry: &HashMap<String, DriverSpec>,
+    hw: &HardwareProfile,
+) -> Option<(String, String)> {
+    let model_dir = Path::new(&model.local_path);
+    if !model_dir.is_dir() {
+        return None;
+    }
+    let files = collect_relative_files(model_dir);
+    let cfg_data: Value = fs::read_to_string(model_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    let (recommended_driver, _) = select_driver(&model.hf_repo_id, &files, &[], &cfg_data, hw);
+    if recommended_driver == model.driver_id || !registry.contains_key(&recommended_driver) {
+        return None;
+    }
+    let driver_missing = !registry.contains_key(&model.driver_id);
+    let curated_upgrade = find_catalog_entry(&model.hf_repo_id).is_some();
+    if !(driver_missing || curated_upgrade) {
+        return None;
+    }
+    let detected_task = classify_task(&model.hf_repo_id, None, &[], &cfg_data);
+    let next_task = if detected_task == "unknown" {
+        model.task_type.clone()
+    } else {
+        detected_task
+    };
+    Some((next_task, recommended_driver))
+}
+
+/// Repair stale or removed `driver_id` assignments on installed models at engine startup.
+pub async fn reconcile_installed_models_on_startup(
+    settings: &Settings,
+    db: &Database,
+    hw: &HardwareProfile,
+) -> usize {
+    let registry = load_driver_registry(settings);
+    if registry.is_empty() {
+        return 0;
+    }
+    let Ok(models) = db.list_models().await else {
+        return 0;
+    };
+    let mut repaired = 0usize;
+    for model in &models {
+        if let Some((next_task, next_driver)) = resolve_reconciled_model_driver(model, &registry, hw)
+            && db
+                .update_model_driver_and_task(&model.id, &next_task, &next_driver)
+                .await
+                .is_ok()
+        {
+            info!(
+                "Reconciled model {} driver {} -> {} (task {})",
+                model.hf_repo_id, model.driver_id, next_driver, next_task
+            );
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
+/// Download missing lightweight native runtimes (`ORT`, `espeak-ng`, `SEA-G2P`, `MOSS Codec`)
+/// in the background for already-installed native models. Never provisions Python `uv` venvs.
+pub async fn prewarm_native_runtimes_for_installed_models(
+    settings: Settings,
+    db: Database,
+    runtime_provisioner: RuntimeProvisioner,
+    http_client: reqwest::Client,
+    event_bus: EventBus,
+) {
+    let disabled = std::env::var("VOICE_STUDIO_DISABLE_RUNTIME_DOWNLOAD")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if disabled {
+        return;
+    }
+    let registry = load_driver_registry(&settings);
+    let Ok(models) = db.list_models().await else {
+        return;
+    };
+
+    let mut need_ort = false;
+    let mut need_espeak = false;
+    let mut need_sea_g2p = false;
+    let mut need_moss = false;
+
+    for model in &models {
+        let model_dir = Path::new(&model.local_path);
+        if !model_dir.is_dir() {
+            continue;
+        }
+        let Some(driver) = registry.get(&model.driver_id) else {
+            continue;
+        };
+        let Some(bin) = resolve_native_binary_for_driver(driver, Some(model_dir), &settings) else {
+            continue;
+        };
+        let stem = bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+            .unwrap_or("");
+        if matches!(stem, "vs-worker-onnx" | "vs-worker-gguf") {
+            need_ort = true;
+        }
+        let driver_low = driver.manifest.id.to_ascii_lowercase();
+        let repo_low = model.hf_repo_id.to_ascii_lowercase();
+        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(model_dir);
+        if is_vieneu_v3 {
+            need_sea_g2p = true;
+            need_moss = true;
+        } else if stem == "vs-worker-gguf"
+            || (stem == "vs-worker-onnx"
+                && (driver_low.contains("kokoro")
+                    || repo_low.contains("kokoro")
+                    || driver_low.contains("vieneu")
+                    || repo_low.contains("vieneu")))
+        {
+            need_espeak = true;
+        }
+    }
+
+    if need_ort && resolve_ort_dylib(&settings).is_none()
+        && let Err(err) = runtime_provisioner
+            .ensure_ort_dylib(&http_client, &settings, Some(&event_bus))
+            .await
+    {
+        warn!("Background ORT runtime pre-warm failed: {err}");
+    }
+    if need_espeak && resolve_espeak_ng_dylib(&settings).0.is_none()
+        && let Err(err) = runtime_provisioner
+            .ensure_espeak_ng_runtime(&http_client, &settings, Some(&event_bus))
+            .await
+    {
+        warn!("Background espeak-ng runtime pre-warm failed: {err}");
+    }
+    if need_sea_g2p {
+        let (sl, sd) = resolve_sea_g2p_runtime(&settings);
+        if (sl.is_none() || sd.is_none())
+            && let Err(err) = runtime_provisioner
+                .ensure_sea_g2p_runtime(&http_client, &settings, Some(&event_bus))
+                .await
+        {
+            warn!("Background SEA-G2P runtime pre-warm failed: {err}");
+        }
+    }
+    if need_moss && resolve_moss_codec_dir(&settings).is_none()
+        && let Err(err) = runtime_provisioner
+            .ensure_moss_codec_runtime(&http_client, &settings, Some(&event_bus))
+            .await
+    {
+        warn!("Background MOSS Codec runtime pre-warm failed: {err}");
+    }
+}
+
 /// Reconcile SQLite models table with local `HF_HOME` cache snapshots.
 pub async fn sync_local_hf_cache_report(
     settings: &Settings,
@@ -1062,8 +1219,10 @@ pub async fn sync_local_hf_cache_report(
     hw: &HardwareProfile,
 ) -> Result<Value, AppError> {
     let existing = db.list_models().await?;
+    let registry = load_driver_registry(settings);
     let mut pruned = Vec::new();
     let mut known_variants = HashSet::new();
+    let mut repaired: Vec<Value> = Vec::new();
 
     for m in &existing {
         let p = Path::new(&m.local_path);
@@ -1072,12 +1231,25 @@ pub async fn sync_local_hf_cache_report(
             pruned.push(json!({ "id": m.id, "hf_repo_id": m.hf_repo_id }));
         } else {
             known_variants.extend(repo_id_variants(&m.hf_repo_id));
+            if !registry.is_empty()
+                && let Some((next_task, next_driver)) = resolve_reconciled_model_driver(m, &registry, hw)
+                && db
+                    .update_model_driver_and_task(&m.id, &next_task, &next_driver)
+                    .await
+                    .is_ok()
+            {
+                repaired.push(json!({
+                    "id": m.id,
+                    "hf_repo_id": m.hf_repo_id,
+                    "old_driver_id": m.driver_id,
+                    "new_driver_id": next_driver,
+                }));
+            }
         }
     }
 
     let mut discovered = Vec::new();
     let mut skipped = Vec::new();
-    let repaired: Vec<Value> = Vec::new();
 
     for cache_root in [settings.hf_home.join("hub"), settings.hf_home.clone()] {
         let Ok(entries) = fs::read_dir(&cache_root) else {
@@ -1169,4 +1341,60 @@ pub async fn sync_local_hf_cache_report(
         "pruned": pruned,
         "skipped": skipped,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reconcile_installed_models_repairs_stale_driver_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::connect(&dir.path().join("studio.db")).await.unwrap();
+        db.init_schema().await.unwrap();
+
+        let snap_dir = dir.path().join("vieneu_snap");
+        fs::create_dir_all(snap_dir.join("onnx")).unwrap();
+        fs::write(snap_dir.join("onnx").join("backbone.onnx"), b"onnx").unwrap();
+        fs::write(
+            snap_dir.join("config.json"),
+            r#"{"model_type":"vieneu_v3"}"#,
+        )
+        .unwrap();
+
+        let model = db
+            .insert_model(
+                "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+                "main",
+                "tts",
+                "legacy-removed-driver",
+                &snap_dir.to_string_lossy(),
+                1024,
+                "ready",
+            )
+            .await
+            .unwrap();
+
+        let mut settings = Settings::for_dirs(dir.path().join("data"), dir.path().join("hf"));
+        settings.drivers_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../services/engine/drivers");
+        let hw = HardwareProfile {
+            os: "darwin".to_string(),
+            arch: "arm64".to_string(),
+            accelerators: vec!["mps".to_string(), "cpu".to_string()],
+            preferred_device: "mps".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 24 * 1024 * 1024 * 1024,
+            available_ram_bytes: 16 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+
+        let repaired = reconcile_installed_models_on_startup(&settings, &db, &hw).await;
+        assert_eq!(repaired, 1);
+
+        let updated = db.get_model(&model.id).await.unwrap().unwrap();
+        assert_eq!(updated.driver_id, "vieneu-tts");
+        db.close().await;
+    }
 }

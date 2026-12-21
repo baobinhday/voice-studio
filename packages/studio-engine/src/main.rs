@@ -11,7 +11,10 @@ use studio_engine::config::{Settings, expand_tilde, write_network_config, write_
 use studio_engine::db::Database;
 use studio_engine::events::EventBus;
 use studio_engine::hardware::{detect_hardware, pid_exists};
-use studio_engine::hf::downloader::DownloadRegistry;
+use studio_engine::hf::downloader::{
+    DownloadRegistry, prewarm_native_runtimes_for_installed_models,
+    reconcile_installed_models_on_startup,
+};
 use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
@@ -61,7 +64,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         cfg.hf_token = Some(tok.to_string());
     }
     if let Some(idle) = saved.get("idle_unload_sec").and_then(|v| v.as_u64()) {
-        cfg.idle_unload_sec = idle;
+        cfg.idle_unload_sec = idle.clamp(30, 86_400);
     }
     if let Some(mode) = saved.get("slot_mode").and_then(|v| v.as_str())
         && matches!(mode, "dual" | "single")
@@ -79,6 +82,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         configured_port = port as u16;
     }
+
+    let engine_ver = env!("CARGO_PKG_VERSION");
+    if saved.get("last_engine_version").and_then(|v| v.as_str()) != Some(engine_ver) {
+        let _ = db
+            .upsert_setting("last_engine_version", &serde_json::json!(engine_ver))
+            .await;
+    }
+    let _ = reconcile_installed_models_on_startup(&cfg, &db, &hardware).await;
 
     write_network_config(&cfg.network_file(), lan_mode, configured_port)?;
     let bind_host = if lan_mode {
@@ -141,6 +152,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind(bind_addr).await?;
     info!("Voice Studio Rust engine listening on http://{bind_addr}");
+
+    let prewarm_settings = state.settings.read().await.clone();
+    let prewarm_db = state.db.clone();
+    let prewarm_rt = state.runtime_provisioner.clone();
+    let prewarm_http = state.http_client.clone();
+    let prewarm_bus = state.event_bus.clone();
+    tokio::spawn(async move {
+        prewarm_native_runtimes_for_installed_models(
+            prewarm_settings,
+            prewarm_db,
+            prewarm_rt,
+            prewarm_http,
+            prewarm_bus,
+        )
+        .await;
+    });
 
     let app = build_router(state.clone());
     let shutdown_signal = async move {
