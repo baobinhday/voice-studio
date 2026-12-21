@@ -677,8 +677,9 @@ def test_vieneu_manifest_pins_tokenizers(tmp_path: Path) -> None:
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
     manifest = registry["vieneu-tts"].manifest
-    assert manifest.version == "1.0.3"
-    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["common"]
+    assert manifest.version == "1.0.4"
+    assert "tokenizers>=0.20.0,<1" not in manifest.dependencies["common"]
+    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["cuda"]
 
 
 def test_f5_vivoice_catalog_and_inspector_routing() -> None:

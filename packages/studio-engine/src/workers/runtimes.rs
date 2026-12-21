@@ -58,6 +58,15 @@ fn has_ggml_magic(path: &Path) -> bool {
     file.read_exact(&mut header).is_ok() && GGML_MAGIC_HEADERS.contains(&header)
 }
 
+fn is_audiocpp_gguf(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut buf = [0_u8; 1024];
+    let n = file.read(&mut buf).unwrap_or(0);
+    n >= 4 && &buf[..4] == b"GGUF" && buf[..n].windows(8).any(|w| w == b"audiocpp")
+}
+
 fn collect_files_bounded(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if root.is_file() {
         out.push(root.to_path_buf());
@@ -107,7 +116,7 @@ pub fn detect_local_model_format(model_dir: &Path) -> ModelFormat {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
 
-        if ext == "gguf" {
+        if ext == "gguf" && !is_audiocpp_gguf(path) {
             return ModelFormat::Gguf;
         }
         if lower_name == "model.bin" {
@@ -624,6 +633,40 @@ mod tests {
         let pythonpath = env_map.get("PYTHONPATH").expect("PYTHONPATH should be set");
         let first_entry = env::split_paths(pythonpath).next().unwrap();
         assert_eq!(first_entry, sdk_src);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_local_model_format_ignores_audiocpp_gguf_bundles() {
+        let root = env::temp_dir().join(format!("vs_rt_audiocpp_{}", Uuid::new_v4().simple()));
+        let v3_dir = root.join("v3_turbo");
+        fs::create_dir_all(v3_dir.join("gguf")).unwrap();
+        fs::create_dir_all(v3_dir.join("onnx")).unwrap();
+        fs::write(
+            v3_dir.join("gguf").join("vieneu-v3-turbo-q8_0.gguf"),
+            b"GGUF\x03\x00\x00\x00general.architecture\x00audiocpp",
+        )
+        .unwrap();
+        fs::write(v3_dir.join("onnx").join("vieneu_prefill.onnx"), b"onnx").unwrap();
+
+        let fmt = detect_local_model_format(&v3_dir);
+        assert_eq!(fmt, ModelFormat::Onnx);
+        assert!(!is_format_compatible_with_native_binary("vs-worker-gguf", fmt));
+
+        let llama_dir = root.join("llama_gguf");
+        fs::create_dir_all(&llama_dir).unwrap();
+        fs::write(
+            llama_dir.join("model.gguf"),
+            b"GGUF\x03\x00\x00\x00general.architecture\x00qwen2",
+        )
+        .unwrap();
+        let llama_fmt = detect_local_model_format(&llama_dir);
+        assert_eq!(llama_fmt, ModelFormat::Gguf);
+        assert!(is_format_compatible_with_native_binary(
+            "vs-worker-gguf",
+            llama_fmt
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

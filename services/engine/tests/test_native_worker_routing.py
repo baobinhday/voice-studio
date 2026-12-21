@@ -122,6 +122,24 @@ def test_detect_local_model_format_and_compatibility(tmp_path: Path) -> None:
     (pt_dir / "model.safetensors").write_bytes(b"st")
     assert detect_local_model_format(pt_dir) == "pytorch"
 
+    v3_dir = tmp_path / "v3_turbo"
+    (v3_dir / "gguf").mkdir(parents=True)
+    (v3_dir / "onnx").mkdir(parents=True)
+    (v3_dir / "gguf" / "vieneu-v3-turbo-q8_0.gguf").write_bytes(
+        b"GGUF\x03\x00\x00\x00general.architecture\x00audiocpp"
+    )
+    (v3_dir / "onnx" / "vieneu_prefill.onnx").write_bytes(b"onnx")
+    assert detect_local_model_format(v3_dir) == "onnx"
+    assert is_format_compatible_with_native_binary("vs-worker-gguf", "onnx") is False
+
+    llama_dir = tmp_path / "llama_gguf"
+    llama_dir.mkdir()
+    (llama_dir / "model.gguf").write_bytes(
+        b"GGUF\x03\x00\x00\x00general.architecture\x00qwen2"
+    )
+    assert detect_local_model_format(llama_dir) == "gguf"
+    assert is_format_compatible_with_native_binary("vs-worker-gguf", "gguf") is True
+
 
 def test_native_manifest_without_adapter_and_env_skip(
     tmp_path: Path,

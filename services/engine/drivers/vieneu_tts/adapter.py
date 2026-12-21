@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib.util
 import inspect
 import os
 import re
@@ -84,19 +85,6 @@ class Adapter(BaseTTSAdapter):
 
         repo_id = str(config.get("hf_repo_id") or "").strip()
         model_path = Path(model_dir)
-        has_gguf = (model_path.exists() and any(model_path.rglob("*.gguf"))) or (
-            "gguf" in repo_id.lower()
-        )
-
-        # Keep codec on CPU/ONNX so Apple Silicon unified memory is never inflated by codec weights.
-        backbone_device = (
-            "cpu"
-            if has_gguf
-            else ("cuda" if device == "cuda" else ("mps" if device == "mps" else "cpu"))
-        )
-        # Vieneu validates backbone_repo as a Hugging Face 'namespace/repo_name', never a local path.
-        backbone_repo = repo_id if "/" in repo_id else DEFAULT_GGUF_REPO
-
         has_v3_onnx = model_path.exists() and any(model_path.rglob("vieneu_prefill.onnx"))
         repo_low = repo_id.lower()
         if has_v3_onnx or "v3-turbo" in repo_low or "v3turbo" in repo_low:
@@ -105,6 +93,30 @@ class Adapter(BaseTTSAdapter):
             vieneu_mode = "v3nano"
         else:
             vieneu_mode = "standard"
+
+        # Vieneu validates backbone_repo as a Hugging Face 'namespace/repo_name', never a local path.
+        backbone_repo = repo_id if "/" in repo_id else DEFAULT_GGUF_REPO
+
+        if vieneu_mode in ("v3turbo", "v3nano"):
+            # Run torch-free ONNX Runtime (fp32 default) on macOS/CPU; only CUDA uses PyTorch.
+            has_gguf = False
+            backbone_device = "cuda" if device == "cuda" else "cpu"
+        else:
+            has_gguf = (model_path.exists() and any(model_path.rglob("*.gguf"))) or (
+                "gguf" in repo_low
+            )
+            if not has_gguf and importlib.util.find_spec("torch") is None:
+                raise RuntimeError(
+                    "Legacy PyTorch VieNeu-TTS (v1/v2) requires PyTorch/CUDA. "
+                    "Use 'pnnbao-ump/VieNeu-TTS-v3-Turbo' (48 kHz, ungated, torch-free ONNX) "
+                    "or 'pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf' (Native Rust)."
+                )
+            # Keep codec on CPU/ONNX so Apple Silicon unified memory is never inflated by codec weights.
+            backbone_device = (
+                "cpu"
+                if has_gguf
+                else ("cuda" if device == "cuda" else ("mps" if device == "mps" else "cpu"))
+            )
 
         candidate_kwargs: dict[str, Any] = {
             "mode": vieneu_mode,

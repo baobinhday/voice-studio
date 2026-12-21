@@ -47,6 +47,15 @@ def _has_ggml_magic(path: Path) -> bool:
     return header in GGML_MAGIC_HEADERS
 
 
+def _is_audiocpp_gguf(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(1024)
+    except OSError:
+        return False
+    return header.startswith(b"GGUF") and b"audiocpp" in header
+
+
 def _iter_files_bounded(root: Path, max_depth: int = _MAX_SCAN_DEPTH) -> list[Path]:
     found: list[Path] = []
     if root.is_file():
@@ -78,7 +87,7 @@ def detect_local_model_format(model_dir: str | Path) -> ModelFormat:
     lower_names = {p.name.lower() for p in files}
     lower_exts = {p.suffix.lower() for p in files}
 
-    if ".gguf" in lower_exts:
+    if any(p.suffix.lower() == ".gguf" and not _is_audiocpp_gguf(p) for p in files):
         return "gguf"
 
     has_ct2_vocab = "vocabulary.json" in lower_names or "vocabulary.txt" in lower_names
