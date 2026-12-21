@@ -472,15 +472,15 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "ResembleAI/chatterbox-turbo-ONNX",
-        name: "Chatterbox Turbo · ONNX Q4",
+        name: "Chatterbox Turbo · ONNX Q8",
         task_type: "tts",
         recommended_driver: "chatterbox-onnx",
-        summary_vi: "Bản ONNX nén Q4 siêu nhẹ (~692 MB) của Chatterbox Turbo 350M, không cần PyTorch, hỗ trợ 9 thẻ biểu cảm ([laugh], [cough], [sigh]). Cần giọng mẫu (.wav).",
-        summary_en: "Lightweight Q4 ONNX build (~692 MB) of Chatterbox Turbo 350M running via ONNX Runtime without PyTorch, with 9 native paralinguistic tags. Requires a reference voice clip.",
+        summary_vi: "Bản ONNX nén Q8 gọn nhẹ (~1.05 GB) của Chatterbox Turbo 350M, không cần PyTorch, giữ chuẩn 9 thẻ biểu cảm ([laugh], [chuckle], [cough], [sigh]). Cần giọng mẫu (.wav).",
+        summary_en: "Compact Q8 ONNX build (~1.05 GB) of Chatterbox Turbo 350M running via ONNX Runtime without PyTorch, preserving 9 native paralinguistic tags ([laugh], [chuckle], [cough], [sigh]). Requires a reference voice clip.",
         languages: &["EN"],
         capabilities: &["voice_cloning", "fast"],
-        estimated_disk_bytes: 692 * MIB,
-        estimated_ram_bytes: 1_843 * MIB,
+        estimated_disk_bytes: 1_072 * MIB,
+        estimated_ram_bytes: 2_304 * MIB,
         featured: true,
         requires_tasks: &[],
         allow_patterns: &[
@@ -490,8 +490,8 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
             "tokenizer.json",
             "tokenizer_config.json",
             "README.md",
-            "onnx/*_q4.onnx",
-            "onnx/*_q4.onnx_data",
+            "onnx/*_quantized.onnx",
+            "onnx/*_quantized.onnx_data",
         ],
         required_accelerators: &[],
         hide_if_accelerators: &[],
@@ -1884,7 +1884,8 @@ mod tests {
         let onnx =
             find_catalog_entry("ResembleAI/chatterbox-turbo-ONNX").expect("onnx variant");
         assert_eq!(onnx.recommended_driver, "chatterbox-onnx");
-        assert!(is_allowed_file("onnx/language_model_q4.onnx_data", onnx.allow_patterns));
+        assert!(is_allowed_file("onnx/language_model_quantized.onnx_data", onnx.allow_patterns));
+        assert!(!is_allowed_file("onnx/language_model_q4.onnx_data", onnx.allow_patterns));
         assert!(!is_allowed_file("onnx/language_model.onnx_data", onnx.allow_patterns));
         assert!(!is_allowed_file("onnx/language_model_fp16.onnx_data", onnx.allow_patterns));
 

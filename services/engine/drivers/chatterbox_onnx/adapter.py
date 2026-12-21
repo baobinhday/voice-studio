@@ -16,7 +16,83 @@ STOP_SPEECH_TOKEN = 6562
 SILENCE_TOKEN = 4299
 NUM_KV_HEADS = 16
 HEAD_DIM = 64
-PRECISION_SUFFIXES: tuple[str, ...] = ("_q4", "_q4f16", "_quantized", "_fp16", "")
+PRECISION_SUFFIXES: tuple[str, ...] = ("_quantized", "_fp16", "", "_q4", "_q4f16")
+
+
+def _punc_norm(text: str) -> str:
+    """Normalize punctuation to match ResembleAI ChatterboxTurboTTS while preserving inline tags."""
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return "You need to add some text for me to talk."
+    if cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    for old_seq, new_seq in (
+        ("…", ", "),
+        (":", ","),
+        ("—", "-"),
+        ("–", "-"),
+        (" ,", ","),
+        ("“", '"'),
+        ("”", '"'),
+        ("‘", "'"),
+        ("’", "'"),
+    ):
+        cleaned = cleaned.replace(old_seq, new_seq)
+    cleaned = " ".join(cleaned.split()).replace(" ,", ",").rstrip(" ")
+    if not any(cleaned.endswith(p) for p in (".", "!", "?", "-", ",")):
+        cleaned += "."
+    return cleaned
+
+
+def _sample_next_token(
+    logits: Any,
+    temperature: float,
+    top_k: int,
+    top_p: float,
+    rng: Any,
+) -> int:
+    """Sample next speech token with temperature, top-k, and top-p (mirrors PyTorch Turbo)."""
+    import numpy as np
+
+    scores = np.asarray(logits[0], dtype=np.float64).copy()
+    if START_SPEECH_TOKEN < scores.size:
+        scores[START_SPEECH_TOKEN] = -np.inf
+    if temperature <= 1e-4:
+        return int(np.argmax(scores))
+
+    scores = scores / float(temperature)
+    if 0 < top_k < scores.size:
+        kth = scores.size - top_k
+        partition = np.argpartition(scores, kth)
+        scores[partition[:kth]] = -np.inf
+
+    max_score = float(np.max(scores))
+    if not math.isfinite(max_score):
+        return STOP_SPEECH_TOKEN
+
+    probs = np.exp(scores - max_score)
+    probs[~np.isfinite(scores)] = 0.0
+    total = float(np.sum(probs))
+    if total <= 0.0 or not math.isfinite(total):
+        return int(np.argmax(scores))
+    probs /= total
+
+    if 0.0 < top_p < 1.0:
+        order = np.argsort(probs)[::-1]
+        sorted_probs = probs[order]
+        cum_probs = np.cumsum(sorted_probs)
+        remove = cum_probs > top_p
+        # Keep the first token that pushes cumulative mass past top_p (always >= 1 token).
+        remove[1:] = remove[:-1].copy()
+        remove[0] = False
+        filtered = np.zeros_like(probs)
+        keep_idx = order[~remove]
+        filtered[keep_idx] = probs[keep_idx]
+        fsum = float(np.sum(filtered))
+        if fsum > 0.0 and math.isfinite(fsum):
+            probs = filtered / fsum
+
+    return int(rng.choice(scores.size, p=probs))
 
 
 def _locate_onnx_graph(model_dir: Path, name: str) -> Path:
@@ -120,7 +196,13 @@ class Adapter(BaseTTSAdapter):
         else:
             providers = ["CPUExecutionProvider"]
 
-        self._embed_tokens = onnxruntime.InferenceSession(str(embed_path), providers=providers)
+        # Force CPU for quantized embed_tokens to avoid CUDA GatherBlockQuantized crashes.
+        embed_providers = (
+            ["CPUExecutionProvider"]
+            if ("_q4" in embed_path.name or "_quantized" in embed_path.name)
+            else providers
+        )
+        self._embed_tokens = onnxruntime.InferenceSession(str(embed_path), providers=embed_providers)
         self._speech_encoder = onnxruntime.InferenceSession(str(speech_enc_path), providers=providers)
         self._language_model = onnxruntime.InferenceSession(str(lm_path), providers=providers)
         self._cond_decoder = onnxruntime.InferenceSession(str(dec_path), providers=providers)
@@ -153,9 +235,17 @@ class Adapter(BaseTTSAdapter):
         max_new_tokens = int(extra.get("max_new_tokens") or 1024)
         max_new_tokens = max(32, min(max_new_tokens, 2048))
         repetition_penalty = float(extra.get("repetition_penalty") or 1.2)
+        temperature = float(extra.get("temperature") if extra.get("temperature") is not None else 0.8)
+        top_k = int(extra.get("top_k") if extra.get("top_k") is not None else 1000)
+        top_p = float(extra.get("top_p") if extra.get("top_p") is not None else 0.95)
+        seed_val = extra.get("seed")
+        rng = np.random.default_rng(int(seed_val) if seed_val is not None else None)
 
         audio_values = _prepare_reference_audio(sample_path)[np.newaxis, :].astype(np.float32)
-        input_ids = self._tokenizer(req.text, return_tensors="np")["input_ids"].astype(np.int64)
+        normalized_text = _punc_norm(req.text)
+        input_ids = self._tokenizer(normalized_text, return_tensors="np")["input_ids"].astype(
+            np.int64
+        )
 
         cond_emb, prompt_token, speaker_embeddings, speaker_features = self._speech_encoder.run(
             None,
@@ -207,9 +297,10 @@ class Adapter(BaseTTSAdapter):
                     past_key_values[key] = val
 
             processed = _apply_repetition_penalty(logits, generate_tokens, repetition_penalty)
-            next_ids = np.argmax(processed, axis=-1, keepdims=True).astype(np.int64)
+            next_token = _sample_next_token(processed, temperature, top_k, top_p, rng)
+            next_ids = np.array([[next_token]], dtype=np.int64)
             generate_tokens = np.concatenate((generate_tokens, next_ids), axis=-1)
-            if int(next_ids[0, 0]) == STOP_SPEECH_TOKEN:
+            if next_token == STOP_SPEECH_TOKEN:
                 break
 
             input_ids = next_ids
@@ -224,6 +315,9 @@ class Adapter(BaseTTSAdapter):
         speech_tokens = generate_tokens[:, 1:-1]
         if int(generate_tokens[0, -1]) != STOP_SPEECH_TOKEN:
             speech_tokens = generate_tokens[:, 1:]
+        speech_tokens = speech_tokens[:, speech_tokens[0] < START_SPEECH_TOKEN]
+        if speech_tokens.shape[1] == 0:
+            raise RuntimeError("Chatterbox Turbo ONNX produced only out-of-range speech tokens.")
         silence_tokens = np.full((speech_tokens.shape[0], 3), SILENCE_TOKEN, dtype=np.int64)
         merged_tokens = np.concatenate([prompt_token, speech_tokens, silence_tokens], axis=1).astype(
             np.int64
