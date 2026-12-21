@@ -126,7 +126,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
-        name: "VieNeu-TTS 0.3B (Q4 Lite)",
+        name: "VieNeu-TTS 0.3B · Q4",
         task_type: "tts",
         recommended_driver: "vieneu-tts",
         summary_vi: "Phiên bản GGUF nén nhẹ, chạy mượt cả trên máy RAM khiêm tốn hoặc chỉ dùng CPU.",
@@ -168,7 +168,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "zeroweight-ai/ZeroTTS",
-        name: "ZeroTTS (48kHz Fast CPU)",
+        name: "ZeroTTS",
         task_type: "tts",
         recommended_driver: "zerotts",
         summary_vi: "Tiếng Việt & tiếng Anh xen kẽ 48kHz tự nhiên, chạy thuần ONNX siêu nhanh trên CPU không cần GPU.",
@@ -189,7 +189,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "hynt/F5-TTS-Vietnamese-ViVoice",
-        name: "F5-TTS Vietnamese (ViVoice 6000h)",
+        name: "F5-TTS Vietnamese · ViVoice",
         task_type: "tts",
         recommended_driver: "f5-tts",
         summary_vi: "Bản F5-TTS tiếng Việt (6.000 giờ ViVoice) nhân bản giọng zero-shot tự nhiên. Cần giọng mẫu (.wav), phi thương mại (CC-BY-NC-SA).",
@@ -210,7 +210,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "capleaf/viXTTS",
-        name: "viXTTS (Vietnamese + 17 Languages)",
+        name: "viXTTS",
         task_type: "tts",
         recommended_driver: "coqui-tts",
         summary_vi: "Bản fine-tune XTTS-v2 hỗ trợ tiếng Việt (18 ngôn ngữ) kèm 10 giọng Việt mẫu & nhân bản giọng zero-shot. Trọng số phi thương mại (CPML).",
@@ -252,7 +252,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "mlx-community/OmniVoice-8bit",
-        name: "OmniVoice 0.6B (MLX)",
+        name: "OmniVoice 0.6B · MLX",
         task_type: "tts",
         recommended_driver: "mlx-audio",
         summary_vi: "Hỗ trợ hơn 600 ngôn ngữ, nhân bản giọng 3–10 giây và tạo giọng từ mô tả trên Apple Silicon.",
@@ -294,7 +294,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "mlx-community/VoxCPM2-4bit",
-        name: "VoxCPM2 2B (MLX 4-bit)",
+        name: "VoxCPM2 2B · MLX 4-bit",
         task_type: "tts",
         recommended_driver: "mlx-audio",
         summary_vi: "Chất lượng 48kHz phòng thu (30 ngôn ngữ), tạo giọng từ mô tả và nhân bản giọng siêu thực.",
@@ -336,7 +336,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "onnx-community/Kokoro-82M-v1.0-ONNX",
-        name: "Kokoro 82M (ONNX Native)",
+        name: "Kokoro 82M · ONNX",
         task_type: "tts",
         recommended_driver: "kokoro",
         summary_vi: "Đa ngôn ngữ siêu nhẹ (~120 MB) chạy thuần Rust ONNX tốc độ cao, nhiều giọng đọc sẵn.",
@@ -357,7 +357,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "mlx-community/Kokoro-82M-bf16",
-        name: "Kokoro 82M (MLX)",
+        name: "Kokoro 82M · MLX",
         task_type: "tts",
         recommended_driver: "mlx-audio",
         summary_vi: "Đa ngôn ngữ siêu nhanh tối ưu riêng cho chip Apple Silicon, nhiều giọng đọc sẵn.",
@@ -441,7 +441,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-        name: "Qwen3-TTS 1.7B CustomVoice",
+        name: "Qwen3-TTS 1.7B · CustomVoice",
         task_type: "tts",
         recommended_driver: "qwen3-tts",
         summary_vi: "Đọc đa ngôn ngữ chất lượng phòng thu với 9 giọng có sẵn và điều khiển cảm xúc bằng câu lệnh.",
@@ -462,7 +462,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        name: "Qwen3-TTS 0.6B CustomVoice",
+        name: "Qwen3-TTS 0.6B · CustomVoice",
         task_type: "tts",
         recommended_driver: "qwen3-tts",
         summary_vi: "Bản nhẹ 0.6B đa ngôn ngữ với 9 giọng có sẵn, tối ưu cho máy 8-16GB RAM.",
@@ -483,7 +483,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
-        name: "Qwen3-TTS 1.7B Base",
+        name: "Qwen3-TTS 1.7B · Base",
         task_type: "tts",
         recommended_driver: "qwen3-tts",
         summary_vi: "Bản nền 1.7B chuyên nhân bản giọng đa ngôn ngữ siêu tốc chỉ từ mẫu 3 giây.",
@@ -504,7 +504,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-        name: "Qwen3-TTS 0.6B Base",
+        name: "Qwen3-TTS 0.6B · Base",
         task_type: "tts",
         recommended_driver: "qwen3-tts",
         summary_vi: "Bản nền nhẹ 0.6B nhân bản giọng đa ngôn ngữ từ mẫu 3 giây, tiết kiệm bộ nhớ.",
@@ -525,7 +525,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
-        name: "Qwen3-TTS 1.7B VoiceDesign",
+        name: "Qwen3-TTS 1.7B · VoiceDesign",
         task_type: "tts",
         recommended_driver: "qwen3-tts",
         summary_vi: "Tạo giọng đọc mới hoàn toàn từ mô tả văn bản về tuổi tác, âm sắc và phong cách.",
@@ -588,7 +588,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "fishaudio/openaudio-s1-mini",
-        name: "OpenAudio S1 Mini (Fish Speech)",
+        name: "OpenAudio S1 Mini",
         task_type: "tts",
         recommended_driver: "fish-speech",
         summary_vi: "Nhân bản giọng đa ngôn ngữ truyền cảm với thẻ cảm xúc tự nhiên.",
@@ -609,7 +609,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "FunAudioLLM/CosyVoice2-0.5B",
-        name: "CosyVoice 2 (0.5B)",
+        name: "CosyVoice 2 · 0.5B",
         task_type: "tts",
         recommended_driver: "cosyvoice",
         summary_vi: "Độ trễ thấp, hỗ trợ nhân bản giọng xuyên ngôn ngữ và điều khiển giọng bằng mô tả.",
@@ -630,7 +630,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "ggerganov/whisper.cpp",
-        name: "Whisper Large v3 Turbo (GGML Native)",
+        name: "Whisper Large v3 Turbo · GGML",
         task_type: "stt",
         recommended_driver: "faster-whisper",
         summary_vi: "Nhận diện giọng nói GGML siêu nhẹ nạp tức thì bằng Rust, rất phù hợp đọc chính tả toàn cục.",
@@ -651,7 +651,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "mlx-community/whisper-large-v3-turbo",
-        name: "Whisper Large v3 Turbo (MLX)",
+        name: "Whisper Large v3 Turbo · MLX",
         task_type: "stt",
         recommended_driver: "mlx-audio",
         summary_vi: "Nhận diện giọng nói đa ngôn ngữ (có tiếng Việt) tối ưu tốc độ cao trên Apple Silicon.",
@@ -735,7 +735,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "ACE-Music/Ace-Step1.5",
-        name: "ACE-Step 1.5 (Music Studio)",
+        name: "ACE-Step 1.5",
         task_type: "music",
         recommended_driver: "ace-step",
         summary_vi: "Sáng tác bài hát hoàn chỉnh bằng AI (50+ ngôn ngữ gồm tiếng Việt), viết lời tự động, nhạc nền không lời, Cover/Remix và sửa từng đoạn (MIT).",
@@ -756,7 +756,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "HeartMuLa/HeartMuLa-oss-3B",
-        name: "HeartMuLa 3B (48kHz Multilingual Songs)",
+        name: "HeartMuLa 3B",
         task_type: "music",
         recommended_driver: "heartmula",
         summary_vi: "Sinh bài hát 48kHz chất lượng phòng thu đa ngôn ngữ từ style tags và lời [Verse]/[Chorus] (Apache-2.0). Yêu cầu RAM/VRAM cao hơn ACE-Step.",
@@ -777,7 +777,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "facebook/musicgen-small",
-        name: "MusicGen Small (Fast BGM via Transformers)",
+        name: "MusicGen Small",
         task_type: "music",
         recommended_driver: "transformers",
         summary_vi: "Tạo nhạc nền BGM không lời gọn nhẹ qua Transformers (không cần gói audiocraft). Trọng số phi thương mại (CC-BY-NC 4.0).",
@@ -798,7 +798,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "lainlives/audio-separator-models",
-        name: "Audio Separator (BS-RoFormer & HTDemucs)",
+        name: "Audio Separator",
         task_type: "stem",
         recommended_driver: "audio-separator",
         summary_vi: "Tách Vocal, Instrumental siêu sạch (BS-RoFormer SOTA) và tách 4-stem (HTDemucs: Vocals, Drums, Bass, Other) qua 1 driver PyPI gọn nhẹ (MIT).",
@@ -819,7 +819,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     },
     CatalogModelEntry {
         repo_id: "amphion/Vevo1.5",
-        name: "Amphion Vevo 1.5 (Singing Voice Swap)",
+        name: "Amphion Vevo 1.5",
         task_type: "svc",
         recommended_driver: "amphion-vevo",
         summary_vi: "Đổi giọng hát zero-shot từ thư viện Voices bằng Flow Matching (VevoSing), hỗ trợ chỉnh Pitch Shift ±12 bán cung. Trọng số phi thương mại (CC-BY-NC-ND-4.0).",
