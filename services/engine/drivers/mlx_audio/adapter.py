@@ -6,6 +6,7 @@ import contextlib
 import gc
 import inspect
 import json
+import re
 import wave
 from pathlib import Path
 from typing import Any
@@ -175,6 +176,160 @@ def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+_OMNI_CATEGORIES: tuple[dict[str, str], ...] = (
+    {"male": "男", "female": "女"},
+    {
+        "child": "儿童",
+        "teenager": "少年",
+        "young adult": "青年",
+        "middle-aged": "中年",
+        "elderly": "老年",
+    },
+    {
+        "very low pitch": "极低音调",
+        "low pitch": "低音调",
+        "moderate pitch": "中音调",
+        "high pitch": "高音调",
+        "very high pitch": "极高音调",
+    },
+    {"whisper": "耳语"},
+)
+_OMNI_EN_TO_ZH: dict[str, str] = {}
+_OMNI_ZH_TO_EN: dict[str, str] = {}
+_OMNI_TOKEN_CAT: dict[str, int] = {}
+for _cat_idx, _cat_map in enumerate(_OMNI_CATEGORIES):
+    for _en_tok, _zh_tok in _cat_map.items():
+        _OMNI_EN_TO_ZH[_en_tok] = _zh_tok
+        _OMNI_ZH_TO_EN[_zh_tok] = _en_tok
+        _OMNI_TOKEN_CAT[_en_tok] = _cat_idx
+        _OMNI_TOKEN_CAT[_zh_tok] = _cat_idx
+
+_OMNI_ACCENTS: tuple[str, ...] = (
+    "american accent",
+    "british accent",
+    "australian accent",
+    "chinese accent",
+    "canadian accent",
+    "indian accent",
+    "korean accent",
+    "portuguese accent",
+    "russian accent",
+    "japanese accent",
+)
+_OMNI_ACCENT_NAMES: tuple[str, ...] = tuple(a.removesuffix(" accent") for a in _OMNI_ACCENTS)
+_OMNI_DIALECTS: tuple[str, ...] = (
+    "河南话",
+    "陕西话",
+    "四川话",
+    "贵州话",
+    "云南话",
+    "桂林话",
+    "济南话",
+    "石家庄话",
+    "甘肃话",
+    "宁夏话",
+    "青岛话",
+    "东北话",
+)
+_ZH_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+_OMNI_FREEFORM_RULES: tuple[tuple[int, str, re.Pattern[str]], ...] = (
+    (0, "female", re.compile(r"\b(?:female|woman|girl|lady)\b|(?<!\w)nữ(?!\w)", re.IGNORECASE)),
+    (0, "male", re.compile(r"\b(?:male|man|boy|gentleman)\b|(?<!\w)nam(?!\w)", re.IGNORECASE)),
+    (1, "child", re.compile(r"\b(?:child|kid|boy|girl)\b|\b8\s*[–-]\s*10\b", re.IGNORECASE)),
+    (1, "teenager", re.compile(r"\b(?:teen(?:ager|age)?)\b|\b15\s*[–-]\s*17\b", re.IGNORECASE)),
+    (1, "young adult", re.compile(r"\byoung(?:\s+adult)?\b|\b20s\b", re.IGNORECASE)),
+    (1, "middle-aged", re.compile(r"\b(?:middle[- ]?aged|mature|adult|30s|40s|50s)\b", re.IGNORECASE)),
+    (1, "elderly", re.compile(r"\b(?:elderly|senior|older|60s|70s)\b", re.IGNORECASE)),
+    (2, "very low pitch", re.compile(r"\b(?:very\s+low(?:\s+pitch)?|baritone|bass)\b", re.IGNORECASE)),
+    (2, "low pitch", re.compile(r"\b(?:low\s+pitch|deep)\b|(?<!\w)trầm(?!\w)", re.IGNORECASE)),
+    (2, "very high pitch", re.compile(r"\bvery\s+high(?:\s+pitch)?\b", re.IGNORECASE)),
+    (2, "high pitch", re.compile(r"\b(?:high\s+pitch|bright)\b", re.IGNORECASE)),
+    (2, "moderate pitch", re.compile(r"\bmoderate\s+pitch\b", re.IGNORECASE)),
+    (3, "whisper", re.compile(r"\bwhisper(?:ing|ed|s)?\b|thì thầm", re.IGNORECASE)),
+)
+
+
+def _sanitize_omnivoice_instruct(raw_instruct: str | None) -> str | None:
+    """Convert raw/free-form prompts into strictly valid OmniVoice instruct tokens."""
+    if not raw_instruct:
+        return None
+    cleaned = raw_instruct.strip()
+    if not cleaned:
+        return None
+
+    selected: dict[int, str] = {}
+    selected_accent: str | None = None
+    selected_dialect: str | None = None
+    saw_zh = False
+    unknown_parts: list[str] = []
+
+    for part in re.split(r"\s*[,，]\s*", cleaned):
+        token = part.strip().lower()
+        if not token:
+            continue
+        if token in _OMNI_TOKEN_CAT:
+            cat_idx = _OMNI_TOKEN_CAT[token]
+            if _ZH_CHAR_RE.search(token):
+                saw_zh = True
+            if cat_idx not in selected:
+                selected[cat_idx] = _OMNI_ZH_TO_EN.get(token, token)
+        elif token in _OMNI_ACCENTS:
+            if selected_accent is None:
+                selected_accent = token
+        elif token in _OMNI_DIALECTS:
+            saw_zh = True
+            if selected_dialect is None:
+                selected_dialect = token
+        else:
+            unknown_parts.append(part.strip())
+
+    if unknown_parts:
+        freeform = " , ".join(unknown_parts)
+        for cat_idx, en_token, pattern in _OMNI_FREEFORM_RULES:
+            if cat_idx not in selected and pattern.search(freeform):
+                selected[cat_idx] = en_token
+        if selected_accent is None:
+            low_free = freeform.lower()
+            for acc in _OMNI_ACCENTS:
+                if acc in low_free:
+                    selected_accent = acc
+                    break
+            if selected_accent is None and re.search(r"\baccent\b", low_free):
+                for name in _OMNI_ACCENT_NAMES:
+                    if re.search(rf"\b{re.escape(name)}\b", low_free):
+                        selected_accent = f"{name} accent"
+                        break
+        if selected_dialect is None:
+            for dialect in _OMNI_DIALECTS:
+                if dialect in freeform:
+                    saw_zh = True
+                    selected_dialect = dialect
+                    break
+
+    if not selected and selected_accent is None and selected_dialect is None:
+        return None
+
+    if selected_dialect is not None and selected_accent is not None:
+        if saw_zh:
+            selected_accent = None
+        else:
+            selected_dialect = None
+
+    use_zh = bool(selected_dialect is not None or (saw_zh and selected_accent is None))
+    ordered_cats = [selected[i] for i in sorted(selected)]
+    if use_zh:
+        out_tokens = [_OMNI_EN_TO_ZH.get(tok, tok) for tok in ordered_cats]
+        if selected_dialect is not None:
+            out_tokens.append(selected_dialect)
+        return "，".join(out_tokens)
+
+    out_tokens = list(ordered_cats)
+    if selected_accent is not None:
+        out_tokens.append(selected_accent)
+    return ", ".join(out_tokens)
+
+
 class Adapter(BaseTTSAdapter, BaseSTTAdapter):
     """Adapter powered by mlx-audio for macOS Apple Silicon."""
 
@@ -209,7 +364,28 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
 
         chunks: list[Any] = []
         sample_rate = 24000
-        design_prompt = (req.extra_params or {}).get("voice_design_prompt")
+        extra = req.extra_params or {}
+        design_prompt = str(extra.get("voice_design_prompt") or "").strip() or None
+        model_cfg = getattr(self._model, "config", None)
+        model_type = str(
+            getattr(self._model, "model_type", "") or getattr(model_cfg, "model_type", "") or ""
+        ).lower()
+        model_dir_low = self._model_dir.lower()
+        if model_type == "omnivoice" or "omnivoice" in model_dir_low:
+            if design_prompt is None:
+                raw_emo = str(extra.get("emotion") or "").strip().lower()
+                if raw_emo in ("whisper", "whispering"):
+                    design_prompt = "whisper"
+            design_prompt = _sanitize_omnivoice_instruct(design_prompt)
+        elif model_type == "qwen3_tts" or "qwen3" in model_dir_low:
+            tts_model_type = str(getattr(model_cfg, "tts_model_type", "") or "").lower()
+            is_06b_non_design = (
+                "0.6b" in model_dir_low
+                and "voicedesign" not in model_dir_low
+                and "voice-design" not in model_dir_low
+            )
+            if req.voice_sample_path or tts_model_type == "base" or is_06b_non_design:
+                design_prompt = None
         lang = req.language if req.language and req.language.lower() != "auto" else None
         gen_kwargs: dict[str, Any] = {
             "text": req.text,

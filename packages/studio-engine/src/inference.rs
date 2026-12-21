@@ -13,8 +13,9 @@ use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::media::{
-    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, prepare_speech_segments,
-    resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
+    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_omnivoice_model,
+    prepare_speech_segments, resolve_model_native_inline_tags, stitch_wav_files,
+    supports_delivery_instruct, wav_meta,
 };
 use crate::queue::JobPriority;
 use crate::state::AppState;
@@ -575,6 +576,9 @@ pub async fn synthesize_to_wav_unlocked(
         &model.driver_id,
         &driver.manifest.capabilities.emotions,
     );
+    let is_omnivoice = is_omnivoice_model(&model.hf_repo_id, &model.driver_id);
+    let is_qwen3 = model.driver_id.eq_ignore_ascii_case("qwen3-tts")
+        || model.hf_repo_id.to_ascii_lowercase().contains("qwen3-tts");
     let can_instruct = supports_delivery_instruct(&model.hf_repo_id, &model.driver_id);
     let base_emotion = extra_map
         .get("emotion")
@@ -716,7 +720,9 @@ pub async fn synthesize_to_wav_unlocked(
             } else {
                 (ref_audio_path.clone(), ref_text.clone())
             };
-            if can_instruct {
+            if is_qwen3 && seg_ref_audio.is_some() {
+                seg_extra_map.remove("voice_design_prompt");
+            } else if can_instruct {
                 let seg_inst = seg
                     .delivery_tag
                     .as_deref()
@@ -728,6 +734,26 @@ pub async fn synthesize_to_wav_unlocked(
                         None => inst.to_string(),
                     };
                     seg_extra_map.insert("voice_design_prompt".to_string(), json!(merged));
+                }
+            } else if is_omnivoice {
+                seg_extra_map.remove("emotion");
+                let wants_whisper = seg.delivery_tag.as_deref() == Some("[whispering]")
+                    || base_emotion
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("whisper") || e.eq_ignore_ascii_case("whispering"));
+                if wants_whisper {
+                    let next_prompt = if seg_ref_audio.is_none()
+                        && let Some(base) = base_design_prompt.as_deref()
+                    {
+                        if base.to_ascii_lowercase().contains("whisper") {
+                            base.to_string()
+                        } else {
+                            format!("{base}, whisper")
+                        }
+                    } else {
+                        "whisper".to_string()
+                    };
+                    seg_extra_map.insert("voice_design_prompt".to_string(), json!(next_prompt));
                 }
             }
             let rpc_params = json!({

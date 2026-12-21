@@ -240,8 +240,9 @@ const FISH_NATIVE_TAGS: &[&str] = &[
 const COSYVOICE_SOUND_CANONICAL: &[&str] = &["[laugh]", "[gasp]", "[cough]", "[sigh]"];
 const COSYVOICE_NATIVE_TAGS: &[&str] = &["<laughter>", "<gasp>", "<cough>", "<sigh>"];
 
-const OMNIVOICE_SOUND_CANONICAL: &[&str] = &["[laugh]", "[gasp]", "[sigh]"];
-const OMNIVOICE_NATIVE_TAGS: &[&str] = &["[laughter]", "[gasp]", "[sigh]"];
+const OMNIVOICE_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]"];
+const OMNIVOICE_NATIVE_TAGS: &[&str] = &["[laughter]", "[sigh]"];
+const OMNIVOICE_DELIVERY_CANONICAL: &[&str] = &["[whispering]"];
 
 const VIENEU_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]", "[clear throat]"];
 const VIENEU_NATIVE_TAGS: &[&str] = &["[cười]", "[thở dài]", "[hắng giọng]"];
@@ -259,19 +260,28 @@ fn vec_strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// Return `true` when the model belongs to the OmniVoice family (PyTorch or MLX).
+#[must_use]
+pub fn is_omnivoice_model(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    driver == "omnivoice" || (driver == "mlx-audio" && repo.contains("omnivoice"))
+}
+
 /// Return `true` when the model supports natural-language delivery instructions via `instruct`.
 #[must_use]
 pub fn supports_delivery_instruct(repo_id: &str, driver_id: &str) -> bool {
     let repo = repo_id.to_ascii_lowercase();
     let driver = driver_id.to_ascii_lowercase();
+    let is_qwen3_voicedesign = repo.contains("voicedesign") || repo.contains("voice-design");
+    let is_qwen3_06b_non_design = repo.contains("0.6b") && !is_qwen3_voicedesign;
     let is_qwen3_instruct = (driver == "qwen3-tts" || repo.contains("qwen3-tts"))
         && !repo.contains("-base")
         && !repo.contains("/base")
-        && !repo.ends_with("base");
+        && !repo.ends_with("base")
+        && !is_qwen3_06b_non_design;
     let is_cosyvoice = driver == "cosyvoice" || repo.contains("cosyvoice");
-    let is_omnivoice = driver == "omnivoice"
-        || (driver == "mlx-audio" && repo.contains("omnivoice"));
-    is_qwen3_instruct || is_cosyvoice || is_omnivoice
+    is_qwen3_instruct || is_cosyvoice
 }
 
 /// Resolve the exact native inline tag strings accepted by the model's tokenizer/text processor.
@@ -376,12 +386,12 @@ pub fn resolve_model_supported_tags(
             }
         };
     }
-    if driver == "omnivoice" || (driver == "mlx-audio" && repo.contains("omnivoice")) {
+    if is_omnivoice_model(repo_id, driver_id) {
         return ModelSupportedTags {
             sounds: vec_strings(OMNIVOICE_SOUND_CANONICAL),
-            delivery: vec_strings(CANONICAL_DELIVERY_TAGS),
+            delivery: vec_strings(OMNIVOICE_DELIVERY_CANONICAL),
             pause,
-            syntax: "brackets_and_instruct".to_string(),
+            syntax: "brackets_and_structured_instruct".to_string(),
         };
     }
     if driver == "vieneu-tts" {
@@ -1215,9 +1225,19 @@ mod tests {
         assert!(qwen_base.sounds.is_empty());
         assert!(qwen_base.delivery.is_empty());
 
+        let qwen_06b_cv = resolve_model_supported_tags("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "qwen3-tts", "tts", &[]);
+        assert!(qwen_06b_cv.sounds.is_empty());
+        assert!(qwen_06b_cv.delivery.is_empty());
+
         let omni = resolve_model_supported_tags("k2-fsa/OmniVoice", "omnivoice", "tts", &[]);
-        assert_eq!(omni.sounds.len(), 3);
-        assert_eq!(omni.delivery.len(), 10);
+        assert_eq!(omni.sounds, vec!["[laugh]", "[sigh]"]);
+        assert_eq!(omni.delivery, vec!["[whispering]"]);
+        assert_eq!(omni.syntax, "brackets_and_structured_instruct");
+
+        let omni_mlx = resolve_model_supported_tags("mlx-community/OmniVoice-8bit", "mlx-audio", "tts", &[]);
+        assert_eq!(omni_mlx.sounds, vec!["[laugh]", "[sigh]"]);
+        assert_eq!(omni_mlx.delivery, vec!["[whispering]"]);
+        assert_eq!(omni_mlx.syntax, "brackets_and_structured_instruct");
 
         let vieneu = resolve_model_supported_tags("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts", "tts", &[]);
         assert_eq!(vieneu.sounds.len(), 3);

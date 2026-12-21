@@ -29,6 +29,7 @@ from ..media.audio_ops import (
 )
 from ..media.text_processor import (
     delivery_tag_to_instruction,
+    is_omnivoice_model,
     prepare_speech_segments,
     resolve_model_native_inline_tags,
     supports_delivery_instruct,
@@ -423,6 +424,8 @@ async def synthesize_to_wav_unlocked(
         record.driver_id,
         driver.manifest.capabilities.emotions,
     )
+    is_omnivoice = is_omnivoice_model(record.hf_repo_id, record.driver_id)
+    is_qwen3 = record.driver_id.lower() == "qwen3-tts" or "qwen3-tts" in record.hf_repo_id.lower()
     can_instruct = supports_delivery_instruct(record.hf_repo_id, record.driver_id)
     base_emotion = str(worker_extra_params.get("emotion") or "").strip() or None
     base_design_prompt = str(worker_extra_params.get("voice_design_prompt") or "").strip() or None
@@ -485,7 +488,11 @@ async def synthesize_to_wav_unlocked(
                     ref_text_val = None
                     chunk_extra_params = worker_extra_params
 
-                if can_instruct:
+                if is_qwen3 and ref_audio_path is not None:
+                    chunk_extra_params = {
+                        k: v for k, v in chunk_extra_params.items() if k != "voice_design_prompt"
+                    }
+                elif can_instruct:
                     seg_inst = delivery_tag_to_instruction(
                         getattr(seg, "delivery_tag", None)
                     ) or delivery_tag_to_instruction(base_emotion)
@@ -498,6 +505,27 @@ async def synthesize_to_wav_unlocked(
                         chunk_extra_params = {
                             **chunk_extra_params,
                             "voice_design_prompt": merged_prompt,
+                        }
+                elif is_omnivoice:
+                    chunk_extra_params = {
+                        k: v for k, v in chunk_extra_params.items() if k != "emotion"
+                    }
+                    wants_whisper = getattr(seg, "delivery_tag", None) == "[whispering]" or (
+                        base_emotion is not None
+                        and base_emotion.lower() in {"whisper", "whispering"}
+                    )
+                    if wants_whisper:
+                        if ref_audio_path is None and base_design_prompt:
+                            next_prompt = (
+                                base_design_prompt
+                                if "whisper" in base_design_prompt.lower()
+                                else f"{base_design_prompt}, whisper"
+                            )
+                        else:
+                            next_prompt = "whisper"
+                        chunk_extra_params = {
+                            **chunk_extra_params,
+                            "voice_design_prompt": next_prompt,
                         }
 
                 chunk_path = state.settings.outputs_dir / f".chunk_{uuid4().hex[:10]}_{idx}.wav"

@@ -84,8 +84,9 @@ _FISH_NATIVE_TAGS: tuple[str, ...] = (
 _COSYVOICE_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[gasp]", "[cough]", "[sigh]")
 _COSYVOICE_NATIVE_TAGS: tuple[str, ...] = ("<laughter>", "<gasp>", "<cough>", "<sigh>")
 
-_OMNIVOICE_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[gasp]", "[sigh]")
-_OMNIVOICE_NATIVE_TAGS: tuple[str, ...] = ("[laughter]", "[gasp]", "[sigh]")
+_OMNIVOICE_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[sigh]")
+_OMNIVOICE_NATIVE_TAGS: tuple[str, ...] = ("[laughter]", "[sigh]")
+_OMNIVOICE_DELIVERY_CANONICAL: tuple[str, ...] = ("[whispering]",)
 
 _VIENEU_SOUND_CANONICAL: tuple[str, ...] = ("[laugh]", "[sigh]", "[clear throat]")
 _VIENEU_NATIVE_TAGS: tuple[str, ...] = ("[cười]", "[thở dài]", "[hắng giọng]")
@@ -145,19 +146,28 @@ EMOTION_GROUPS: list[tuple[str, ...]] = [
 ]
 
 
+def is_omnivoice_model(repo_id: str, driver_id: str) -> bool:
+    """Return True when the model belongs to the OmniVoice family (PyTorch or MLX)."""
+    repo = (repo_id or "").lower()
+    driver = (driver_id or "").lower()
+    return driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo)
+
+
 def supports_delivery_instruct(repo_id: str, driver_id: str) -> bool:
     """Return True when the model accepts natural-language delivery instructions."""
     repo = (repo_id or "").lower()
     driver = (driver_id or "").lower()
+    is_qwen3_voicedesign = "voicedesign" in repo or "voice-design" in repo
+    is_qwen3_06b_non_design = "0.6b" in repo and not is_qwen3_voicedesign
     is_qwen3_instruct = (
         (driver == "qwen3-tts" or "qwen3-tts" in repo)
         and "-base" not in repo
         and "/base" not in repo
         and not repo.endswith("base")
+        and not is_qwen3_06b_non_design
     )
     is_cosyvoice = driver == "cosyvoice" or "cosyvoice" in repo
-    is_omnivoice = driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo)
-    return is_qwen3_instruct or is_cosyvoice or is_omnivoice
+    return is_qwen3_instruct or is_cosyvoice
 
 
 def resolve_model_native_inline_tags(
@@ -227,12 +237,12 @@ def resolve_model_supported_tags(
                 "syntax": "instruct",
             }
         return {"sounds": [], "delivery": [], "pause": pause, "syntax": "pause_only"}
-    if driver == "omnivoice" or (driver == "mlx-audio" and "omnivoice" in repo):
+    if is_omnivoice_model(repo_id, driver_id):
         return {
             "sounds": list(_OMNIVOICE_SOUND_CANONICAL),
-            "delivery": list(CANONICAL_DELIVERY_TAGS),
+            "delivery": list(_OMNIVOICE_DELIVERY_CANONICAL),
             "pause": pause,
-            "syntax": "brackets_and_instruct",
+            "syntax": "brackets_and_structured_instruct",
         }
     if driver == "vieneu-tts":
         return {

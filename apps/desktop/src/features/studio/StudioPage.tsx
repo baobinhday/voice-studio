@@ -31,7 +31,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { type Locale, useT } from "../../app/i18n";
+import { type DictKey, type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { LanguagePicker } from "../../components/LanguagePicker";
@@ -53,13 +53,29 @@ const PAUSE_TAGS = [
   { key: "tagPauseLong", tag: "[pause 1.0s]" },
 ] as const;
 
-const TAG_LABEL_KEY_MAP: Record<string, "tagLaugh" | "tagSigh" | "tagClearThroat"> = {
+const TAG_LABEL_KEY_MAP: Record<string, DictKey> = {
   "[laugh]": "tagLaugh",
+  "[chuckle]": "tagChuckle",
+  "[gasp]": "tagGasp",
+  "[cough]": "tagCough",
   "[sigh]": "tagSigh",
+  "[groan]": "tagGroan",
+  "[sniff]": "tagSniff",
+  "[shush]": "tagShush",
   "[clear throat]": "tagClearThroat",
+  "[angry]": "tagDeliveryAngry",
+  "[crying]": "tagDeliveryCrying",
+  "[dramatic]": "tagDeliveryDramatic",
+  "[fear]": "tagDeliveryFear",
+  "[happy]": "tagDeliveryHappy",
+  "[narration]": "tagDeliveryNarration",
+  "[sarcastic]": "tagDeliverySarcastic",
+  "[surprised]": "tagDeliverySurprised",
+  "[whispering]": "tagDeliveryWhispering",
+  "[advertisement]": "tagDeliveryAdvertisement",
 };
 
-function formatTagLabel(tag: string, t: (k: "tagLaugh" | "tagSigh" | "tagClearThroat") => string): string {
+function formatTagLabel(tag: string, t: (k: DictKey) => string): string {
   const key = TAG_LABEL_KEY_MAP[tag];
   if (key) return t(key);
   return tag.replace(/^\[|\]$/g, "");
@@ -207,6 +223,29 @@ export function StudioPage() {
     ? presetVoices.find((pv) => `preset:${pv.id}` === selectedVoiceId) ?? null
     : null;
   const activeVoice = voices.find((v) => v.id === selectedVoiceId) ?? null;
+  const tagSyntax = activeModel?.supported_tags?.syntax ?? "";
+  const isOmniVoiceModel = Boolean(
+    activeModel &&
+      (activeModel.driver_id === "omnivoice" ||
+        (activeModel.driver_id === "mlx-audio" && /omnivoice/i.test(activeModel.hf_repo_id))),
+  );
+  const isVoxCpmModel = Boolean(
+    activeModel &&
+      (activeModel.driver_id === "voxcpm" ||
+        (activeModel.driver_id === "mlx-audio" && /voxcpm/i.test(activeModel.hf_repo_id))),
+  );
+  const isQwen3Model = Boolean(
+    activeModel &&
+      (activeModel.driver_id === "qwen3-tts" || /qwen3-tts/i.test(activeModel.hf_repo_id)),
+  );
+  const isClonedVoiceSelected = Boolean(activeVoice);
+  const supportsEmotionPresets =
+    (tagSyntax === "instruct" || tagSyntax === "angle_and_instruct") &&
+    !(isQwen3Model && isClonedVoiceSelected);
+  const supportsStylePrompt =
+    supportsEmotionPresets || isVoxCpmModel || (isOmniVoiceModel && !isClonedVoiceSelected);
+  const showExpressionGroup =
+    supportsEmotionPresets || supportsStylePrompt || !requiresReferenceVoice;
   const activeVoiceLabel =
     activePreset?.name ??
     activeVoice?.name ??
@@ -229,8 +268,10 @@ export function StudioPage() {
     },
     mutationFn: async () => {
       const extraParams: Record<string, string | number | boolean> = {};
-      if (emotion !== "neutral") extraParams.emotion = emotion;
-      if (stylePrompt.trim()) extraParams.voice_design_prompt = stylePrompt.trim();
+      if (supportsEmotionPresets && emotion !== "neutral") extraParams.emotion = emotion;
+      if (supportsStylePrompt && stylePrompt.trim()) {
+        extraParams.voice_design_prompt = stylePrompt.trim();
+      }
       if (sentencePause > 0) extraParams.sentence_pause_sec = sentencePause;
       if (newlinePause > 0) extraParams.newline_pause_sec = newlinePause;
       extraParams.lock_default_voice = voiceLock;
@@ -341,15 +382,21 @@ export function StudioPage() {
 
             {supportedSounds.length > 0 && supportedSounds.length <= 3 ? (
               supportedSounds.map((tag) => (
-                <Button
-                  key={tag}
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => insertTag(tag)}
-                  className="h-7 px-2.5 text-xs"
-                >
-                  {formatTagLabel(tag, t)}
-                </Button>
+                <Tooltip key={tag} delay={200}>
+                  <Tooltip.Trigger>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => insertTag(tag)}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      {formatTagLabel(tag, t)}
+                    </Button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Content placement="bottom" className="font-mono text-[11px]">
+                    {tag}
+                  </Tooltip.Content>
+                </Tooltip>
               ))
             ) : supportedSounds.length > 3 ? (
               <Popover>
@@ -366,15 +413,21 @@ export function StudioPage() {
                     </Popover.Heading>
                     <div className="flex flex-wrap gap-1.5">
                       {supportedSounds.map((tag) => (
-                        <Button
-                          key={tag}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => insertTag(tag)}
-                          className="h-7 px-2.5 text-xs font-mono"
-                        >
-                          {tag}
-                        </Button>
+                        <Tooltip key={tag} delay={200}>
+                          <Tooltip.Trigger>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onPress={() => insertTag(tag)}
+                              className="h-7 px-2.5 text-xs"
+                            >
+                              {formatTagLabel(tag, t)}
+                            </Button>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content placement="bottom" className="font-mono text-[11px]">
+                            {tag}
+                          </Tooltip.Content>
+                        </Tooltip>
                       ))}
                     </div>
                   </Popover.Dialog>
@@ -397,15 +450,21 @@ export function StudioPage() {
                     </Popover.Heading>
                     <div className="flex flex-wrap gap-1.5">
                       {supportedDelivery.map((tag) => (
-                        <Button
-                          key={tag}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => insertTag(tag)}
-                          className="h-7 px-2.5 text-xs font-mono"
-                        >
-                          {tag}
-                        </Button>
+                        <Tooltip key={tag} delay={200}>
+                          <Tooltip.Trigger>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onPress={() => insertTag(tag)}
+                              className="h-7 px-2.5 text-xs"
+                            >
+                              {formatTagLabel(tag, t)}
+                            </Button>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content placement="bottom" className="font-mono text-[11px]">
+                            {tag}
+                          </Tooltip.Content>
+                        </Tooltip>
                       ))}
                     </div>
                   </Popover.Dialog>
@@ -714,58 +773,73 @@ export function StudioPage() {
               </div>
 
               {/* Group 3: Expression & Voice Consistency */}
-              <div className="space-y-4 border-t border-separator pt-5">
-                {/* Emotion / Delivery Chips */}
-                <div className="flex flex-col gap-2">
-                  <Label>{t("emotionLabel")}</Label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {EMOTION_PRESETS.map((preset) => {
-                      const active = emotion === preset.id;
-                      return (
-                        <Button
-                          key={preset.id}
-                          size="sm"
-                          variant={active ? "primary" : "secondary"}
-                          onPress={() => setEmotion(preset.id)}
-                          className="h-7 px-3 text-xs"
-                        >
-                          {t(preset.key)}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </div>
+              {showExpressionGroup && (
+                <div className="space-y-4 border-t border-separator pt-5">
+                  {/* Emotion / Delivery Chips */}
+                  {supportsEmotionPresets && (
+                    <div className="flex flex-col gap-2">
+                      <Label>{t("emotionLabel")}</Label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {EMOTION_PRESETS.map((preset) => {
+                          const active = emotion === preset.id;
+                          return (
+                            <Button
+                              key={preset.id}
+                              size="sm"
+                              variant={active ? "primary" : "secondary"}
+                              onPress={() => setEmotion(preset.id)}
+                              className="h-7 px-3 text-xs"
+                            >
+                              {t(preset.key)}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
-                {/* Voice Style Description */}
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="studio-style-prompt">{t("voiceDesignLabel")}</Label>
-                  <Input
-                    id="studio-style-prompt"
-                    fullWidth
-                    variant="secondary"
-                    value={stylePrompt}
-                    onChange={(e) => setStylePrompt(e.target.value)}
-                    placeholder={t("voiceDesignPlaceholder")}
-                  />
-                </div>
+                  {/* Voice Style Description */}
+                  {supportsStylePrompt && (
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="studio-style-prompt">{t("voiceDesignLabel")}</Label>
+                      <Input
+                        id="studio-style-prompt"
+                        fullWidth
+                        variant="secondary"
+                        value={stylePrompt}
+                        onChange={(e) => setStylePrompt(e.target.value)}
+                        placeholder={
+                          isOmniVoiceModel
+                            ? t("voiceDesignPlaceholderOmni")
+                            : t("voiceDesignPlaceholder")
+                        }
+                      />
+                      {isOmniVoiceModel && (
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          {t("voiceDesignHintOmni")}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
-                {/* Voice Consistency Lock */}
-                {!requiresReferenceVoice && (
-                  <div className="flex flex-col gap-1.5">
-                    <Switch isSelected={voiceLock} onChange={setVoiceLock}>
-                      <Switch.Content>
-                        <Switch.Control>
-                          <Switch.Thumb />
-                        </Switch.Control>
-                        {t("voiceLockLabel")}
-                      </Switch.Content>
-                    </Switch>
-                    <p className="text-[11px] leading-relaxed text-muted">
-                      {t("voiceLockHint")}
-                    </p>
-                  </div>
-                )}
-              </div>
+                  {/* Voice Consistency Lock */}
+                  {!requiresReferenceVoice && (
+                    <div className="flex flex-col gap-1.5">
+                      <Switch isSelected={voiceLock} onChange={setVoiceLock}>
+                        <Switch.Content>
+                          <Switch.Control>
+                            <Switch.Thumb />
+                          </Switch.Control>
+                          {t("voiceLockLabel")}
+                        </Switch.Content>
+                      </Switch>
+                      <p className="text-[11px] leading-relaxed text-muted">
+                        {t("voiceLockHint")}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Bottom Action */}
               <div className="border-t border-separator pt-4">

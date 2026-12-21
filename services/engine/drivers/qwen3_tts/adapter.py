@@ -174,12 +174,14 @@ class Adapter(BaseTTSAdapter):
     def __init__(self) -> None:
         self._model: Any = None
         self._variant: str = "customvoice"
+        self._is_06b: bool = False
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
         repo_id = str((config or {}).get("hf_repo_id") or "")
         self._variant = _detect_variant(repo_id, model_dir)
+        self._is_06b = "0.6b" in f"{repo_id} {model_dir}".lower()
 
         dtype = None
         with contextlib.suppress(ImportError, RuntimeError):
@@ -240,7 +242,12 @@ class Adapter(BaseTTSAdapter):
         extra = req.extra_params or {}
         lang = _normalize_language(req.language)
         design_prompt = str(extra.get("voice_design_prompt") or "").strip()
-        if not design_prompt:
+        if (
+            not design_prompt
+            and self._variant != "base"
+            and not req.voice_sample_path
+            and not (self._variant == "customvoice" and self._is_06b)
+        ):
             raw_emo = str(extra.get("emotion") or "").strip().lower()
             if raw_emo and raw_emo != "neutral":
                 design_prompt = f"Speak with a {raw_emo} tone."
@@ -289,7 +296,7 @@ class Adapter(BaseTTSAdapter):
                     text=req.text,
                     language=lang,
                     speaker=speaker,
-                    instruct=design_prompt or None,
+                    instruct=None if self._is_06b else (design_prompt or None),
                 )
 
         arr = np.asarray(wavs[0], dtype=np.float32).squeeze()
