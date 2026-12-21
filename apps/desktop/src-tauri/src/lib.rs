@@ -134,6 +134,182 @@ fn is_safe_external_url(url: &str) -> bool {
     trimmed.starts_with("https://") || trimmed.starts_with("http://")
 }
 
+fn detect_desktop_os_version() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            && out.status.success()
+        {
+            let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !v.is_empty() {
+                return format!("macOS {v}");
+            }
+        }
+        return "macOS".to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = std::process::Command::new("cmd")
+            .args(["/C", "ver"])
+            .output()
+            && out.status.success()
+        {
+            let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !v.is_empty() {
+                return v;
+            }
+        }
+        return "Windows".to_string();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/os-release") {
+            for line in raw.lines() {
+                if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                    return val.trim_matches('"').trim().to_string();
+                }
+            }
+        }
+        return "Linux".to_string();
+    }
+}
+
+fn sanitize_desktop_diag(raw: &str) -> String {
+    let mut out_lines = Vec::new();
+    for line in raw.lines() {
+        if line
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("authorization:")
+        {
+            out_lines.push("Authorization: [REDACTED]".to_string());
+            continue;
+        }
+        let mut s = line.to_string();
+        for (prefix, repl) in [("/Users/", "~/"), ("/home/", "~/")] {
+            let mut rebuilt = String::with_capacity(s.len());
+            let mut rest = s.as_str();
+            while let Some(pos) = rest.find(prefix) {
+                let after = &rest[pos + prefix.len()..];
+                if let Some(end) = after.find(['/', ' ', '"', '\''])
+                    && end > 0
+                    && after.as_bytes().get(end) == Some(&b'/')
+                {
+                    rebuilt.push_str(&rest[..pos]);
+                    rebuilt.push_str(repl);
+                    rest = &after[end + 1..];
+                } else {
+                    rebuilt.push_str(&rest[..pos + prefix.len()]);
+                    rest = after;
+                }
+            }
+            rebuilt.push_str(rest);
+            s = rebuilt;
+        }
+        // Mask Windows user profile paths (e.g. C:\Users\Name\ or C:/Users/Name/)
+        let bytes = s.as_bytes();
+        let mut win_clean = String::with_capacity(s.len());
+        let mut wi = 0_usize;
+        while wi < bytes.len() {
+            if wi + 9 <= bytes.len()
+                && bytes[wi].is_ascii_alphabetic()
+                && bytes[wi + 1] == b':'
+                && (bytes[wi + 2] == b'\\' || bytes[wi + 2] == b'/')
+                && bytes[wi + 3..].len() >= 6
+                && bytes[wi + 3..wi + 8].eq_ignore_ascii_case(b"users")
+                && (bytes[wi + 8] == b'\\' || bytes[wi + 8] == b'/')
+            {
+                let after = &bytes[wi + 9..];
+                if let Some(end) = after.iter().position(|&b| b == b'\\' || b == b'/')
+                    && end > 0
+                    && !after[..end].iter().any(|b| b.is_ascii_whitespace())
+                {
+                    win_clean.push_str("%USERPROFILE%");
+                    win_clean.push(bytes[wi + 2] as char);
+                    wi = wi + 9 + end + 1;
+                    continue;
+                }
+            }
+            let ch = s[wi..].chars().next().unwrap();
+            win_clean.push(ch);
+            wi += ch.len_utf8();
+        }
+        s = win_clean;
+        // Mask hf_ tokens
+        let mut hf_clean = String::with_capacity(s.len());
+        let mut rest = s.as_str();
+        while let Some(pos) = rest.find("hf_") {
+            let after = &rest[pos + 3..];
+            let tok_len = after.bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
+            if tok_len >= 10 {
+                hf_clean.push_str(&rest[..pos]);
+                hf_clean.push_str("[REDACTED_HF_TOKEN]");
+                rest = &after[tok_len..];
+            } else {
+                hf_clean.push_str(&rest[..pos + 3]);
+                rest = after;
+            }
+        }
+        hf_clean.push_str(rest);
+        // Mask Bearer tokens
+        let mut bearer_clean = String::with_capacity(hf_clean.len());
+        let b_bytes = hf_clean.as_bytes();
+        let mut bi = 0_usize;
+        while bi < b_bytes.len() {
+            if bi + 7 <= b_bytes.len() && b_bytes[bi..bi + 7].eq_ignore_ascii_case(b"bearer ") {
+                let after = &hf_clean[bi + 7..];
+                let tok_len = after
+                    .bytes()
+                    .take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b',' | b';'))
+                    .count();
+                if tok_len >= 4 {
+                    bearer_clean.push_str(&hf_clean[bi..bi + 7]);
+                    bearer_clean.push_str("[REDACTED]");
+                    bi += 7 + tok_len;
+                    continue;
+                }
+            }
+            let ch = hf_clean[bi..].chars().next().unwrap();
+            bearer_clean.push(ch);
+            bi += ch.len_utf8();
+        }
+        out_lines.push(bearer_clean);
+    }
+    out_lines.join("\n")
+}
+
+#[tauri::command]
+async fn collect_desktop_diagnostics(
+    state: tauri::State<'_, BackendState>,
+) -> Result<serde_json::Value, String> {
+    let (phase, last_error) = state.diagnostics_snapshot();
+    let log_tail = sidecar::studio_data_dir()
+        .map(|dir| {
+            let primary = dir.join("engine.log");
+            let fallback = dir.join("logs").join("engine.log");
+            if primary.is_file() {
+                sidecar::read_log_tail(&primary, 4000)
+            } else if fallback.is_file() {
+                sidecar::read_log_tail(&fallback, 4000)
+            } else {
+                String::new()
+            }
+        })
+        .unwrap_or_default();
+
+    Ok(serde_json::json!({
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "os_version": detect_desktop_os_version(),
+        "sidecar_phase": phase,
+        "sidecar_last_error": last_error.as_deref().map(sanitize_desktop_diag),
+        "engine_log_tail": sanitize_desktop_diag(&log_tail),
+    }))
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
@@ -892,6 +1068,7 @@ pub fn run() {
             open_permission_settings,
             open_folder,
             open_external_url,
+            collect_desktop_diagnostics,
             pick_media_file,
             save_file_from_url,
             save_files_to_folder,

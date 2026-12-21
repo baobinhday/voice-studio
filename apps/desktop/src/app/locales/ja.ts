@@ -975,4 +975,13 @@ export const jaDict: LocaleDict = {
   musicLyricsAndStyleBtn: "歌詞・スタイル",
   musicTrackActionsMenu: "トラック操作",
   musicExportMp3Btn: "MP3 出力",
+
+  navBarReportBug: "不具合を報告",
+  reportIssueShort: "報告",
+  reportIssueOpenedToast: "GitHub Issue フォームを開きました",
+  reportIssueOpenedCopiedToast: "GitHub Issue を開きました · 全ログをコピー済み",
+  errorBoundaryTitle: "予期しないエラーが発生しました",
+  errorBoundaryDesc:
+    "下のボタンから診断情報を GitHub Issues へ送信すると、迅速な修正に役立ちます。",
+  errorBoundaryReload: "アプリを再読み込み",
 };

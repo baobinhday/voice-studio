@@ -973,4 +973,13 @@ export const zhDict: LocaleDict = {
   musicLyricsAndStyleBtn: "歌词与风格",
   musicTrackActionsMenu: "歌曲操作",
   musicExportMp3Btn: "导出 MP3",
+
+  navBarReportBug: "反馈问题",
+  reportIssueShort: "反馈",
+  reportIssueOpenedToast: "已打开 GitHub 问题提交页",
+  reportIssueOpenedCopiedToast: "已打开 GitHub Issue · 完整日志已复制到剪贴板",
+  errorBoundaryTitle: "应用遇到意外错误",
+  errorBoundaryDesc:
+    "点击下方按钮可将诊断报告直接提交至 GitHub Issues，以便我们快速定位修复。",
+  errorBoundaryReload: "重新加载应用",
 };

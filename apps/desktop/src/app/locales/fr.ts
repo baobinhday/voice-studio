@@ -984,4 +984,13 @@ export const frDict: LocaleDict = {
   musicLyricsAndStyleBtn: "Paroles et style",
   musicTrackActionsMenu: "Actions de la piste",
   musicExportMp3Btn: "Exporter en MP3",
+
+  navBarReportBug: "Signaler un bug",
+  reportIssueShort: "Signaler",
+  reportIssueOpenedToast: "Formulaire GitHub Issue ouvert",
+  reportIssueOpenedCopiedToast: "GitHub Issue ouvert · Journaux complets copiés",
+  errorBoundaryTitle: "Une erreur est survenue",
+  errorBoundaryDesc:
+    "Cliquez ci-dessous pour envoyer le rapport de diagnostic sur GitHub Issues afin de corriger le problème rapidement.",
+  errorBoundaryReload: "Recharger l'app",
 };

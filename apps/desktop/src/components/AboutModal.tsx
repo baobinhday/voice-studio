@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Button, Chip, Modal, Spinner, toast } from "@heroui/react";
-import { Coffee, ExternalLink, RefreshCw } from "lucide-react";
+import { Bug, Coffee, ExternalLink, RefreshCw } from "lucide-react";
 
 import { useT } from "../app/i18n";
 import { openExternalUrl } from "../lib/api";
+import { reportIssueToGitHub } from "../lib/bugReport";
 import {
   APP_VERSION,
   type AvailableReleaseUpdate,
@@ -190,19 +191,30 @@ export function AboutModal({ isOpen, onOpenChange, initialUpdate = null }: About
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2.5">
-              <Button
-                variant="secondary"
-                isPending={checkingUpdate}
-                onPress={handleCheckUpdate}
-              >
-                {checkingUpdate ? (
-                  <Spinner size="sm" />
-                ) : (
-                  <RefreshCw className="h-4 w-4" />
-                )}
-                {checkingUpdate ? t("aboutCheckingUpdate") : t("aboutCheckUpdateBtn")}
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  isPending={checkingUpdate}
+                  onPress={handleCheckUpdate}
+                >
+                  {checkingUpdate ? (
+                    <Spinner size="sm" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  {checkingUpdate ? t("aboutCheckingUpdate") : t("aboutCheckUpdateBtn")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onPress={() => {
+                    void reportIssueToGitHub();
+                  }}
+                >
+                  <Bug className="h-4 w-4" />
+                  {t("navBarReportBug")}
+                </Button>
+              </div>
               {APP_ABOUT_CONFIG.coffeeUrl.trim() ? (
                 <Button
                   variant="primary"

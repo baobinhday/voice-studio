@@ -290,6 +290,31 @@ pub fn app_rss_bytes() -> u64 {
     total
 }
 
+/// Operating system version metadata for diagnostics and bug reports.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OsVersionInfo {
+    pub name: String,
+    pub os_version: String,
+    pub long_os_version: String,
+    pub kernel_version: String,
+    pub cpu_arch: String,
+}
+
+/// Detect and cache host OS name, version, kernel version, and CPU architecture.
+#[must_use]
+pub fn detect_os_version_info() -> OsVersionInfo {
+    static CACHE: OnceLock<OsVersionInfo> = OnceLock::new();
+    CACHE
+        .get_or_init(|| OsVersionInfo {
+            name: System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
+            os_version: System::os_version().unwrap_or_default(),
+            long_os_version: System::long_os_version().unwrap_or_default(),
+            kernel_version: System::kernel_version().unwrap_or_default(),
+            cpu_arch: System::cpu_arch(),
+        })
+        .clone()
+}
+
 /// Check whether a host OS PID currently exists.
 #[must_use]
 pub fn pid_exists(pid: u32) -> bool {

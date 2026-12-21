@@ -5,6 +5,7 @@ import {
   Activity,
   AudioLines,
   Box,
+  Bug,
   Check,
   ChevronDown,
   Cpu,
@@ -28,6 +29,7 @@ import { useNavStore } from "../app/nav";
 import { useThemeStore } from "../app/theme";
 import { AboutModal } from "./AboutModal";
 import { LocaleFlag } from "./LocaleFlag";
+import { reportIssueToGitHub } from "../lib/bugReport";
 import {
   apiFetch,
   cancelHfDownload,
@@ -846,6 +848,23 @@ export function TopNavBar() {
             {darkNow ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
           <Tooltip.Content>{t("navBarToggleTheme")}</Tooltip.Content>
+        </Tooltip>
+
+        {/* Quick Report Bug to GitHub */}
+        <Tooltip delay={150}>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("navBarReportBug")}
+            onPress={() => {
+              void reportIssueToGitHub();
+            }}
+            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+          >
+            <Bug className="h-4 w-4" />
+          </Button>
+          <Tooltip.Content>{t("navBarReportBug")}</Tooltip.Content>
         </Tooltip>
 
         {/* About Modal Trigger */}

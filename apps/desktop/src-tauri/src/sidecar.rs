@@ -92,7 +92,7 @@ fn open_engine_log(data_dir: Option<&Path>) -> Option<(PathBuf, std::fs::File, s
 }
 
 /// Read up to the last `max_chars` characters of a log file safely on UTF-8 boundaries.
-fn read_log_tail(log_path: &Path, max_chars: usize) -> String {
+pub(crate) fn read_log_tail(log_path: &Path, max_chars: usize) -> String {
     let Ok(raw) = std::fs::read_to_string(log_path) else {
         return String::new();
     };
@@ -174,6 +174,17 @@ impl BackendState {
         if let Ok(mut guard) = self.last_error.write() {
             *guard = err;
         }
+    }
+
+    /// Return `(phase, last_error)` snapshot for offline desktop diagnostics.
+    pub(crate) fn diagnostics_snapshot(&self) -> (String, Option<String>) {
+        let phase = self
+            .phase
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let last_error = self.last_error.read().ok().and_then(|g| g.clone());
+        (phase, last_error)
     }
 
     /// Return the active backend base URL.

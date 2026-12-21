@@ -4,6 +4,7 @@ import { toast } from "@heroui/react";
 import { create } from "zustand";
 
 import { translate } from "../app/i18n";
+import { recordClientError } from "./bugReport";
 
 export const DEFAULT_ENGINE_URL = "http://127.0.0.1:6868";
 
@@ -1005,7 +1006,7 @@ export class MissingModelsError extends Error {
   }
 }
 
-async function parseErrorAndThrow(res: Response): Promise<never> {
+async function parseErrorAndThrow(res: Response, endpoint?: string): Promise<never> {
   let detail = `HTTP ${res.status}`;
   try {
     const errBody = (await res.json()) as { detail?: unknown };
@@ -1037,20 +1038,39 @@ async function parseErrorAndThrow(res: Response): Promise<never> {
   } catch (err) {
     if (err instanceof MissingModelsError) throw err;
   }
+  recordClientError({
+    source: "api",
+    title: `HTTP ${res.status}`,
+    message: detail,
+    endpoint,
+    status: res.status,
+  });
   throw new Error(detail);
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const baseUrl = await getEngineBaseUrl();
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    recordClientError({
+      source: "api",
+      title: "Network Error",
+      message: msg,
+      endpoint: path,
+    });
+    throw err;
+  }
   if (!res.ok) {
-    await parseErrorAndThrow(res);
+    await parseErrorAndThrow(res, path);
   }
   return (await res.json()) as T;
 }

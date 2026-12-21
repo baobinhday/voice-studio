@@ -1,9 +1,12 @@
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toast } from "@heroui/react";
 
 import { AppShell } from "./app/AppShell";
 import { useNavStore } from "./app/nav";
 import { useThemeSync } from "./app/theme";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
+import { installGlobalErrorReporting } from "./lib/bugReport";
 import { AudiobookPage } from "./features/audiobook/AudiobookPage";
 import { DialoguePage } from "./features/dialogue/DialoguePage";
 import { DubbingPage } from "./features/dubbing/DubbingPage";
@@ -64,10 +67,16 @@ function WorkspaceContent() {
 }
 
 export function App() {
+  useEffect(() => {
+    installGlobalErrorReporting();
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <Toast.Provider placement="bottom end" />
-      <WorkspaceContent />
+      <AppErrorBoundary>
+        <WorkspaceContent />
+      </AppErrorBoundary>
     </QueryClientProvider>
   );
 }

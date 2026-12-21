@@ -975,4 +975,13 @@ export const koDict: LocaleDict = {
   musicLyricsAndStyleBtn: "가사 및 스타일",
   musicTrackActionsMenu: "트랙 작업",
   musicExportMp3Btn: "MP3 내보내기",
+
+  navBarReportBug: "오류 신고",
+  reportIssueShort: "신고",
+  reportIssueOpenedToast: "GitHub Issue 페이지를 열었습니다",
+  reportIssueOpenedCopiedToast: "GitHub Issue 열림 · 전체 로그가 복사되었습니다",
+  errorBoundaryTitle: "예기치 않은 오류가 발생했습니다",
+  errorBoundaryDesc:
+    "아래 버튼을 눌러 진단 리포트를 GitHub Issues로 바로 전송하면 빠르게 해결할 수 있습니다.",
+  errorBoundaryReload: "앱 다시 불러오기",
 };

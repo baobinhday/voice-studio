@@ -231,7 +231,8 @@ fn venv_python_path(venv_dir: &Path) -> PathBuf {
     }
 }
 
-fn resolve_uv_binary() -> Result<PathBuf, AppError> {
+/// Locate the `uv` executable in `VOICE_STUDIO_UV_BIN`, `PATH`, or common user install paths.
+pub fn resolve_uv_binary() -> Result<PathBuf, AppError> {
     if let Ok(explicit) = env::var("VOICE_STUDIO_UV_BIN") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {

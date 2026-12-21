@@ -984,4 +984,13 @@ export const esDict: LocaleDict = {
   musicLyricsAndStyleBtn: "Letra y estilo",
   musicTrackActionsMenu: "Acciones de pista",
   musicExportMp3Btn: "Exportar MP3",
+
+  navBarReportBug: "Reportar error",
+  reportIssueShort: "Reportar",
+  reportIssueOpenedToast: "Formulario de GitHub Issue abierto",
+  reportIssueOpenedCopiedToast: "GitHub Issue abierto · Registros completos copiados",
+  errorBoundaryTitle: "Algo salió mal",
+  errorBoundaryDesc:
+    "Haz clic abajo para enviar el informe de diagnóstico directamente a GitHub Issues y ayudarnos a solucionarlo rápido.",
+  errorBoundaryReload: "Recargar app",
 };

@@ -15,16 +15,21 @@ use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde_json::{Value, json};
 
+use crate::config::Settings;
 use crate::error::AppError;
-use crate::hardware::{app_rss_bytes, cpu_usage_percent, memory_snapshot};
+use crate::hardware::{app_rss_bytes, cpu_usage_percent, detect_os_version_info, memory_snapshot};
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
+use crate::workers::{
+    resolve_espeak_ng_dylib, resolve_ort_dylib, resolve_sea_g2p_runtime, resolve_uv_binary,
+};
 
 /// Register system, job, SSE, and pool-unload routes.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/system/status", get(system_status))
+        .route("/api/v1/system/diagnostics", get(system_diagnostics))
         .route("/api/v1/events", get(stream_events))
         .route("/api/v1/jobs", get(list_jobs))
         .route("/api/v1/jobs/{job_id}/cancel", post(cancel_job))
@@ -243,6 +248,232 @@ async fn unload_all_models(State(state): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
+fn redact_prefixed_path(input: &str, prefix: &str, replacement: &str, sep: char) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(prefix) {
+        let after_prefix = &rest[pos + prefix.len()..];
+        let seg_end = after_prefix.find(|c: char| {
+            c == sep || c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | ',' | ';')
+        });
+        if let Some(end_idx) = seg_end
+            && end_idx > 0
+            && after_prefix.as_bytes().get(end_idx) == Some(&(sep as u8))
+        {
+            out.push_str(&rest[..pos]);
+            out.push_str(replacement);
+            rest = &after_prefix[end_idx + 1..];
+        } else {
+            out.push_str(&rest[..pos + prefix.len()]);
+            rest = after_prefix;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_windows_user_paths(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if i + 9 <= bytes.len()
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+        {
+            let sep = bytes[i + 2];
+            let marker = &bytes[i + 3..];
+            if marker.len() >= 6
+                && marker[..5].eq_ignore_ascii_case(b"users")
+                && (marker[5] == b'\\' || marker[5] == b'/')
+            {
+                let after_users = &marker[6..];
+                if let Some(rel_end) = after_users.iter().position(|&b| b == b'\\' || b == b'/')
+                    && rel_end > 0
+                    && !after_users[..rel_end]
+                        .iter()
+                        .any(|b| b.is_ascii_whitespace())
+                {
+                    out.push_str("%USERPROFILE%");
+                    out.push(sep as char);
+                    i = i + 9 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_hf_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("hf_") {
+        let before_ok = pos == 0
+            || !rest[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = &rest[pos + 3..];
+        let tok_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        if before_ok && tok_len >= 10 {
+            out.push_str(&rest[..pos]);
+            out.push_str("[REDACTED_HF_TOKEN]");
+            rest = &after[tok_len..];
+        } else {
+            out.push_str(&rest[..pos + 3]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if i + 7 <= bytes.len() && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
+            let after = &input[i + 7..];
+            let tok_len = after
+                .bytes()
+                .take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b',' | b';'))
+                .count();
+            if tok_len >= 4 {
+                out.push_str(&input[i..i + 7]);
+                out.push_str("[REDACTED]");
+                i += 7 + tok_len;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strip personal paths and sensitive credentials from diagnostic text before exporting.
+pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
+    let mut lines = Vec::new();
+    for line in raw.lines() {
+        if line
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("authorization:")
+        {
+            lines.push("Authorization: [REDACTED]".to_string());
+            continue;
+        }
+        let step1 = redact_prefixed_path(line, "/Users/", "~/", '/');
+        let step2 = redact_prefixed_path(&step1, "/home/", "~/", '/');
+        let step3 = redact_windows_user_paths(&step2);
+        let step4 = redact_hf_tokens(&step3);
+        let step5 = redact_bearer_tokens(&step4);
+        lines.push(step5);
+    }
+    lines.join("\n")
+}
+
+fn read_sanitized_log_tail(cfg: &Settings, max_lines: usize, max_chars: usize) -> String {
+    let candidates = [cfg.data_dir.join("engine.log"), cfg.logs_dir().join("engine.log")];
+    let Some(raw) = candidates
+        .iter()
+        .find_map(|p| fs::read_to_string(p).ok().filter(|s| !s.trim().is_empty()))
+    else {
+        return String::new();
+    };
+    let tail_lines: Vec<&str> = raw.lines().rev().take(max_lines).collect();
+    let joined = tail_lines.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let sanitized = sanitize_diagnostic_text(&joined);
+    let total_chars = sanitized.chars().count();
+    if total_chars <= max_chars {
+        sanitized
+    } else {
+        sanitized
+            .chars()
+            .skip(total_chars.saturating_sub(max_chars))
+            .collect()
+    }
+}
+
+async fn system_diagnostics(
+    extensions: Extensions,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, AppError> {
+    ensure_loopback(
+        &extensions,
+        "Diagnostics endpoint is restricted to loopback clients",
+    )?;
+    let cfg = state.settings.read().await.clone();
+    let mem = memory_snapshot();
+    let pool_status = state.pool.status().await;
+    let jobs = state.queue.list_jobs().await;
+    let failed_jobs: Vec<Value> = jobs
+        .into_iter()
+        .filter(|j| j.status == "failed")
+        .take(10)
+        .map(|j| {
+            json!({
+                "id": j.id,
+                "job_type": j.job_type,
+                "error_message": j.error_message.as_deref().map(sanitize_diagnostic_text),
+                "meta": j.meta,
+            })
+        })
+        .collect();
+    let installed_models: Vec<Value> = state
+        .db
+        .list_models()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .take(30)
+        .map(|m| {
+            json!({
+                "hf_repo_id": m.hf_repo_id,
+                "driver_id": m.driver_id,
+                "task_type": m.task_type,
+                "revision_sha": m.revision_sha,
+                "size_bytes": m.size_bytes,
+            })
+        })
+        .collect();
+
+    let (sea_lib, sea_data) = resolve_sea_g2p_runtime(&cfg);
+    Ok(Json(json!({
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "os_info": detect_os_version_info(),
+        "hardware": state.hardware,
+        "memory": {
+            "total_bytes": mem.total_bytes,
+            "available_bytes": mem.available_bytes,
+            "used_bytes": mem.used_bytes,
+            "percent": mem.percent,
+            "app_rss_bytes": app_rss_bytes(),
+        },
+        "runtimes": {
+            "ffmpeg": has_ffmpeg(),
+            "uv": resolve_uv_binary().is_ok(),
+            "ort": resolve_ort_dylib(&cfg).is_some(),
+            "espeak_ng": resolve_espeak_ng_dylib(&cfg).0.is_some(),
+            "sea_g2p": sea_lib.is_some() && sea_data.is_some(),
+        },
+        "pool": pool_status,
+        "installed_models": installed_models,
+        "failed_jobs": failed_jobs,
+        "engine_log_tail": read_sanitized_log_tail(&cfg, 60, 6000),
+    })))
+}
+
 async fn unload_model(
     AxumPath(model_id): AxumPath<String>,
     State(state): State<Arc<AppState>>,
@@ -253,4 +484,33 @@ async fn unload_model(
         "unloaded": unloaded,
         "pool": pool,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_diagnostic_text;
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_paths_and_tokens() {
+        let raw = "\
+Error loading /Users/alice/models/weights.bin
+Linux path /home/bob/.cache/huggingface/hub
+Windows path C:\\Users\\Charlie\\AppData\\Local\\VoiceStudio\\engine.log
+Token hf_1234567890abcdefXYZ leaked
+Header: Bearer sk-secret-token-999
+Authorization: Basic abcdefg12345";
+        let clean = sanitize_diagnostic_text(raw);
+        assert!(!clean.contains("alice"));
+        assert!(!clean.contains("bob"));
+        assert!(!clean.contains("Charlie"));
+        assert!(!clean.contains("hf_1234567890abcdefXYZ"));
+        assert!(!clean.contains("sk-secret-token-999"));
+        assert!(!clean.contains("abcdefg12345"));
+        assert!(clean.contains("~/models/weights.bin"));
+        assert!(clean.contains("~/.cache/huggingface/hub"));
+        assert!(clean.contains("%USERPROFILE%\\AppData\\Local\\VoiceStudio\\engine.log"));
+        assert!(clean.contains("[REDACTED_HF_TOKEN]"));
+        assert!(clean.contains("Bearer [REDACTED]"));
+        assert!(clean.contains("Authorization: [REDACTED]"));
+    }
 }

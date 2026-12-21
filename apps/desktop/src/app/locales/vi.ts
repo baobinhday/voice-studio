@@ -1001,4 +1001,13 @@ export const viDict: LocaleDict = {
   musicLyricsAndStyleBtn: "Lời & Phong cách",
   musicTrackActionsMenu: "Tùy chọn bài hát",
   musicExportMp3Btn: "Tải MP3",
+
+  navBarReportBug: "Báo lỗi",
+  reportIssueShort: "Báo lỗi",
+  reportIssueOpenedToast: "Đã mở trang báo lỗi GitHub",
+  reportIssueOpenedCopiedToast: "Đã mở GitHub Issue · Đã copy full log vào clipboard",
+  errorBoundaryTitle: "Ứng dụng gặp sự cố ngoài ý muốn",
+  errorBoundaryDesc:
+    "Bấm nút bên dưới để gửi báo cáo lỗi kèm thông tin máy lên GitHub Issues giúp khắc phục nhanh nhất.",
+  errorBoundaryReload: "Tải lại ứng dụng",
 };

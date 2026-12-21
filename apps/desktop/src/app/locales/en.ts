@@ -987,6 +987,15 @@ export const enDict = {
   musicLyricsAndStyleBtn: "Lyrics & Style",
   musicTrackActionsMenu: "Track actions",
   musicExportMp3Btn: "Export MP3",
+
+  navBarReportBug: "Report bug",
+  reportIssueShort: "Report",
+  reportIssueOpenedToast: "Opened GitHub Issue form",
+  reportIssueOpenedCopiedToast: "Opened GitHub Issue · Full logs copied to clipboard",
+  errorBoundaryTitle: "Something went wrong",
+  errorBoundaryDesc:
+    "Click below to send the diagnostic report directly to GitHub Issues so we can fix it quickly.",
+  errorBoundaryReload: "Reload app",
 } as const;
 
 export type DictKey = keyof typeof enDict;

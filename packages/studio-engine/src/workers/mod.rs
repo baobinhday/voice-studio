@@ -9,6 +9,7 @@ pub mod runtimes;
 pub use drivers::{
     AdapterManifest, DriverCapabilities, DriverSpec, EnvProvisioner, evaluate_driver_host_status,
     load_driver_registry, resolve_effective_native_binary_name, resolve_native_binary_for_driver,
+    resolve_uv_binary,
 };
 pub use pool::{AcquireRequest, LoadedSlot, ModelPool, SlotMode};
 pub use process::{NotificationCallback, WorkerProcess};
