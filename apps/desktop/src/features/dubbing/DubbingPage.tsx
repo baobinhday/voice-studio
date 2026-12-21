@@ -306,6 +306,7 @@ export function DubbingPage() {
   const consumePendingSrt = useNavStore((s) => s.consumePendingSrt);
   const selectedModelId = useNavStore((s) => s.selectedTtsModelId);
   const setSelectedModelId = useNavStore((s) => s.setSelectedTtsModelId);
+  const openVoiceCloneCreator = useNavStore((s) => s.openVoiceCloneCreator);
   const baseUrl = useEngineUrlStore((s) => s.baseUrl);
   const dubProgress = useProductionProgressStore((s) => s.active.srt_dubbing);
   const sttProgress = useSttProgressStore((s) => s.active);
@@ -428,6 +429,31 @@ export function DubbingPage() {
   const presetVoices = presetVoicesByModel[activeModelId] ?? [];
   const voices = voicesQuery.data?.voices ?? [];
 
+  const doesModelRequireReference = (modelId: string): boolean => {
+    if (!modelId) return false;
+    const model = ttsModels.find((m) => m.id === modelId);
+    const presets = presetVoicesByModel[modelId] ?? [];
+    return Boolean(model?.requires_reference_audio) && presets.length === 0;
+  };
+  const requiresReferenceVoice = doesModelRequireReference(activeModelId);
+  const hasValidDefaultVoice =
+    !requiresReferenceVoice || voices.some((v) => v.id === defaultVoiceId);
+  const isCueVoiceValid = (item: DubQueueItem, cueVoiceId: string | null | undefined): boolean => {
+    const effModelId = item.modelId || activeModelId;
+    if (!doesModelRequireReference(effModelId)) return true;
+    const inherited =
+      !item.modelId || item.modelId === activeModelId
+        ? defaultVoiceId
+        : defaultVoiceId.startsWith("preset:")
+          ? ""
+          : defaultVoiceId;
+    const effVoice = cueVoiceId || item.voiceId || inherited;
+    return Boolean(effVoice && voices.some((v) => v.id === effVoice));
+  };
+  const isItemMissingRequiredVoice = (item: DubQueueItem): boolean =>
+    item.cues.some((c) => c.text.trim() && !isCueVoiceValid(item, c.voice_id));
+  const hasMissingRequiredVoice = queueItems.some((item) => isItemMissingRequiredVoice(item));
+
   useEffect(() => {
     const activePresets = presetVoicesByModel[activeModelId];
     if (activeModelId && loadedModelVoiceSet.has(activeModelId) && defaultVoiceId.startsWith("preset:")) {
@@ -459,6 +485,52 @@ export function DubbingPage() {
       return changed ? next : prev;
     });
   }, [activeModelId, defaultVoiceId, loadedVoiceSignature]);
+
+  useEffect(() => {
+    if (voicesQuery.isFetching) return;
+    if (activeModelId && loadedModelVoiceSet.has(activeModelId) && requiresReferenceVoice) {
+      if (!voices.some((v) => v.id === defaultVoiceId)) {
+        const fallback = voices[0]?.id ?? "";
+        if (defaultVoiceId !== fallback) {
+          setDefaultVoiceId(fallback);
+        }
+      }
+    }
+    setQueueItems((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        const effModelId = item.modelId || activeModelId;
+        if (!effModelId || !loadedModelVoiceSet.has(effModelId)) return item;
+        if (!doesModelRequireReference(effModelId)) return item;
+        const inherited =
+          !item.modelId || item.modelId === activeModelId
+            ? defaultVoiceId
+            : defaultVoiceId.startsWith("preset:")
+              ? ""
+              : defaultVoiceId;
+        const effItemVoice = item.voiceId || inherited;
+        if (effItemVoice && voices.some((v) => v.id === effItemVoice)) return item;
+        if (voices.length > 0) {
+          if (item.voiceId === voices[0].id) return item;
+          changed = true;
+          return { ...item, voiceId: voices[0].id };
+        }
+        if (item.voiceId && item.voiceId.startsWith("preset:")) {
+          changed = true;
+          return { ...item, voiceId: null };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [
+    activeModelId,
+    defaultVoiceId,
+    loadedVoiceSignature,
+    requiresReferenceVoice,
+    voices,
+    voicesQuery.isFetching,
+  ]);
 
   useEffect(() => {
     const target = SAMPLE_CUES[locale];
@@ -1333,6 +1405,12 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                                 return { ...prev, cues: next };
                               });
                             }}
+                            allowDefaultOption={
+                              !doesModelRequireReference(getEffectiveModelId(item)) ||
+                              voices.some(
+                                (v) => v.id === (item.voiceId || getItemInheritedVoiceId(item)),
+                              )
+                            }
                             modelId={getEffectiveModelId(item)}
                             presetVoices={getItemPresetVoices(item)}
                             savedVoices={voices}
@@ -1342,7 +1420,11 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             isIconOnly
                             variant="secondary"
                             aria-label={t("dubPreviewCue")}
-                            isDisabled={!getEffectiveModelId(item) || !entry.text.trim()}
+                            isDisabled={
+                              !getEffectiveModelId(item) ||
+                              !entry.text.trim() ||
+                              !isCueVoiceValid(item, entry.voice_id)
+                            }
                             isPending={previewCueMut.isPending && isPlayingThis}
                             onPress={() => {
                               if (isPlayingThis && previewAudioRef.current && !previewAudioRef.current.paused) {
@@ -1546,6 +1628,11 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               getItemPresetVoices={getItemPresetVoices}
               getItemInheritedVoiceId={getItemInheritedVoiceId}
               getItemInheritVoiceLabel={getItemInheritVoiceLabel}
+              allowItemInheritVoice={(item) =>
+                !doesModelRequireReference(getEffectiveModelId(item)) ||
+                voices.some((v) => v.id === getItemInheritedVoiceId(item))
+              }
+              isItemMissingVoice={isItemMissingRequiredVoice}
               onChangeItemModel={handleChangeItemModel}
               onChangeItemVoice={(itemId, voiceId) =>
                 updateQueueItem(itemId, (item) => ({ ...item, voiceId }))
@@ -1718,13 +1805,39 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               <VoiceProfilePicker
                 variant="card"
                 label={t("selectVoice")}
+                headerAction={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onPress={openVoiceCloneCreator}
+                    className="h-6 px-2 text-[11px] font-medium text-accent"
+                  >
+                    {t("cloneQuickLinkBtn")}
+                  </Button>
+                }
                 value={defaultVoiceId}
                 onChange={setDefaultVoiceId}
+                allowDefaultOption={!requiresReferenceVoice}
                 modelId={activeModelId}
                 presetVoices={presetVoices}
                 savedVoices={voices}
                 isLoadingVoices={isLoadingActiveVoices}
               />
+              {((requiresReferenceVoice && !hasValidDefaultVoice) || hasMissingRequiredVoice) && (
+                <div className="space-y-2 rounded-xl border border-warning/40 bg-warning/10 p-3">
+                  <p className="text-[11px] leading-relaxed text-foreground">
+                    {t("voiceCloneRequiredHint")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={openVoiceCloneCreator}
+                  >
+                    {t("addVoiceBtn")}
+                  </Button>
+                </div>
+              )}
 
               {queueItems.length > 1 ? (
                 customVoiceFileCount > 0 ? (
@@ -1955,7 +2068,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
             <Button
               variant="primary"
               fullWidth
-              isDisabled={!activeModelId || !hasRunnableContent}
+              isDisabled={!activeModelId || !hasRunnableContent || hasMissingRequiredVoice}
               isPending={isQueueRunning}
               onPress={handlePrimaryExport}
             >

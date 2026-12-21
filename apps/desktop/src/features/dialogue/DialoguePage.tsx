@@ -163,6 +163,7 @@ export function DialoguePage() {
   const { locale, t } = useT();
   const selectedModelId = useNavStore((s) => s.selectedTtsModelId);
   const setSelectedModelId = useNavStore((s) => s.setSelectedTtsModelId);
+  const openVoiceCloneCreator = useNavStore((s) => s.openVoiceCloneCreator);
   const baseUrl = useEngineUrlStore((s) => s.baseUrl);
   const dialogueProgress = useProductionProgressStore((s) => s.active.dialogue_render);
 
@@ -219,6 +220,18 @@ export function DialoguePage() {
   });
   const presetVoices = modelVoicesQuery.data?.voices ?? [];
   const voices = voicesQuery.data?.voices ?? [];
+  const requiresReferenceVoice =
+    Boolean(activeModel?.requires_reference_audio) && presetVoices.length === 0;
+  const hasValidDefaultVoice =
+    !requiresReferenceVoice || voices.some((v) => v.id === defaultVoiceId);
+  const isLineVoiceValid = (lineVoiceId: string | null | undefined) => {
+    if (!requiresReferenceVoice) return true;
+    const effVoice = lineVoiceId || defaultVoiceId;
+    return Boolean(effVoice && voices.some((v) => v.id === effVoice));
+  };
+  const hasMissingRequiredVoice =
+    requiresReferenceVoice &&
+    lines.some((l) => l.text.trim() && !isLineVoiceValid(l.voice_id));
 
   useEffect(() => {
     if (!defaultVoiceId.startsWith("preset:")) return;
@@ -227,6 +240,22 @@ export function DialoguePage() {
       setDefaultVoiceId("");
     }
   }, [activeModelId, defaultVoiceId, modelVoicesQuery.isSuccess, presetVoices]);
+
+  useEffect(() => {
+    if (!requiresReferenceVoice || modelVoicesQuery.isFetching || voicesQuery.isFetching) return;
+    if (voices.some((v) => v.id === defaultVoiceId)) return;
+    if (voices.length > 0) {
+      setDefaultVoiceId(voices[0].id);
+    } else if (defaultVoiceId !== "") {
+      setDefaultVoiceId("");
+    }
+  }, [
+    defaultVoiceId,
+    modelVoicesQuery.isFetching,
+    requiresReferenceVoice,
+    voices,
+    voicesQuery.isFetching,
+  ]);
 
   const cancelJobMut = useMutation({
     mutationFn: (jobId: string) => apiFetch(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
@@ -421,6 +450,7 @@ export function DialoguePage() {
                           };
                           setLines(next);
                         }}
+                        allowDefaultOption={!requiresReferenceVoice || voices.some((v) => v.id === defaultVoiceId)}
                         modelId={activeModelId}
                         presetVoices={presetVoices}
                         savedVoices={voices}
@@ -431,7 +461,7 @@ export function DialoguePage() {
                         isIconOnly
                         variant="secondary"
                         aria-label={t("dialoguePreviewLine")}
-                        isDisabled={!activeModelId || !line.text.trim()}
+                        isDisabled={!activeModelId || !line.text.trim() || !isLineVoiceValid(line.voice_id)}
                         isPending={previewLineMut.isPending && isPlayingThis}
                         onPress={() => {
                           if (
@@ -571,13 +601,39 @@ export function DialoguePage() {
               <VoiceProfilePicker
                 variant="card"
                 label={t("selectVoice")}
+                headerAction={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onPress={openVoiceCloneCreator}
+                    className="h-6 px-2 text-[11px] font-medium text-accent"
+                  >
+                    {t("cloneQuickLinkBtn")}
+                  </Button>
+                }
                 value={defaultVoiceId}
                 onChange={setDefaultVoiceId}
+                allowDefaultOption={!requiresReferenceVoice}
                 modelId={activeModelId}
                 presetVoices={presetVoices}
                 savedVoices={voices}
                 isLoadingVoices={modelVoicesQuery.isFetching}
               />
+              {((requiresReferenceVoice && !hasValidDefaultVoice) || hasMissingRequiredVoice) && (
+                <div className="space-y-2 rounded-xl border border-warning/40 bg-warning/10 p-3">
+                  <p className="text-[11px] leading-relaxed text-foreground">
+                    {t("voiceCloneRequiredHint")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={openVoiceCloneCreator}
+                  >
+                    {t("addVoiceBtn")}
+                  </Button>
+                </div>
+              )}
 
               {lines.length > 0 &&
                 (customVoiceLineCount > 0 ? (
@@ -703,7 +759,7 @@ export function DialoguePage() {
             <Button
               variant="primary"
               fullWidth
-              isDisabled={!activeModelId || !hasRenderableLines}
+              isDisabled={!activeModelId || !hasRenderableLines || hasMissingRequiredVoice}
               isPending={dialogueMut.isPending}
               onPress={() => dialogueMut.mutate()}
             >

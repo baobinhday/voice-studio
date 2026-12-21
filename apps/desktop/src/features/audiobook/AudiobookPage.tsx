@@ -203,6 +203,7 @@ export function AudiobookPage() {
   const { locale, t } = useT();
   const selectedModelId = useNavStore((s) => s.selectedTtsModelId);
   const setSelectedModelId = useNavStore((s) => s.setSelectedTtsModelId);
+  const openVoiceCloneCreator = useNavStore((s) => s.openVoiceCloneCreator);
   const baseUrl = useEngineUrlStore((s) => s.baseUrl);
   const bookProgress = useProductionProgressStore((s) => s.active.audiobook_m4b);
 
@@ -274,6 +275,18 @@ export function AudiobookPage() {
   });
   const presetVoices = modelVoicesQuery.data?.voices ?? [];
   const voices = voicesQuery.data?.voices ?? [];
+  const requiresReferenceVoice =
+    Boolean(activeModel?.requires_reference_audio) && presetVoices.length === 0;
+  const hasValidBookVoice =
+    !requiresReferenceVoice || voices.some((v) => v.id === bookVoiceId);
+  const isChapterVoiceValid = (chapVoiceId: string | null | undefined) => {
+    if (!requiresReferenceVoice) return true;
+    const effVoice = chapVoiceId || bookVoiceId;
+    return Boolean(effVoice && voices.some((v) => v.id === effVoice));
+  };
+  const hasMissingRequiredVoice =
+    requiresReferenceVoice &&
+    chapters.some((c) => c.text.trim() && !isChapterVoiceValid(c.voice_id));
 
   useEffect(() => {
     if (!bookVoiceId.startsWith("preset:")) return;
@@ -282,6 +295,22 @@ export function AudiobookPage() {
       setBookVoiceId("");
     }
   }, [activeModelId, bookVoiceId, modelVoicesQuery.isSuccess, presetVoices]);
+
+  useEffect(() => {
+    if (!requiresReferenceVoice || modelVoicesQuery.isFetching || voicesQuery.isFetching) return;
+    if (voices.some((v) => v.id === bookVoiceId)) return;
+    if (voices.length > 0) {
+      setBookVoiceId(voices[0].id);
+    } else if (bookVoiceId !== "") {
+      setBookVoiceId("");
+    }
+  }, [
+    bookVoiceId,
+    modelVoicesQuery.isFetching,
+    requiresReferenceVoice,
+    voices,
+    voicesQuery.isFetching,
+  ]);
 
   const cancelJobMut = useMutation({
     mutationFn: (jobId: string) => apiFetch(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
@@ -549,6 +578,7 @@ export function AudiobookPage() {
                           };
                           setChapters(next);
                         }}
+                        allowDefaultOption={!requiresReferenceVoice || voices.some((v) => v.id === bookVoiceId)}
                         modelId={activeModelId}
                         presetVoices={presetVoices}
                         savedVoices={voices}
@@ -559,7 +589,7 @@ export function AudiobookPage() {
                         isIconOnly
                         variant="secondary"
                         aria-label={t("abPreviewChapter")}
-                        isDisabled={!activeModelId || !chap.text.trim()}
+                        isDisabled={!activeModelId || !chap.text.trim() || !isChapterVoiceValid(chap.voice_id)}
                         isPending={previewChapterMut.isPending && isPlayingThis}
                         onPress={() => {
                           if (
@@ -786,13 +816,39 @@ export function AudiobookPage() {
               <VoiceProfilePicker
                 variant="card"
                 label={t("selectVoice")}
+                headerAction={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onPress={openVoiceCloneCreator}
+                    className="h-6 px-2 text-[11px] font-medium text-accent"
+                  >
+                    {t("cloneQuickLinkBtn")}
+                  </Button>
+                }
                 value={bookVoiceId}
                 onChange={setBookVoiceId}
+                allowDefaultOption={!requiresReferenceVoice}
                 modelId={activeModelId}
                 presetVoices={presetVoices}
                 savedVoices={voices}
                 isLoadingVoices={modelVoicesQuery.isFetching}
               />
+              {((requiresReferenceVoice && !hasValidBookVoice) || hasMissingRequiredVoice) && (
+                <div className="space-y-2 rounded-xl border border-warning/40 bg-warning/10 p-3">
+                  <p className="text-[11px] leading-relaxed text-foreground">
+                    {t("voiceCloneRequiredHint")}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={openVoiceCloneCreator}
+                  >
+                    {t("addVoiceBtn")}
+                  </Button>
+                </div>
+              )}
 
               {chapters.length > 0 &&
                 (customVoiceChapterCount > 0 ? (
@@ -1000,7 +1056,7 @@ export function AudiobookPage() {
             <Button
               variant="primary"
               fullWidth
-              isDisabled={!activeModelId || !hasExportableChapters}
+              isDisabled={!activeModelId || !hasExportableChapters || hasMissingRequiredVoice}
               isPending={audiobookMut.isPending}
               onPress={() => audiobookMut.mutate()}
             >

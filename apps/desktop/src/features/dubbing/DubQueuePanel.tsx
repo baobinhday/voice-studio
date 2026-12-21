@@ -80,6 +80,8 @@ interface DubQueuePanelProps {
   getItemPresetVoices: (item: DubQueueItem) => ModelPresetVoice[];
   getItemInheritedVoiceId: (item: DubQueueItem) => string;
   getItemInheritVoiceLabel: (item: DubQueueItem) => string;
+  allowItemInheritVoice?: (item: DubQueueItem) => boolean;
+  isItemMissingVoice?: (item: DubQueueItem) => boolean;
   onChangeItemModel: (itemId: string, modelId: string | null) => void;
   onChangeItemVoice: (itemId: string, voiceId: string | null) => void;
   onToggleExpand: (id: string) => void;
@@ -115,6 +117,8 @@ export function DubQueuePanel({
   getItemPresetVoices,
   getItemInheritedVoiceId,
   getItemInheritVoiceLabel,
+  allowItemInheritVoice,
+  isItemMissingVoice,
   onChangeItemModel,
   onChangeItemVoice,
   onToggleExpand,
@@ -324,6 +328,7 @@ export function DubQueuePanel({
                     defaultOptionValue="__inherit__"
                     defaultOptionLabel={getItemInheritVoiceLabel(item)}
                     inheritedVoiceValue={getItemInheritedVoiceId(item)}
+                    allowDefaultOption={allowItemInheritVoice ? allowItemInheritVoice(item) : true}
                     onChange={(val) =>
                       onChangeItemVoice(item.id, val === "__inherit__" || !val ? null : val)
                     }
@@ -378,7 +383,7 @@ export function DubQueuePanel({
                       size="sm"
                       variant="ghost"
                       aria-label={t("dubQueueRetryBtn")}
-                      isDisabled={isQueueRunning}
+                      isDisabled={isQueueRunning || Boolean(isItemMissingVoice?.(item))}
                       onPress={() => onRetryItem(item.id)}
                       className="h-7 w-7 min-w-7 text-muted hover:text-foreground"
                     >
