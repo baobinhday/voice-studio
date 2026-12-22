@@ -440,6 +440,7 @@ export const viDict: LocaleDict = {
   compatReasonRequiresCuda: "Mô hình này yêu cầu card đồ họa NVIDIA CUDA",
   compatReasonUnsupportedOs: "Không hỗ trợ hệ điều hành hiện tại",
   compatReasonNonAudio: "Không phải mô hình âm thanh TTS/STT",
+  compatReasonUnsupportedFormat: "Định dạng GGUF/ONNX chưa hỗ trợ — hãy cài bản chuẩn trong danh sách",
   capCloning: "Nhân bản giọng",
   capPresetVoices: "Giọng mẫu sẵn",
   capFast: "Nhanh",

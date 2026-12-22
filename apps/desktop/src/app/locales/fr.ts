@@ -433,6 +433,7 @@ export const frDict: LocaleDict = {
   compatReasonRequiresCuda: "Ce modèle requiert un GPU NVIDIA CUDA",
   compatReasonUnsupportedOs: "Système d'exploitation non pris en charge",
   compatReasonNonAudio: "Modèle audio TTS/STT non pris en charge",
+  compatReasonUnsupportedFormat: "Variante GGUF/ONNX non prise en charge — installez le modèle officiel PyTorch/MLX",
   capCloning: "Clonage vocal",
   capPresetVoices: "Voix intégrées",
   capFast: "Rapide",

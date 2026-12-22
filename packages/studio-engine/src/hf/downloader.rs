@@ -832,6 +832,12 @@ pub async fn install_hf_model_job(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| inspect.recommended_driver.clone());
+    if driver_id == "onnx-gguf" {
+        return Err(AppError::BadRequest(format!(
+            "Repository '{}' only provides generic GGUF/ONNX weights without a supported Voice Studio adapter. Please install the official PyTorch/Safetensors or curated variant instead.",
+            inspect.repo_id
+        )));
+    }
     let allow_patterns: Vec<&'static str> =
         resolve_catalog_allow_patterns(&inspect.repo_id, &hardware).to_vec();
 

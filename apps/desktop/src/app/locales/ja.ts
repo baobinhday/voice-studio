@@ -425,6 +425,7 @@ export const jaDict: LocaleDict = {
   compatReasonRequiresCuda: "このモデルには NVIDIA CUDA GPU が必要です",
   compatReasonUnsupportedOs: "未対応の OS です",
   compatReasonNonAudio: "対応する TTS/STT モデルではありません",
+  compatReasonUnsupportedFormat: "未対応の GGUF/ONNX 形式 — 公式 PyTorch/MLX または推奨モデルをインストールしてください",
   capCloning: "声質クローン",
   capPresetVoices: "内蔵ボイス",
   capFast: "高速",

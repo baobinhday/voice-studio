@@ -429,6 +429,7 @@ export const enDict = {
   compatReasonRequiresCuda: "This model requires an NVIDIA CUDA GPU",
   compatReasonUnsupportedOs: "Unsupported operating system",
   compatReasonNonAudio: "Not a supported TTS/STT audio model",
+  compatReasonUnsupportedFormat: "Unsupported GGUF/ONNX variant — install the official PyTorch/MLX/curated model",
   capCloning: "Voice cloning",
   capPresetVoices: "Preset voices",
   capFast: "Fast",

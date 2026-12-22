@@ -433,6 +433,7 @@ export const esDict: LocaleDict = {
   compatReasonRequiresCuda: "Este modelo requiere una GPU NVIDIA CUDA",
   compatReasonUnsupportedOs: "Sistema operativo no compatible",
   compatReasonNonAudio: "No es un modelo TTS/STT compatible",
+  compatReasonUnsupportedFormat: "Variante GGUF/ONNX no compatible — instala el modelo oficial PyTorch/MLX",
   capCloning: "Clonación de voz",
   capPresetVoices: "Voces predefinidas",
   capFast: "Rápido",

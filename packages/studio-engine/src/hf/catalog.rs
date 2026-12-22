@@ -1747,6 +1747,9 @@ pub fn evaluate_compatibility(
     if task_type == "unknown" && pipeline_tag.is_none() {
         return incompatible("non_audio_task", estimated_ram_bytes, budget);
     }
+    if driver == "onnx-gguf" {
+        return incompatible("unsupported_format", estimated_ram_bytes, budget);
+    }
     let requires_mlx =
         required_accelerators.contains(&"mlx") || is_mlx_repo(&lowered_repo, &lowered_tags);
     if requires_mlx && !accels.contains("mlx") {
@@ -2409,10 +2412,38 @@ pub fn compute_model_dependents(
 #[cfg(test)]
 mod tests {
     use super::{
-        catalog_entry_supports_emotions, detect_native_runtime_hint, get_compatible_catalog,
-        resolve_catalog_allow_patterns, resolve_model_family,
+        catalog_entry_supports_emotions, detect_native_runtime_hint, evaluate_compatibility,
+        get_compatible_catalog, resolve_catalog_allow_patterns, resolve_model_family,
     };
     use crate::hardware::HardwareProfile;
+
+    #[test]
+    fn evaluate_compatibility_blocks_generic_onnx_gguf_driver() {
+        let hw = HardwareProfile {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cuda".to_string(), "cpu".to_string()],
+            preferred_device: "cuda".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 32 * 1024 * 1024 * 1024,
+            available_ram_bytes: 24 * 1024 * 1024 * 1024,
+            vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let compat = evaluate_compatibility(
+            "cstr/qwen3-tts-1.7b-voicedesign-GGUF",
+            "tts",
+            Some("text-to-speech"),
+            &["gguf".to_string()],
+            "onnx-gguf",
+            2 * 1024 * 1024 * 1024,
+            &hw,
+            &[],
+            &[],
+        );
+        assert!(!compat.compatible);
+        assert_eq!(compat.reason_code, "unsupported_format");
+    }
 
     #[test]
     fn libra_tts_selects_allow_patterns_by_hardware_and_supports_emotions() {

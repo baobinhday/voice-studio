@@ -424,6 +424,7 @@ export const zhDict: LocaleDict = {
   compatReasonRequiresCuda: "此模型需要 NVIDIA CUDA 显卡",
   compatReasonUnsupportedOs: "当前操作系统不支持",
   compatReasonNonAudio: "非受支持的 TTS/STT 语音模型",
+  compatReasonUnsupportedFormat: "不支持的 GGUF/ONNX 变体 — 请安装官方 PyTorch/MLX 或精选版本",
   capCloning: "声音克隆",
   capPresetVoices: "内置音色",
   capFast: "快速",

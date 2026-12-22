@@ -174,6 +174,8 @@ function compatReasonKey(code: CompatibilityReasonCode) {
       return "compatReasonUnsupportedOs" as const;
     case "non_audio_task":
       return "compatReasonNonAudio" as const;
+    case "unsupported_format":
+      return "compatReasonUnsupportedFormat" as const;
     default:
       return null;
   }

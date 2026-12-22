@@ -53,10 +53,15 @@ fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {
 }
 
 pub(crate) fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
-    !matches!(
-        (driver_id, fmt),
-        ("kokoro", ModelFormat::Onnx) | ("faster-whisper", ModelFormat::GgmlWhisper)
-    )
+    match fmt {
+        ModelFormat::Gguf => matches!(driver_id, "vieneu-tts" | "orpheus-tts" | "onnx-gguf"),
+        ModelFormat::GgmlWhisper => false,
+        ModelFormat::Onnx => matches!(
+            driver_id,
+            "vieneu-tts" | "zerotts" | "supertonic" | "chatterbox-onnx" | "libra-tts" | "onnx-gguf"
+        ),
+        ModelFormat::CTranslate2 | ModelFormat::PyTorch | ModelFormat::Unknown => true,
+    }
 }
 
 /// Input parameters for [`run_tts_pipeline`].
@@ -465,6 +470,16 @@ pub async fn acquire_driver_worker_opts(
         return Err(AppError::Internal(format!(
             "Model '{}' ({local_fmt:?}) requires native worker binary '{bin_label}', which was not found",
             model.hf_repo_id
+        )));
+    } else if driver.manifest.id == "onnx-gguf" {
+        return Err(AppError::BadRequest(format!(
+            "Model '{}' uses generic GGUF/ONNX weights with no dedicated Voice Studio synthesis adapter. Please delete it and install an official PyTorch/Safetensors or curated model instead.",
+            model.hf_repo_id
+        )));
+    } else if !python_compatible {
+        return Err(AppError::BadRequest(format!(
+            "Model '{}' contains {:?} weights which cannot be loaded by driver '{}'. Please delete it and install an official PyTorch/Safetensors or curated variant instead.",
+            model.hf_repo_id, local_fmt, driver.manifest.id
         )));
     }
 
@@ -1218,6 +1233,16 @@ mod tests {
         assert!(can_python_adapter_load_format(
             "vieneu-tts",
             ModelFormat::Gguf
+        ));
+        assert!(!can_python_adapter_load_format("qwen3-tts", ModelFormat::Gguf));
+        assert!(!can_python_adapter_load_format("qwen3-tts", ModelFormat::Onnx));
+        assert!(can_python_adapter_load_format(
+            "orpheus-tts",
+            ModelFormat::Gguf
+        ));
+        assert!(can_python_adapter_load_format(
+            "libra-tts",
+            ModelFormat::Onnx
         ));
     }
 }

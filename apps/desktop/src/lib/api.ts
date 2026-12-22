@@ -77,7 +77,8 @@ export type CompatibilityReasonCode =
   | "requires_apple_silicon"
   | "requires_cuda_gpu"
   | "unsupported_os"
-  | "non_audio_task";
+  | "non_audio_task"
+  | "unsupported_format";
 
 export interface ModelCompatibility {
   tier: CompatibilityTier;

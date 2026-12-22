@@ -402,6 +402,30 @@ pub fn select_driver(
 
     let has_gguf = lowered_files.iter().any(|f| f.ends_with(".gguf"));
     let has_onnx = lowered_files.iter().any(|f| f.ends_with(".onnx"));
+    let has_pytorch_weights = lowered_files.iter().any(|f| {
+        let leaf = f.rsplit('/').next().unwrap_or(f);
+        !NON_WEIGHT_AUX_FILENAMES.contains(&leaf)
+            && !(leaf.starts_with("ggml-") && leaf.ends_with(".bin"))
+            && (f.ends_with(".safetensors")
+                || f.ends_with(".pt")
+                || f.ends_with(".pth")
+                || f.ends_with(".ckpt")
+                || f.ends_with(".bin"))
+    });
+    let is_gguf_only = if !lowered_files.is_empty() {
+        has_gguf && !has_pytorch_weights && !has_onnx
+    } else {
+        (lowered_tags.contains("gguf") || lowered_repo.contains("gguf"))
+            && !lowered_tags.contains("safetensors")
+            && !lowered_tags.contains("onnx")
+    };
+    let is_onnx_only = if !lowered_files.is_empty() {
+        has_onnx && !has_pytorch_weights && !has_gguf
+    } else {
+        (lowered_tags.contains("onnx") || lowered_repo.contains("onnx"))
+            && !lowered_tags.contains("safetensors")
+            && !lowered_tags.contains("gguf")
+    };
     let has_ggml_whisper = lowered_files.iter().any(|f| {
         let leaf = f.rsplit('/').next().unwrap_or(f);
         leaf.starts_with("ggml-") && leaf.ends_with(".bin")
@@ -415,7 +439,7 @@ pub fn select_driver(
     if is_mlx && has_mlx {
         candidates.push("mlx-audio".to_string());
     }
-    if has_onnx || has_gguf {
+    if has_onnx || has_gguf || is_gguf_only || is_onnx_only {
         candidates.push("onnx-gguf".to_string());
     }
     if lowered_files.iter().any(|f| f == "config.json")
@@ -439,46 +463,72 @@ pub fn select_driver(
         && !is_mlx
     {
         push_front(&mut candidates, "zerotts");
-    } else if lowered_repo.contains("supertonic") && !is_mlx {
+    } else if lowered_repo.contains("supertonic") && !is_mlx && !is_gguf_only {
         push_front(&mut candidates, "supertonic");
     } else if lowered_repo.contains("faster-whisper")
         || lowered_repo.contains("whisper.cpp")
         || has_ggml_whisper
     {
         push_front(&mut candidates, "faster-whisper");
-    } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts") && !is_mlx {
+    } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts")
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "qwen3-tts");
-    } else if lowered_repo.contains("chatterbox") && lowered_repo.contains("onnx") {
+    } else if lowered_repo.contains("chatterbox") && lowered_repo.contains("onnx") && !is_gguf_only {
         push_front(&mut candidates, "chatterbox-onnx");
-    } else if lowered_repo.contains("chatterbox") && lowered_repo.contains("flash") {
+    } else if lowered_repo.contains("chatterbox")
+        && lowered_repo.contains("flash")
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "chatterbox-flash");
-    } else if lowered_repo.contains("chatterbox") && !is_mlx {
+    } else if lowered_repo.contains("chatterbox") && !is_mlx && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "chatterbox");
-    } else if lowered_repo.contains("luxtts") && !is_mlx {
+    } else if lowered_repo.contains("luxtts") && !is_mlx && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "luxtts");
-    } else if (lowered_repo.contains("voxcpm") || model_type == "voxcpm") && !is_mlx {
+    } else if (lowered_repo.contains("voxcpm") || model_type == "voxcpm")
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "voxcpm");
-    } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice") && !is_mlx {
+    } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice")
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "omnivoice");
-    } else if lowered_repo.contains("libra-tts") || model_type == "libra-tts" {
+    } else if (lowered_repo.contains("libra-tts") || model_type == "libra-tts") && !is_gguf_only {
         push_front(&mut candidates, "libra-tts");
     } else if (lowered_repo.contains("kokoro")
         || lowered_repo.contains("paradee")
         || model_type == "paradee")
         && !is_mlx
+        && !is_gguf_only
     {
         push_front(&mut candidates, "kokoro");
-    } else if lowered_repo.contains("f5-tts") && !is_mlx {
+    } else if lowered_repo.contains("f5-tts") && !is_mlx && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "f5-tts");
-    } else if (lowered_repo.contains("audio8") || model_type == "arktts") && !is_mlx {
+    } else if (lowered_repo.contains("audio8") || model_type == "arktts")
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "audio8-tts");
-    } else if lowered_repo.contains("orpheus") && !is_mlx {
+    } else if lowered_repo.contains("orpheus") && !is_mlx && !is_onnx_only {
         push_front(&mut candidates, "orpheus-tts");
     } else if (lowered_repo.contains("nari-labs/dia2") || lowered_repo.contains("/dia2-"))
         && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "dia2");
-    } else if (lowered_repo.contains("nari-labs/dia") || lowered_repo.contains("/dia-")) && !is_mlx
+    } else if (lowered_repo.contains("nari-labs/dia") || lowered_repo.contains("/dia-"))
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "dia");
     } else if (lowered_repo.contains("fish-speech")
@@ -487,35 +537,62 @@ pub fn select_driver(
         || lowered_repo.contains("fish-audio-s2")
         || model_type == "fish_qwen3_omni")
         && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "fish-speech");
-    } else if (lowered_repo.contains("cosyvoice") || model_type.contains("cosyvoice")) && !is_mlx {
+    } else if (lowered_repo.contains("cosyvoice") || model_type.contains("cosyvoice"))
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "cosyvoice");
-    } else if (model_type == "moss_tts_nano" || lowered_repo.contains("moss-tts-nano")) && !is_mlx {
+    } else if (model_type == "moss_tts_nano" || lowered_repo.contains("moss-tts-nano"))
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "moss-tts-nano");
-    } else if (model_type == "moss_tts_local" || lowered_repo.contains("moss-tts")) && !is_mlx {
+    } else if (model_type == "moss_tts_local" || lowered_repo.contains("moss-tts"))
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "moss-tts");
     } else if (model_type == "vibevoice_streaming" || lowered_repo.contains("vibevoice-realtime"))
         && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "vibevoice-tts");
-    } else if (model_type == "vibevoice_asr" || lowered_repo.contains("vibevoice-asr")) && !is_mlx {
+    } else if (model_type == "vibevoice_asr" || lowered_repo.contains("vibevoice-asr"))
+        && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "vibevoice-asr");
-    } else if lowered_repo.contains("ace-step") {
+    } else if lowered_repo.contains("ace-step") && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "ace-step");
-    } else if lowered_repo.contains("heartmula") {
+    } else if lowered_repo.contains("heartmula") && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "heartmula");
-    } else if lowered_repo.contains("musicgen") {
+    } else if lowered_repo.contains("musicgen") && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "transformers");
-    } else if lowered_repo.contains("audio-separator")
+    } else if (lowered_repo.contains("audio-separator")
         || lowered_repo.contains("roformer")
-        || lowered_repo.contains("demucs")
+        || lowered_repo.contains("demucs"))
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "audio-separator");
-    } else if lowered_repo.contains("amphion/vevo") || lowered_repo.contains("vevosing") {
+    } else if (lowered_repo.contains("amphion/vevo") || lowered_repo.contains("vevosing"))
+        && !is_gguf_only
+        && !is_onnx_only
+    {
         push_front(&mut candidates, "amphion-vevo");
     } else if (lowered_repo.contains("xtts") || model_type == "xtts" || model_arch == "xtts")
         && !is_mlx
+        && !is_gguf_only
+        && !is_onnx_only
     {
         push_front(&mut candidates, "coqui-tts");
     }
@@ -1041,5 +1118,60 @@ mod tests {
         let cfg = serde_json::json!({"model_type": "libra-tts"});
         let (preferred, _) = super::select_driver("Ekam/Libra-TTS", &files, &tags, &cfg, &hw);
         assert_eq!(preferred, "libra-tts");
+    }
+
+    #[test]
+    fn select_driver_routes_gguf_only_qwen3_to_onnx_gguf_and_preserves_supported_drivers() {
+        let hw = crate::hardware::HardwareProfile {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cuda".to_string(), "cpu".to_string()],
+            preferred_device: "cuda".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 32 * 1024 * 1024 * 1024,
+            available_ram_bytes: 24 * 1024 * 1024 * 1024,
+            vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            recommended_slot_mode: "dual".to_string(),
+        };
+
+        let gguf_files = vec!["qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf".to_string()];
+        let gguf_tags = vec!["gguf".to_string(), "qwen3-tts".to_string(), "tts".to_string()];
+        let empty_cfg = serde_json::json!({});
+
+        let (pref_with_files, _) = super::select_driver(
+            "cstr/qwen3-tts-1.7b-voicedesign-GGUF",
+            &gguf_files,
+            &gguf_tags,
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(pref_with_files, "onnx-gguf");
+
+        let (pref_search_mode, _) = super::select_driver(
+            "cstr/qwen3-tts-1.7b-voicedesign-GGUF",
+            &[],
+            &gguf_tags,
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(pref_search_mode, "onnx-gguf");
+
+        let (pref_official, _) = super::select_driver(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            &["config.json".to_string(), "model.safetensors".to_string()],
+            &["safetensors".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(pref_official, "qwen3-tts");
+
+        let (pref_orpheus, _) = super::select_driver(
+            "unsloth/orpheus-3b-0.1-ft-gguf",
+            &["orpheus-3b-0.1-ft-Q4_K_M.gguf".to_string()],
+            &["gguf".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(pref_orpheus, "orpheus-tts");
     }
 }

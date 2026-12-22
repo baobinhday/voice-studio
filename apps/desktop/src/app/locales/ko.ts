@@ -425,6 +425,7 @@ export const koDict: LocaleDict = {
   compatReasonRequiresCuda: "이 모델은 NVIDIA CUDA GPU가 필요합니다",
   compatReasonUnsupportedOs: "지원하지 않는 운영체제입니다",
   compatReasonNonAudio: "지원하는 TTS/STT 모델이 아닙니다",
+  compatReasonUnsupportedFormat: "지원되지 않는 GGUF/ONNX 형식 — 공식 PyTorch/MLX 또는 추천 모델을 설치하세요",
   capCloning: "목소리 복제",
   capPresetVoices: "기본 내장 음성",
   capFast: "고속",
