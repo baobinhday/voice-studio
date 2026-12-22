@@ -188,6 +188,8 @@ export function classifyErrorCategory(
   }
   if (
     low.includes("worker rpc error (load)") ||
+    low.includes("during 'load'") ||
+    low.includes("worker exited") ||
     low.includes("/load") ||
     low.includes("out of memory") ||
     low.includes("mps backend") ||
@@ -297,7 +299,13 @@ export function buildGitHubIssuePayload(params: {
   desktop: DesktopDiagnostics | null;
   trigger?: ReportTriggerOptions;
   recentErrors: RecentClientError[];
-}): { title: string; fullBody: string; url: string; truncatedForUrl: boolean } {
+}): {
+  title: string;
+  fullBody: string;
+  url: string;
+  fallbackUrl: string;
+  truncatedForUrl: boolean;
+} {
   const { backend, desktop, trigger, recentErrors } = params;
   const appVer = backend?.app_version || desktop?.app_version || APP_VERSION;
   const osName =
@@ -331,6 +339,7 @@ export function buildGitHubIssuePayload(params: {
     : "Unavailable (backend offline)";
   const vramLine = backend?.hardware?.vram_bytes ? fmtGb(backend.hardware.vram_bytes) : "N/A";
   const accels = backend?.hardware?.accelerators?.join(", ") || "N/A";
+  const sidecarPhase = desktop?.sidecar_phase || (backend ? "running" : "offline");
   const runtimes = backend?.runtimes
     ? Object.entries(backend.runtimes)
         .map(([k, v]) => `${k}=${v ? "ok" : "missing"}`)
@@ -341,121 +350,171 @@ export function buildGitHubIssuePayload(params: {
         .map(([slot, info]) => `${slot}: ${info.hf_repo_id} (${info.driver_id})`)
         .join("; ") || "none"
     : "none";
-  const installedList = (backend?.installed_models ?? [])
-    .slice(0, 12)
-    .map((m) => `- \`${m.hf_repo_id}\` (${m.driver_id}, ${m.task_type}, rev \`${(m.revision_sha || "").slice(0, 8)}\`)`)
-    .join("\n");
-  const failedJobsMd = (backend?.failed_jobs ?? [])
-    .slice(0, 5)
-    .map((j) => `- **${j.job_type}** (\`${j.id}\`): ${shortOneLine(j.error_message || "unknown", 280)}`)
-    .join("\n");
-  const clientErrsMd = recentErrors
-    .slice(-5)
-    .reverse()
-    .map(
-      (e) =>
-        `- \`${e.timestamp}\` [${e.source}/${e.category}]${e.endpoint ? ` \`${e.endpoint}\`` : ""}${e.status ? ` (HTTP ${e.status})` : ""}: ${shortOneLine(e.message, 260)}`,
-    )
-    .join("\n");
 
-  const stackText = trigger?.stack
+  const formatInstalledModels = (limit: number) =>
+    (backend?.installed_models ?? [])
+      .slice(0, limit)
+      .map(
+        (m) =>
+          `- \`${m.hf_repo_id}\` (${m.driver_id}, ${m.task_type}, rev \`${(m.revision_sha || "").slice(0, 8)}\`)`,
+      )
+      .join("\n");
+  const formatFailedJobs = (limit: number) =>
+    (backend?.failed_jobs ?? [])
+      .slice(0, limit)
+      .map((j) => `- **${j.job_type}** (\`${j.id}\`): ${shortOneLine(j.error_message || "unknown", 280)}`)
+      .join("\n");
+  const formatClientErrs = (limit: number) =>
+    recentErrors
+      .slice(-limit)
+      .reverse()
+      .map(
+        (e) =>
+          `- \`${e.timestamp}\` [${e.source}/${e.category}]${e.endpoint ? ` \`${e.endpoint}\`` : ""}${e.status ? ` (HTTP ${e.status})` : ""}: ${shortOneLine(e.message, 260)}`,
+      )
+      .join("\n");
+
+  const fullStackText = trigger?.stack
     ? sanitizeDiagnosticText(trigger.stack.slice(0, 1800))
     : recentErrors.find((e) => e.stack)?.stack || "";
-  const logTail = sanitizeDiagnosticText(
+  const fullLogTail = sanitizeDiagnosticText(
     backend?.engine_log_tail || desktop?.engine_log_tail || "",
   ).slice(-3500);
 
-  const compactJson = {
-    app_version: appVer,
-    category,
-    os: osName,
-    arch,
-    accelerators: backend?.hardware?.accelerators ?? [],
-    preferred_device: backend?.hardware?.preferred_device ?? null,
-    sidecar_phase: desktop?.sidecar_phase ?? null,
-    runtimes: backend?.runtimes ?? null,
-    loaded_slots: loadedSlots,
-    error: shortOneLine(primaryErrorMsg, 300),
-    endpoint: effectiveEndpoint ?? null,
-    status: effectiveStatus ?? null,
+  const notice =
+    "\n\n> _(Full logs & details were copied to your clipboard — press Ctrl/Cmd+V here to attach them.)_";
+
+  const buildStructuredBody = (opts: {
+    modelLimit: number;
+    jobLimit: number;
+    clientErrLimit: number;
+    stackLen: number;
+    logLen: number;
+    includeNotice: boolean;
+  }): string => {
+    const installedList = formatInstalledModels(opts.modelLimit);
+    const failedJobsMd = formatFailedJobs(opts.jobLimit);
+    const clientErrsMd = formatClientErrs(opts.clientErrLimit);
+    const stackSnippet = opts.stackLen > 0 ? fullStackText.slice(0, opts.stackLen) : "";
+    const logSnippet = opts.logLen > 0 ? fullLogTail.slice(-opts.logLen) : "";
+
+    const parts = [
+      "### Error Summary",
+      `- **Category:** \`${category}\``,
+      `- **Message:** ${primaryErrorMsg}`,
+      effectiveEndpoint
+        ? `- **Endpoint:** \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}`
+        : "",
+      desktop?.sidecar_last_error ? `- **Sidecar Last Error:** ${desktop.sidecar_last_error}` : "",
+      "",
+      "### Environment",
+      `- **App:** \`v${appVer}\` | **OS:** ${osName} (\`${arch}\`) | **Kernel:** \`${backend?.os_info?.kernel_version || "N/A"}\``,
+      `- **Device:** \`${accels}\` (preferred: \`${backend?.hardware?.preferred_device || "N/A"}\`) | **VRAM:** ${vramLine}`,
+      `- **RAM:** ${ramLine}`,
+      `- **Runtimes:** \`${runtimes}\` | **Sidecar:** \`${sidecarPhase}\``,
+      `- **Loaded:** ${loadedSlots}`,
+      "",
+      "### Installed Models",
+      installedList || "_None or backend offline_",
+      "",
+      failedJobsMd ? `### Recent Failed Jobs\n${failedJobsMd}\n` : "",
+      clientErrsMd ? `### Recent Client Errors\n${clientErrsMd}\n` : "",
+      stackSnippet ? `### Stack Trace\n\`\`\`\n${stackSnippet}\n\`\`\`\n` : "",
+      logSnippet ? `### Engine Log Tail (Sanitized)\n\`\`\`log\n${logSnippet}\n\`\`\`\n` : "",
+      "### What were you doing when this happened?",
+      "_(Optional: briefly describe the steps to reproduce)_",
+    ].filter((line) => line !== "");
+
+    return parts.join("\n") + (opts.includeNotice ? notice : "");
   };
 
-  const fullBodyParts = [
-    "### Error Summary",
-    `- **Category:** \`${category}\``,
-    `- **Message:** ${primaryErrorMsg}`,
-    effectiveEndpoint ? `- **Endpoint:** \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}` : "",
-    desktop?.sidecar_last_error ? `- **Sidecar Last Error:** ${desktop.sidecar_last_error}` : "",
-    "",
-    "### Environment",
-    "| Field | Value |",
-    "| :--- | :--- |",
-    `| App Version | \`${appVer}\` |`,
-    `| OS | ${osName} (\`${arch}\`) |`,
-    `| Kernel | \`${backend?.os_info?.kernel_version || "N/A"}\` |`,
-    `| Accelerators | \`${accels}\` (preferred: \`${backend?.hardware?.preferred_device || "N/A"}\`) |`,
-    `| RAM | ${ramLine} |`,
-    `| VRAM | ${vramLine} |`,
-    `| Runtimes | \`${runtimes}\` |`,
-    `| Sidecar Phase | \`${desktop?.sidecar_phase || (backend ? "running" : "offline")}\` |`,
-    `| Loaded Slots | ${loadedSlots} |`,
-    "",
-    "### Installed Models",
-    installedList || "_None or backend offline_",
-    "",
-    failedJobsMd ? `### Recent Failed Jobs\n${failedJobsMd}\n` : "",
-    clientErrsMd ? `### Recent Client Errors\n${clientErrsMd}\n` : "",
-    stackText ? `### Stack Trace\n\`\`\`\n${stackText}\n\`\`\`\n` : "",
-    logTail ? `### Engine Log Tail (Sanitized)\n\`\`\`log\n${logTail}\n\`\`\`\n` : "",
-    "<details><summary>Structured JSON (for AI triage)</summary>",
-    "",
-    "```json",
-    JSON.stringify(compactJson, null, 2),
-    "```",
-    "</details>",
-    "",
-    "### What were you doing when this happened?",
-    "_(Optional: briefly describe the steps to reproduce)_",
-  ].filter((line) => line !== "");
+  const fullBody = buildStructuredBody({
+    modelLimit: 12,
+    jobLimit: 5,
+    clientErrLimit: 5,
+    stackLen: fullStackText.length,
+    logLen: fullLogTail.length,
+    includeNotice: false,
+  });
 
-  const fullBody = fullBodyParts.join("\n");
   const isWin = isWindowsHost(backend, desktop);
-  const maxUrlLen = isWin ? 1900 : 6500;
+  const maxUrlLen = isWin ? 5800 : 6500;
+  const fallbackMaxLen = 1900;
   const labelParam = labels.map((l) => encodeURIComponent(l)).join(",");
 
   const buildUrl = (bodyText: string) =>
     `${GITHUB_ISSUES_NEW_URL}?labels=${labelParam}&title=${encodeURIComponent(title)}&body=${encodeURIComponent(bodyText)}`;
 
+  const modelBasenames = (backend?.installed_models ?? [])
+    .slice(0, 4)
+    .map((m) => (m.hf_repo_id || "").split("/").pop() || m.hf_repo_id)
+    .filter(Boolean)
+    .join(", ");
+  const latestFailedJob = backend?.failed_jobs?.[0];
+  const latestFailedText =
+    latestFailedJob?.error_message &&
+    shortOneLine(latestFailedJob.error_message, 120) !== shortOneLine(primaryErrorMsg, 120)
+      ? `${latestFailedJob.job_type}: ${shortOneLine(latestFailedJob.error_message, 120)}`
+      : null;
+
+  const compactBody = [
+    `### Error (${category})`,
+    shortOneLine(primaryErrorMsg, isWin ? 260 : 700),
+    effectiveEndpoint
+      ? `Endpoint: \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}`
+      : null,
+    "",
+    "### Environment",
+    `- App: \`v${appVer}\` | OS: ${osName} (\`${arch}\`)`,
+    `- Device: \`${accels}\` | RAM: ${ramLine}`,
+    `- Runtimes: \`${runtimes}\` | Sidecar: \`${sidecarPhase}\``,
+    `- Loaded: ${loadedSlots}`,
+    modelBasenames ? `- Models: ${modelBasenames}` : null,
+    latestFailedText ? `- Failed: ${latestFailedText}` : null,
+    notice,
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+
+  let fallbackUrl = buildUrl(compactBody);
+  if (fallbackUrl.length > fallbackMaxLen) {
+    const tinyModels = modelBasenames ? ` | Models: ${modelBasenames}` : "";
+    const tinyBody = `App v${appVer} | ${osName} (${arch})${tinyModels}\nError: ${shortOneLine(primaryErrorMsg, 220)}${notice}`;
+    fallbackUrl = buildUrl(tinyBody);
+  }
+
   let url = buildUrl(fullBody);
   let truncatedForUrl = false;
   if (url.length > maxUrlLen) {
     truncatedForUrl = true;
-    const notice =
-      "\n\n> _(Full logs & details were copied to your clipboard — press Ctrl/Cmd+V here to attach them.)_";
-    const compactBody = [
-      `### Error (${category})`,
-      shortOneLine(primaryErrorMsg, isWin ? 260 : 700),
-      effectiveEndpoint
-        ? `Endpoint: \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}`
-        : null,
-      "",
-      "### Environment",
-      `- App: \`v${appVer}\` | OS: ${osName} (\`${arch}\`)`,
-      `- Device: \`${accels}\` | RAM: ${ramLine}`,
-      `- Runtimes: \`${runtimes}\` | Sidecar: \`${desktop?.sidecar_phase || (backend ? "running" : "offline")}\``,
-      `- Loaded: ${loadedSlots}`,
-      notice,
-    ]
-      .filter((line): line is string => line !== null)
-      .join("\n");
-    url = buildUrl(compactBody);
-    if (url.length > maxUrlLen) {
-      const tinyBody = `App v${appVer} | ${osName} (${arch})\nError: ${shortOneLine(primaryErrorMsg, 220)}${notice}`;
-      url = buildUrl(tinyBody);
+    const candidates: Array<{ stackLen: number; logLen: number }> = [
+      { stackLen: 900, logLen: 1800 },
+      { stackLen: 900, logLen: 1000 },
+      { stackLen: 900, logLen: 500 },
+      { stackLen: 900, logLen: 0 },
+      { stackLen: 400, logLen: 0 },
+      { stackLen: 0, logLen: 0 },
+    ];
+    let fitted: string | null = null;
+    for (const c of candidates) {
+      const candidateBody = buildStructuredBody({
+        modelLimit: 8,
+        jobLimit: 3,
+        clientErrLimit: 3,
+        stackLen: Math.min(c.stackLen, fullStackText.length),
+        logLen: Math.min(c.logLen, fullLogTail.length),
+        includeNotice: true,
+      });
+      const candidateUrl = buildUrl(candidateBody);
+      if (candidateUrl.length <= maxUrlLen) {
+        fitted = candidateUrl;
+        break;
+      }
     }
+    url = fitted ?? fallbackUrl;
   }
 
-  return { title, fullBody, url, truncatedForUrl };
+  return { title, fullBody, url, fallbackUrl, truncatedForUrl };
 }
 
 let rawToastDanger: typeof toast.danger | null = null;
@@ -467,7 +526,7 @@ export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promi
     fetchDesktopDiagnostics(),
   ]);
   const recentErrors = useDiagnosticsStore.getState().errors;
-  const { fullBody, url, truncatedForUrl } = buildGitHubIssuePayload({
+  const { fullBody, url, fallbackUrl, truncatedForUrl } = buildGitHubIssuePayload({
     backend,
     desktop,
     trigger,
@@ -485,10 +544,20 @@ export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promi
   }
 
   try {
-    await openExternalUrl(url);
+    let usedFallback = false;
+    try {
+      await openExternalUrl(url);
+    } catch (openErr) {
+      if (fallbackUrl !== url) {
+        await openExternalUrl(fallbackUrl);
+        usedFallback = true;
+      } else {
+        throw openErr;
+      }
+    }
     useDiagnosticsStore.getState().markReported();
     toast.success(
-      truncatedForUrl && copied
+      (truncatedForUrl || usedFallback) && copied
         ? translate("reportIssueOpenedCopiedToast")
         : translate("reportIssueOpenedToast"),
       { timeout: 6000 },

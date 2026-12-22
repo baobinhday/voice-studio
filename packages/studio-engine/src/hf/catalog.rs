@@ -777,6 +777,7 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
             "tokenizer_config.json",
             "special_tokens_map.json",
             "preprocessor_config.json",
+            "processor_config.json",
             "generation_config.json",
             "*.py",
             "README.md",

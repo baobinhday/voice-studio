@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib.util
 import inspect
 import wave
 from pathlib import Path
@@ -59,6 +60,40 @@ def _extract_waveform(output: Any) -> Any:
     return output
 
 
+def _is_arktts_processor(proc: Any) -> bool:
+    return type(proc).__name__ == "ArkttsProcessor" or hasattr(proc, "_prompt_segments")
+
+
+def _load_arktts_processor(model_dir: str) -> Any:
+    from transformers import AutoProcessor  # type: ignore[import-not-found]
+
+    auto_err: Exception | None = None
+    try:
+        proc = AutoProcessor.from_pretrained(model_dir, trust_remote_code=True)
+        if _is_arktts_processor(proc):
+            return proc
+    except Exception as exc:
+        auto_err = exc
+
+    proc_file = Path(model_dir) / "processing_arktts.py"
+    if proc_file.is_file():
+        spec = importlib.util.spec_from_file_location("voice_studio_processing_arktts", proc_file)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Failed to load ArkttsProcessor module from {proc_file}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        processor_cls = getattr(module, "ArkttsProcessor", None)
+        if processor_cls is not None:
+            return processor_cls.from_pretrained(model_dir, trust_remote_code=True)
+
+    detail = f": {auto_err}" if auto_err is not None else ""
+    raise RuntimeError(
+        "Audio8-TTS processor (ArkttsProcessor) could not be loaded because "
+        "'processor_config.json' or 'processing_arktts.py' is missing. "
+        f"Please re-download Edge0/Audio8-TTS-Realistic-Air{detail}"
+    )
+
+
 class Adapter(BaseTTSAdapter):
     """Adapter for Edge0/Audio8-TTS-Realistic-Air (23 languages incl. Vietnamese, 44.1kHz)."""
 
@@ -77,7 +112,7 @@ class Adapter(BaseTTSAdapter):
             )
 
         import torch  # type: ignore[import-not-found]
-        from transformers import AutoModel, AutoProcessor  # type: ignore[import-not-found]
+        from transformers import AutoModel  # type: ignore[import-not-found]
 
         if device == "cuda" and torch.cuda.is_available():
             target_dev = "cuda"
@@ -89,7 +124,7 @@ class Adapter(BaseTTSAdapter):
             target_dev = "cpu"
             dtype = torch.float32
 
-        self._processor = AutoProcessor.from_pretrained(model_dir, trust_remote_code=True)
+        self._processor = _load_arktts_processor(model_dir)
         try:
             self._model = AutoModel.from_pretrained(
                 model_dir,
@@ -112,7 +147,12 @@ class Adapter(BaseTTSAdapter):
                 raise
 
         cfg = getattr(self._model, "config", None)
-        sr = getattr(cfg, "sample_rate", None) or getattr(cfg, "audio_sample_rate", None)
+        sr = (
+            getattr(cfg, "codec_sample_rate", None)
+            or getattr(cfg, "sample_rate", None)
+            or getattr(cfg, "audio_sample_rate", None)
+            or getattr(self._processor, "audio_sampling_rate", None)
+        )
         if sr:
             self._sample_rate = int(sr)
 
@@ -128,8 +168,14 @@ class Adapter(BaseTTSAdapter):
             "return_tensors": "pt",
         }
         if req.voice_sample_path:
+            ref_text = (req.reference_text or "").strip()
+            if not ref_text:
+                raise RuntimeError(
+                    "Audio8-TTS voice cloning requires a reference transcript matching the reference audio. "
+                    "Please add a transcript to the voice sample or use the default voice."
+                )
             proc_kwargs["reference_audio"] = [req.voice_sample_path]
-            proc_kwargs["reference_text"] = [req.reference_text or ""]
+            proc_kwargs["reference_text"] = [ref_text]
 
         inputs = self._processor(**_filter_kwargs(self._processor, proc_kwargs))
         if hasattr(inputs, "items"):
@@ -155,7 +201,11 @@ class Adapter(BaseTTSAdapter):
         try:
             with torch.inference_mode():
                 output = self._model.generate(**gen_kwargs)
-            wf = _extract_waveform(output)
+                if hasattr(self._model, "decode_audio") and getattr(output, "codes", None) is not None:
+                    waveforms, waveform_lengths = self._model.decode_audio(output.codes)
+                    wf = waveforms[0, : int(waveform_lengths[0])]
+                else:
+                    wf = _extract_waveform(output)
             if hasattr(wf, "detach"):
                 wf = wf.detach().float().cpu().numpy()
             arr = np.asarray(wf, dtype=np.float32).squeeze()

@@ -401,22 +401,66 @@ async fn collect_desktop_diagnostics(
     }))
 }
 
+#[cfg(target_os = "windows")]
+fn open_url_windows(url: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::iter::once;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let verb: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(once(0))
+        .collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(url)
+        .encode_wide()
+        .chain(once(0))
+        .collect();
+
+    // SAFETY: `verb` and `target` are NUL-terminated UTF-16 buffers that stay alive across the
+    // `ShellExecuteW` call, and all optional pointers are null.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc <= 32 {
+        return Err(format!("ShellExecuteW failed with code {rc}"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !is_safe_external_url(trimmed) {
         return Err("Only valid http(s) URLs can be opened".to_string());
     }
+    #[cfg(target_os = "windows")]
+    {
+        return open_url_windows(trimmed);
+    }
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = std::process::Command::new("open");
         c.arg(trimmed);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", trimmed]);
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -425,6 +469,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         c.arg(trimmed);
         c
     };
+    #[cfg(not(target_os = "windows"))]
     cmd.spawn()
         .map(|_| ())
         .map_err(|err| format!("failed to open url: {err}"))
