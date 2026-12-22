@@ -10,8 +10,9 @@
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-4f5ee8?style=flat-square" alt="Apache 2.0 License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows_%7C_Linux-181c26?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Desktop-Tauri_v2_+_Rust-f97316?style=flat-square" alt="Tauri v2 + Rust" />
-    <img src="https://img.shields.io/badge/Engine-FastAPI_+_uv-10b981?style=flat-square" alt="FastAPI + uv" />
+    <img src="https://img.shields.io/badge/Engine-Rust_+_Native_Workers_+_uv-10b981?style=flat-square" alt="Rust Engine + Native Workers + uv" />
     <img src="https://img.shields.io/badge/API-OpenAI_Compatible_+_MCP-6366f1?style=flat-square" alt="OpenAI API & MCP" />
+    <a href="https://t.me/+cnKrptqQetg1NTY1"><img src="https://img.shields.io/badge/Telegram-Support_Group-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram Support Group" /></a>
     <a href="https://github.com/nasa8x/voice-studio/releases"><img src="https://img.shields.io/github/v/release/nasa8x/voice-studio?style=flat-square&color=0ea5e9" alt="Latest Release" /></a>
   </p>
 
@@ -39,15 +40,15 @@
 
 Cloud AI voice platforms charge recurring monthly fees, enforce strict character quotas, and upload your private recordings, scripts, and client videos to external servers. Traditional open-source Python WebUIs, on the other hand, lock you into fragile dependency conflicts and give you a bare-bones form instead of a production workstation.
 
-**Voice Studio Pro Max** replaces both. Built with a native **Tauri v2 + Rust** shell, a crisp **React 19 + HeroUI** studio interface, and an isolated **`uv`-managed Python AI engine**, it runs **100% locally** on Apple Silicon (`MLX`/`MPS`), NVIDIA (`CUDA`), AMD (`ROCm`), and modern CPUs (`GGUF`/`ONNX`) — with zero subscriptions, zero character limits, and complete privacy.
+**Voice Studio Pro Max** replaces both. Built with a native **Tauri v2 + Rust** shell, a crisp **React 19 + HeroUI** studio interface (7 languages: `EN`, `VI`, `ZH`, `JA`, `KO`, `FR`, `ES`), a **Rust `studio-engine` orchestrator** with **Native Rust Workers** (`vs-worker-onnx`, `vs-worker-gguf`, `vs-worker-whisper`), and isolated **`uv`-managed Python workers** for PyTorch/MLX models, it runs **100% locally** on Apple Silicon (`MLX`/`MPS`), NVIDIA (`CUDA`), AMD (`ROCm`), and modern CPUs (`ONNX`/`GGUF`) — with zero subscriptions, zero character limits, and complete privacy.
 
 | Capability | **Voice Studio Pro Max** | Cloud Voice SaaS (ElevenLabs, etc.) | Traditional Python WebUIs |
 | :--- | :--- | :--- | :--- |
 | **Pricing & Quotas** | **100% Free & Unlimited** (Apache-2.0) | Monthly subscriptions + character caps | Free, often abandoned or fragmented |
 | **Privacy & Ownership** | **100% Local-First** — audio never leaves your device | Uploads voice samples & scripts to cloud | Local, rarely hardened for LAN/API |
-| **Model Freedom** | **Any Hugging Face TTS/STT model** + custom adapters | Locked to vendor proprietary models | Usually hardcoded to 1 model |
-| **Dependency Isolation** | **Per-driver isolated `uv` virtual environments** | N/A | Frequent `torch`/CUDA breakage |
-| **End-to-End Studio** | TTS, Clone, Design, STT, Dubbing, Dialogue, M4B, DAW | TTS + basic dubbing (extra cost) | Single-prompt WAV output only |
+| **Model Freedom** | **Any Hugging Face TTS/STT/Music model** + custom adapters | Locked to vendor proprietary models | Usually hardcoded to 1 model |
+| **Execution Engine** | **Native Rust ONNX/GGUF/Whisper workers** + isolated `uv` venvs | N/A | Heavy Python runtime & `torch`/CUDA breakage |
+| **End-to-End Studio** | TTS, Clone, Design, STT, Dubbing, Dialogue, M4B, Music, DAW | TTS + basic dubbing (extra cost) | Single-prompt WAV output only |
 | **AI Agent & SDK Ready** | **Drop-in OpenAI `/v1/*` API + Streamable HTTP & `stdio` MCP** | Proprietary SDKs + API billing | Rare or non-standard |
 | **Desktop Footprint** | Native **Tauri v2 + Rust** OS integration & Global Dictation | Browser tab only | Terminal + local web tab |
 
@@ -55,8 +56,8 @@ Cloud AI voice platforms charge recurring monthly fees, enforce strict character
 
 ## Feature Showcase
 
-### 1. Studio Text-to-Speech (Smart Long-Form Synthesis)
-Write a single line or a 10,000-word script without worrying about RAM spikes or voice drift. Voice Studio Pro Max splits long text cleanly at sentence and clause boundaries, enforces consistent timbre via automatic voice anchoring, lets you tune **Speed**, **Sentence Pause**, and **Line-Break Pause**, and supports canonical expression tags (`[pause 0.5s]`, `[pause 1.0s]`, `[laugh]`, `[sigh]`, `[clear throat]`) automatically translated to each model's native format — with live chunk progress, mid-run cancellation, and instant docked playback.
+### 1. Studio Text-to-Speech (Smart Long-Form Synthesis & Expression Tags)
+Write a single line or a 10,000-word script without worrying about RAM spikes or voice drift. Voice Studio Pro Max uses **sentence-preserving balanced chunking** with seamless crossfade stitching, enforces consistent timbre via automatic voice anchoring, lets you tune **Speed**, **Sentence Pause**, and **Line-Break Pause**, and supports **19 canonical Sound & Delivery expression tags** (`[laugh]`, `[chuckle]`, `[gasp]`, `[cough]`, `[sigh]`, `[groan]`, `[sniff]`, `[shush]`, `[clear throat]`, `[angry]`, `[crying]`, `[dramatic]`, `[fear]`, `[happy]`, `[narration]`, `[sarcastic]`, `[surprised]`, `[whispering]`, `[advertisement]`) plus `[pause Xs]` — automatically translated to each model's native syntax, with live chunk progress, mid-run cancellation, and instant docked playback.
 
 ### 2. Zero-Shot Voice Cloning (File, Mic & System Audio Loopback)
 Clone any voice in seconds from an uploaded audio/video file, live microphone recording, or **OS-native System Audio Loopback** (`ScreenCaptureKit` on macOS, `WASAPI` on Windows, `PipeWire` on Linux). Dial in the cleanest 3–15s clip with the interactive **waveform trimmer**, toggle automatic noise reduction & silence trimming, auto-transcribe the reference line, tag rich profile attributes (**Gender**, **6 Age Tiers**, **Timbre**, **10 Styles**), and confirm usage rights before saving.
@@ -103,7 +104,9 @@ Layer generated voiceovers, dialogue stems, and background music on a responsive
 </p>
 
 ### 8. Universal Hugging Face Model Hub & Smart Dual-Slot Pool
-Browse a curated, **hardware-scored catalog** tailored automatically to your OS, GPU/MLX accelerators, and system RAM — or search **any compatible TTS/STT repository on Hugging Face**. Every driver runs inside its own **isolated `uv` virtual environment**, and the **Smart Dual-Slot LRU Pool** keeps your active TTS + STT models warm in memory while automatically stepping down to Single-Slot mode on `<16 GB` systems.
+Browse a curated, **hardware-scored catalog** organized into **grouped multi-variant model families** (e.g., *VieNeu-TTS*, *Qwen3-TTS*, *Chatterbox*, *Dia & Dia2*, *Fish Audio*, *Orpheus*, *Whisper*) with **Native Rust** badges and an **Emotions filter** — or search **any compatible TTS/STT/Music repository on Hugging Face**. Native ONNX/GGUF/Whisper models run directly via compiled Rust workers with zero Python/`uv` overhead; Python/MLX models run in isolated `uv` virtual environments. Deleting a model safely frees its physical weights and unused driver venv, while the **Smart Dual-Slot LRU Pool** keeps active models warm and automatically steps down to Single-Slot mode on `<16 GB` systems. Built-in **1-click AI-ready GitHub bug reporting** (with sanitized logs & offline fallback) appears on the navbar only when an error occurs.
+
+Also included: **Music Studio** for local lyrics-conditioned song generation (**ACE-Step 1.5**, **HeartMuLa 3B**, **MusicGen**), vocal/instrumental stem separation (**Audio Separator**), and singing/speech voice conversion (**Amphion Vevo 1.5**).
 
 <p align="center">
   <img src="docs/screenshots/models-dark.png" alt="Universal Hugging Face Model Hub" width="100%" />
@@ -124,21 +127,46 @@ Voice Studio Pro Max includes curated, hardware-aware presets alongside universa
 
 ### Curated Models (One-Click Install)
 
+#### Text-to-Speech (TTS)
+
+| Model | Highlight Capabilities | Emotions / Tags | Driver / Runtime | Est. RAM |
+| :--- | :--- | :--- | :--- | :--- |
+| **VieNeu-TTS** *(v3 Turbo ONNX, 0.3B Q4 GGUF, Studio)* | ⚡ **Native Rust** (`v3 Turbo` & `0.3B Q4`), **Vietnamese 3-region** + EN, presets & cloning | `[laugh]`, `[sigh]`, `[clear throat]` | `vieneu-tts` (`vs-worker-onnx` / `vs-worker-gguf`) | ~0.9–3.2 GB |
+| **Supertonic 3 · ONNX** *(`Supertone/supertonic-3`)* | ⚡ **Native Rust**, **31 languages (incl. VI)**, 44.1 kHz, ~383 MB disk, 10 presets (`F1–F5`, `M1–M5`) | `<laugh>`, `<sigh>`, `<breath>` | `supertonic` (`vs-worker-onnx` + Python fallback) | ~0.9 GB |
+| **ZeroTTS** *(`zeroweight-ai/ZeroTTS`)* | ⚡ **Native Rust**, **48 kHz VI** & code-switched EN, pure ONNX CPU (no PyTorch) | — | `zerotts` (`vs-worker-onnx`) | ~1.6 GB |
+| **Kokoro 82M** *(ONNX ~115 MB, MLX, PyTorch)* | ⚡ **Native Rust** (`ONNX`), ultra-fast EN/JA/ZH/ES/FR with rich built-in presets | — | `kokoro` (`vs-worker-onnx`) / `mlx-audio` | ~0.4–1.1 GB |
+| **OmniVoice 0.6B** *(MLX 8-bit / PyTorch)* | **600+ languages**, zero-shot voice cloning & structured Voice Design | `[laugh]`, `[sigh]`, `[whispering]` | `mlx-audio` / `omnivoice` | ~1.6–2.6 GB |
+| **VoxCPM2 2B** *(MLX 4-bit / PyTorch)* | **48 kHz studio audio**, 30 languages (incl. VI), cloning & Voice Design | — | `mlx-audio` / `voxcpm` | ~3.6–6.2 GB |
+| **Audio8 TTS · Realistic Air** *(Apache 2.0)* | 0.6B, **23 languages (incl. VI)**, 44.1 kHz zero-shot cloning (`trust_remote_code` gate) | — | `audio8-tts` | ~2.5 GB |
+| **Qwen3-TTS** *(0.6B & 1.7B: CustomVoice, Base, VoiceDesign)* | 9 preset speakers, 3s multilingual cloning, prompt Voice Design | Delivery `instruct` & Emotion/Tone (`1.7B`) | `qwen3-tts` | ~3.2–6.5 GB |
+| **Chatterbox** *(Turbo ONNX Q8 ~1.05 GB, Turbo 350M, Flash 500M, Multilingual 500M)* | Zero-shot cloning, Block-Diffusion MLX/CUDA (`Flash`), pure ONNX (`Turbo ONNX Q8`) | 9 sound tags on Turbo/ONNX (`[laugh]`..`[clear throat]`); 6 Emotion & Tone presets on Multilingual | `chatterbox-onnx` / `chatterbox` / `chatterbox-flash` | ~2.3–5.0 GB |
+| **Orpheus 3B** *(MLX 4-bit / GGUF Q4_K_M + SNAC)* | 8 English conversational voices (`tara`..`zoe`), cross-platform without `vLLM` | 8 emotive tags (`<laugh>`, `<chuckle>`, `<sigh>`, `<cough>`, `<sniffle>`, `<groan>`, `<yawn>`, `<gasp>`) | `mlx-audio` / `orpheus-tts` | ~2.8–3.0 GB |
+| **Dia 1.6B & Dia2 (1B / 2B)** *(PyTorch / MLX)* | **2-speaker English dialogue (`[S1]`/`[S2]`)** & audio-prompt cloning (CUDA recommended for Dia2) | `(laughs)`, `(chuckles)`, `(coughs)`, `(sighs)`, `(gasps)`, `(groans)`, `(clears throat)` | `mlx-audio` / `dia` / `dia2` | ~6.0–9.5 GB |
+| **Fish Audio** *(S2 Pro 4.6B / MLX 8-bit, OpenAudio S1 Mini)* | **80+ languages incl. VI** (`S2 Pro`), cloning *(Non-Commercial Research License)* | Inline `[tag]` (`S2 Pro`) / `(tag)` (`S1`) sounds & delivery | `mlx-audio` / `fish-speech` | ~3.4–12 GB |
+| **CosyVoice 2 (0.5B)** | Low-latency cross-lingual cloning & `instruct` control | `<laughter>`, `<gasp>`, `<cough>`, `<sigh>` & delivery | `cosyvoice` | ~3.0 GB |
+| **F5-TTS** *(ViVoice VI 6000h & SWivid Base)* | Zero-shot prosody cloning (VI/EN/ZH) *(ViVoice: CC-BY-NC-SA)* | — | `f5-tts` | ~2.8 GB |
+| **LuxTTS** *(`YatharthS/LuxTTS`)* | Ultra-fast 48 kHz CPU-friendly English zero-shot cloning (ZipVoice distilled) | — | `luxtts` | ~1.8 GB |
+| **Coqui XTTS-v2 & viXTTS** *(CPML Non-Commercial)* | 17–18 languages (incl. VI), built-in speakers & 6s zero-shot cloning | — | `coqui-tts` | ~3.2 GB |
+
+#### Speech-to-Text (STT)
+
+| Model | Highlight Capabilities | Driver / Runtime | Est. RAM |
+| :--- | :--- | :--- | :--- |
+| **Whisper Large v3 Turbo · GGML** *(`ggerganov/whisper.cpp`)* | ⚡ **Native Rust**, instant `mmap` load (~548 MB disk), ideal for Global Dictation | `faster-whisper` (`vs-worker-whisper`) | ~1.2 GB |
+| **Whisper Large v3 Turbo** *(MLX / Transformers)* | High-speed 99-language transcription & English translation | `mlx-audio` / `transformers` | ~3.0 GB |
+| **Faster-Whisper** *(Large v3 / Small)* | High-precision long-form transcription, subtitles & dictation | `faster-whisper` | ~1.2–4.9 GB |
+
+#### Music, Stem Separation & Voice Conversion
+
 | Model | Task | Highlight Capabilities | Driver / Runtime | Est. RAM |
 | :--- | :--- | :--- | :--- | :--- |
-| **OmniVoice 0.6B** *(MLX / PyTorch)* | TTS | **600+ languages**, zero-shot voice cloning, Voice Design | `mlx-audio` / `omnivoice` | ~1.6–2.6 GB |
-| **VoxCPM2 2B** *(MLX 4-bit / PyTorch)* | TTS | **48kHz studio audio**, 30 languages, cloning & Voice Design | `mlx-audio` / `voxcpm` | ~3.6–6.2 GB |
-| **Qwen3-TTS** *(CustomVoice / VoiceDesign)* | TTS | Multilingual cloning, persona prompt design, preset speakers | `qwen3-tts` / `mlx-audio` | ~6.5 GB |
-| **VieNeu-TTS** *(v3 Turbo / Studio / 0.3B Q4 GGUF)* | TTS | Flagship **Vietnamese 3-region** + English, 25+ presets, fast CPU GGUF | `vieneu-tts` / `onnx-gguf` | ~0.7–2.2 GB |
-| **ZeroTTS** *(48kHz Fast CPU ONNX)* | TTS | Ultra-fast **48kHz Vietnamese** & code-switched English, pure ONNX CPU (no PyTorch) | `zerotts` | ~1.6 GB |
-| **Kokoro 82M** *(MLX / PyTorch)* | TTS | Ultra-fast lightweight multilingual synthesis with rich presets | `mlx-audio` / `kokoro` | ~0.5–0.9 GB |
-| **ResembleAI Chatterbox** | TTS | Expressive English cloning with `[laugh]`, `[sigh]`, `[cough]` | `chatterbox` | ~3.2 GB |
-| **OpenAudio S1 Mini (Fish Speech)** | TTS | Expressive cloning with inline emotion cues | `fish-speech` | ~3.0 GB |
-| **CosyVoice 2 (0.5B)** & **F5-TTS** *(SWivid & ViVoice VI 6000h)* | TTS | Cross-lingual & Vietnamese 6,000h zero-shot voice cloning | `cosyvoice` / `f5-tts` | ~2.4–3.0 GB |
-| **Coqui XTTS-v2** & **viXTTS** *(CPML Non-Commercial)* | TTS | 17–18 languages (incl. Vietnamese), 58 built-in speakers & 6s zero-shot cloning | `coqui-tts` | ~3.2 GB |
-| **Whisper Large v3 Turbo** *(MLX / HF)* & **Faster-Whisper** | STT | High-speed 99-language transcription & English translation | `mlx-audio` / `faster-whisper` | ~1.2–3.0 GB |
+| **ACE-Step 1.5** | Music | Full-song local generation with lyrics, style tags, cover & repaint | `ace-step` | ~8.0 GB |
+| **HeartMuLa 3B** | Music | Expressive lyrics-conditioned local music synthesis | `heartmula` | ~6.5 GB |
+| **MusicGen Small** | Music | Fast instrumental background music generation | `transformers` | ~2.2 GB |
+| **Audio Separator** | Stem | Vocal/instrumental & multi-stem separation (RoFormer / Demucs) | `audio-separator` | ~2.0 GB |
+| **Amphion Vevo 1.5** | SVC | Singing & speech voice conversion | `amphion-vevo` | ~4.5 GB |
 
-> Plus **any compatible TTS/STT model on Hugging Face**: use the search bar in **Models** to inspect architecture compatibility, security (`trust_remote_code` / pickle scan), and RAM fit before downloading.
+> Plus **any compatible TTS/STT/Music model on Hugging Face**: use the search bar in **Models** to inspect architecture compatibility, security (`trust_remote_code` / pickle scan), and RAM fit before downloading.
 
 ### Hardware Acceleration & System Requirements
 
@@ -159,7 +187,7 @@ Required runtime tools for source builds & post-processing: **`FFmpeg`** (for au
    - **macOS (Apple Silicon):** `.dmg`
    - **Windows:** `.msi` / `.exe`
    - **Linux:** `.AppImage` / `.deb`
-2. Launch **Voice Studio Pro Max** — the Tauri desktop shell automatically manages the local Python engine sidecar (`127.0.0.1:6868` by default) and provisions isolated driver environments on demand.
+2. Launch **Voice Studio Pro Max** — the Tauri desktop shell automatically starts the local Rust `studio-engine` sidecar (`127.0.0.1:6868` by default), runs compatible models on Native Rust workers (`vs-worker-onnx`, `vs-worker-gguf`, `vs-worker-whisper`), and provisions isolated `uv` Python environments on demand.
 
 ### Option B: Run or Build from Source (Developers)
 
@@ -190,13 +218,13 @@ npm run dev:desktop
 **Verification & Build Commands:**
 
 ```bash
-npm run test:engine        # Run Python engine pytest suite
-npm run lint:engine        # Run Ruff linter on services/engine
-npm run build:desktop      # Type-check & build React frontend
-npm run check:rust         # Check Tauri Rust crate
-npm run check:mcp-bridge   # Test Rust stdio MCP bridge
-npm run build:release      # Build production Tauri desktop bundle
-npm run build:mcp          # Build release voice-studio-mcp CLI binary
+cargo test --manifest-path packages/studio-engine/Cargo.toml     # Test Rust studio-engine orchestrator
+cargo test --manifest-path packages/native-worker/Cargo.toml     # Test Native Rust ONNX/GGUF/Whisper workers
+npm run build:desktop                                            # Type-check & build React frontend
+npm run check:rust                                               # Check Tauri Rust crate
+npm run check:mcp-bridge                                         # Test Rust stdio MCP bridge
+npm run build:release                                            # Build production Tauri desktop bundle
+npm run build:mcp                                                # Build release voice-studio-mcp CLI binary
 ```
 
 ---
@@ -364,7 +392,7 @@ Or via `stdio` using the built `voice-studio-mcp` binary:
 }
 ```
 
-**Available MCP Tools:** `list_models`, `inspect_hf_model`, `install_hf_model`, `list_voices`, `clone_voice`, `speak_text`, `transcribe_audio`, `render_dialogue`, `dub_srt`, `export_audiobook`, `get_job_status`, `get_system_status`.
+**Available MCP Tools:** `list_models`, `inspect_hf_model`, `install_hf_model`, `list_voices`, `get_voice` *(returns per-voice `supported_tags`, `expression_support`, `delivery_instructions` & compatible models)*, `clone_voice`, `speak_text`, `transcribe_audio`, `render_dialogue`, `dub_srt`, `export_audiobook`, `get_job_status`, `get_system_status`.
 
 ---
 
@@ -375,18 +403,18 @@ Voice Studio Pro Max enforces a **strict 3-tier boundary** so OS integration sta
 ```text
 voice-studio/
 ├── apps/desktop/                 # Tauri v2 (Rust OS I/O) + React 19 / TypeScript / HeroUI v3 UI
-│   ├── src-tauri/                # Global hotkeys, Dictation auto-paste, Audio Loopback, uv sidecar, Tray
-│   └── src/                      # Studio UI, Web Audio API timeline preview, bilingual i18n (EN/VI)
-├── services/engine/              # Python 3.11+ FastAPI Orchestrator (managed via uv)
-│   ├── app/                      # Dual-Slot LRU Pool, Priority Queue, SQLite WAL, HF Hub, API & MCP
-│   └── drivers/                  # Built-in adapters (mlx-audio, omnivoice, voxcpm, qwen3-tts, vieneu-tts, etc.)
+│   ├── src-tauri/                # Global hotkeys, Dictation auto-paste, Audio Loopback, sidecar, Tray
+│   └── src/                      # Studio UI, Web Audio API timeline preview, 7-language i18n
+├── packages/studio-engine/       # Rust Axum Orchestrator (Dual-Slot LRU, Priority Queue, SQLite WAL, HF Hub, API & MCP)
+├── packages/native-worker/       # Native Rust Workers: vs-worker-onnx, vs-worker-gguf, vs-worker-whisper
+├── services/engine/drivers/      # Isolated uv Python driver adapters (mlx-audio, audio8-tts, fish-speech, orpheus-tts, dia, dia2, etc.)
 ├── packages/adapter-sdk/         # voice-studio-sdk: plugin manifest + JSON-RPC 2.0 isolated worker runner
 └── packages/mcp-bridge/          # Thin Rust stdio-to-HTTP MCP proxy with headless auto-wake
 ```
 
-- **Rust Shell (`src-tauri`):** Exclusively handles native OS tasks (global hotkeys, dictation paste, Mic & System Audio Loopback capture, `uv` sidecar lifecycle, system tray). **Never** embeds ML inference or FFmpeg DSP.
+- **Rust Shell (`src-tauri`):** Exclusively handles native OS tasks (global hotkeys, dictation paste, Mic & System Audio Loopback capture, sidecar lifecycle, system tray). **Never** embeds ML inference or FFmpeg DSP.
 - **React Frontend (`src`):** Renders studio workflows and real-time Web Audio API previews; never blocks the main thread with heavy DSP.
-- **Python Orchestrator & Isolated Workers (`services/engine`):** Schedules jobs via a Priority Queue (`P0 Dictation > P1 Interactive TTS/MCP > P2 Batch/SRT`), manages RAM/VRAM via a **Smart Dual-Slot LRU Pool**, and executes every inference driver inside a separate **`uv` virtual environment** over JSON-RPC 2.0 `stdin`/`stdout`.
+- **Rust Orchestrator (`packages/studio-engine`):** Schedules jobs via a Priority Queue (`P0 Dictation > P1 Interactive TTS/MCP > P2 Batch/SRT`), manages RAM/VRAM via a **Smart Dual-Slot LRU Pool**, serves OpenAI `/v1/*`, native `/api/v1/*`, and MCP `/mcp`, and routes inference over JSON-RPC 2.0 `stdin`/`stdout` to **Native Rust workers** (`packages/native-worker`) or isolated **`uv` Python workers** (`services/engine/drivers`).
 
 ---
 
@@ -447,13 +475,15 @@ Import from **Models → Engines / Runtime → Import Adapter Plugin** (or `POST
 
 ---
 
-## Contributing
+## Contributing & Community
+
+Need help, want to report a bug, or share feedback? Join our [**Telegram Support Group**](https://t.me/+cnKrptqQetg1NTY1) or open an issue on GitHub (or use the 1-click **Report Bug** button on the desktop navbar when an error occurs).
 
 Contributions are welcome! Whether it's a new driver adapter, UI polish, bug fix, or documentation improvement:
 
 1. Fork the repository and create a feature branch (`git checkout -b feat/my-feature`).
 2. Follow the architectural boundaries and guardrails in [`AGENTS.md`](AGENTS.md).
-3. Run the verification suite (`npm run lint:engine`, `npm run test:engine`, `npm run build:desktop`, `npm run check:rust`, `npm run check:mcp-bridge`).
+3. Run the verification suite (`cargo test --manifest-path packages/studio-engine/Cargo.toml`, `cargo test --manifest-path packages/native-worker/Cargo.toml`, `npm run build:desktop`, `npm run check:rust`, `npm run check:mcp-bridge`).
 4. Open a Pull Request describing your changes clearly.
 
 ---
