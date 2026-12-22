@@ -368,7 +368,7 @@ export function StudioPage() {
       {/* Center Pane: Text Composer + Docked Audio Player */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Quick Insert Toolbar */}
-        <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator px-6 py-2">
+        <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator px-6 py-2 lg:h-14 lg:flex-nowrap lg:py-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-xs font-medium text-muted">{t("quickTags")}:</span>
             {PAUSE_TAGS.map((item) => (
@@ -487,7 +487,7 @@ export function StudioPage() {
             )}
           </div>
           {text.length > 0 && (
-            <Button size="sm" variant="ghost" onPress={() => setText("")}>
+            <Button size="sm" variant="ghost" onPress={() => setText("")} className="h-7 shrink-0 px-2.5 text-xs">
               <Eraser className="h-3.5 w-3.5" />
               {t("clearText")}
             </Button>
@@ -604,8 +604,8 @@ export function StudioPage() {
           onSelectionChange={(k) => setRightTab(String(k) as "settings" | "history")}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <div className="shrink-0 border-b border-separator px-4 py-2.5">
-            <Tabs.ListContainer>
+          <div className="flex h-14 shrink-0 items-center border-b border-separator px-4">
+            <Tabs.ListContainer className="w-full">
               <Tabs.List aria-label={t("studioTitle")} className="w-full">
                 <Tabs.Tab id="settings" className="flex-1">
                   {t("tabSettings")}
