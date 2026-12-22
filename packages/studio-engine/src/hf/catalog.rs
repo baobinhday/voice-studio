@@ -790,6 +790,27 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         github_url: Some("https://github.com/Edge0-AI/Audio8_TTS"),
     },
     CatalogModelEntry {
+        repo_id: "mlx-community/fish-audio-drama-3-4bit",
+        name: "Fish Audio Drama 3 · MLX 4-bit",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "35B MoE (3B active) nén 4-bit trên Apple Silicon (80+ ngôn ngữ có tiếng Việt), đối thoại đa nhân vật 44.1 kHz, clone giọng & thẻ cảm xúc [sigh], [laugh], [whispering]. Chỉ phi thương mại (Fish Community License); cần Mac RAM >= 32 GB.",
+        summary_en: "4-bit MLX Fish Audio Drama 3 (35B MoE / 3B active, 80+ languages incl. Vietnamese) with 44.1 kHz multi-speaker performance, cloning & inline [tag] expressions. Non-commercial (Fish Community License); requires 32 GB+ Apple Silicon RAM.",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "80+ languages", "FR", "DE", "ES"],
+        capabilities: &["voice_cloning", "fast"],
+        estimated_disk_bytes: 22_679 * MIB,
+        estimated_ram_bytes: 26 * GIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx", "vietnamese"],
+        aliases: &[],
+        github_url: Some("https://huggingface.co/fishaudio/drama-3"),
+    },
+    CatalogModelEntry {
         repo_id: "mlx-community/fish-audio-s2-pro-8bit",
         name: "Fish Audio S2 Pro · MLX 8-bit",
         task_type: "tts",
@@ -1858,6 +1879,7 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
         || repo.contains("fish-audio")
         || repo.contains("fish-speech")
         || repo.contains("openaudio")
+        || repo.contains("drama-3")
         || driver == "fish-speech"
     {
         ("fish-audio", "Fish Audio")
@@ -2607,6 +2629,15 @@ mod tests {
         assert_eq!(
             resolve_model_family("fishaudio/s2-pro", "fish-speech").0,
             resolve_model_family("mlx-community/fish-audio-s2-pro-8bit", "mlx-audio").0
+        );
+        assert!(catalog_entry_supports_emotions(
+            "mlx-community/fish-audio-drama-3-4bit",
+            "mlx-audio",
+            "tts"
+        ));
+        assert_eq!(
+            resolve_model_family("mlx-community/fish-audio-drama-3-4bit", "mlx-audio"),
+            ("fish-audio", "Fish Audio")
         );
         assert_eq!(
             resolve_model_family("ggerganov/whisper.cpp", "faster-whisper").0,

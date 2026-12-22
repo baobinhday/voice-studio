@@ -134,6 +134,9 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         "mlx-community/fish-audio-s2-pro-8bit" | "mlx-community/fish-audio-s2-pro-bf16" => {
             Some(("tts", "mlx-audio", true))
         }
+        "mlx-community/fish-audio-drama-3-4bit"
+        | "mlx-community/fish-audio-drama-3-3bit"
+        | "mlx-community/fish-audio-drama-3-8bit" => Some(("tts", "mlx-audio", true)),
         "funaudiollm/cosyvoice2-0.5b" => Some(("tts", "cosyvoice", true)),
         "openmoss-team/moss-tts-nano" | "openmoss-team/moss-tts-nano-100m" => {
             Some(("tts", "moss-tts-nano", true))
@@ -342,8 +345,8 @@ pub fn classify_task(
     if model_arch == "xtts"
         || [
             "bark", "vits", "speecht5", "kokoro", "paradee", "libra-tts", "qwen3_tts", "tts",
-            "xtts", "voxcpm", "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice",
-            "arktts",
+            "xtts", "voxcpm", "omnivoice", "f5-tts", "fish-speech", "fish_drama3", "fish_omni",
+            "openaudio", "cosyvoice", "arktts",
         ]
         .iter()
         .any(|k| model_type.contains(k))
@@ -353,7 +356,7 @@ pub fn classify_task(
     if [
         "tts", "xtts", "voice", "kokoro", "paradee", "libra-tts", "chatterbox", "speech", "voxcpm", "omnivoice",
         "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
-        "s2-pro", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
+        "s2-pro", "drama-3", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))

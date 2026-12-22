@@ -1,6 +1,6 @@
 id: mlx-audio
 name: MLX Audio (Apple Silicon Metal)
-version: "1.0.1"
+version: "1.0.2"
 task: both
 python: "3.12"
 capabilities:
@@ -13,7 +13,7 @@ hardware:
 dependencies:
   mlx:
     - "mlx"
-    - "mlx-audio"
+    - "mlx-audio>=0.6.2"
     - "soundfile"
     - "numpy"
 hf_match:

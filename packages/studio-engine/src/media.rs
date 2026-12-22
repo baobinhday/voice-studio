@@ -541,6 +541,13 @@ fn is_fish_s2_pro(repo_id: &str, driver_id: &str) -> bool {
         && (repo.contains("s2-pro") || repo.contains("s2_pro"))
 }
 
+fn is_fish_drama3(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    (driver == "mlx-audio" || driver == "fish-speech")
+        && (repo.contains("drama-3") || repo.contains("drama3"))
+}
+
 /// Return `true` when the model belongs to the Libra-TTS family.
 #[must_use]
 pub fn is_libra_tts_model(repo_id: &str, driver_id: &str) -> bool {
@@ -565,7 +572,7 @@ pub fn resolve_model_native_inline_tags(
             Vec::new()
         };
     }
-    if is_fish_s2_pro(repo_id, driver_id) {
+    if is_fish_s2_pro(repo_id, driver_id) || is_fish_drama3(repo_id, driver_id) {
         let mut tags = vec_strings(FISH_SOUND_CANONICAL);
         tags.extend(vec_strings(FISH_DELIVERY_CANONICAL));
         return tags;
@@ -638,7 +645,7 @@ pub fn resolve_model_supported_tags(
             }
         };
     }
-    if is_fish_s2_pro(repo_id, driver_id) {
+    if is_fish_s2_pro(repo_id, driver_id) || is_fish_drama3(repo_id, driver_id) {
         return ModelSupportedTags {
             sounds: vec_strings(FISH_SOUND_CANONICAL),
             delivery: vec_strings(FISH_DELIVERY_CANONICAL),
@@ -2002,6 +2009,16 @@ mod tests {
             &[],
         );
         assert_eq!(fish_s2_mlx.syntax, "brackets");
+
+        let drama3 = resolve_model_supported_tags(
+            "mlx-community/fish-audio-drama-3-4bit",
+            "mlx-audio",
+            "tts",
+            &[],
+        );
+        assert_eq!(drama3.syntax, "brackets");
+        assert!(!drama3.sounds.is_empty());
+        assert!(!drama3.delivery.is_empty());
         let fish_s2_mlx_native = resolve_model_native_inline_tags(
             "mlx-community/fish-audio-s2-pro-8bit",
             "mlx-audio",
