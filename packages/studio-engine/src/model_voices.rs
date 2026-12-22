@@ -191,6 +191,17 @@ const KOKORO_FALLBACK_PRESETS: &[(&str, &str, &str, bool)] = &[
     ("bm_george", "George (Male UK)", "British English", false),
 ];
 
+const ORPHEUS_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
+    ("tara", "Tara (Female)", "female", "Warm, conversational English voice (default)", true),
+    ("leah", "Leah (Female)", "female", "Expressive English female voice", false),
+    ("jess", "Jess (Female)", "female", "Natural English female voice", false),
+    ("leo", "Leo (Male)", "male", "Balanced English male voice", false),
+    ("dan", "Dan (Male)", "male", "Friendly English male voice", false),
+    ("mia", "Mia (Female)", "female", "Bright English female voice", false),
+    ("zac", "Zac (Male)", "male", "Energetic English male voice", false),
+    ("zoe", "Zoe (Female)", "female", "Calm, smooth English female voice", false),
+];
+
 const SUPERTONIC_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
     ("F1", "F1 (Female 1)", "female", "Supertonic 3 preset style (Female, 31 languages)", true),
     ("F2", "F2 (Female 2)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
@@ -542,6 +553,7 @@ pub async fn discover_model_voices(
         let is_vieneu = driver.contains("vieneu") || repo.contains("vieneu");
         let is_zerotts = driver.contains("zerotts") || repo.contains("zerotts");
         let is_supertonic = driver.contains("supertonic") || repo.contains("supertonic");
+        let is_orpheus = driver.contains("orpheus") || repo.contains("orpheus");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro = driver.contains("kokoro") || repo.contains("kokoro");
         let is_qwen3_custom = (driver.contains("qwen3") || repo.contains("qwen3-tts"))
@@ -556,6 +568,9 @@ pub async fn discover_model_voices(
         } else if is_supertonic {
             source = "builtin";
             raw_voices = find_supertonic_voices(model, settings);
+        } else if is_orpheus {
+            source = "builtin";
+            raw_voices = find_orpheus_voices();
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
             source = "builtin";
             raw_voices = v;
@@ -1417,6 +1432,22 @@ fn find_manifest_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         }
     }
     Vec::new()
+}
+
+fn find_orpheus_voices() -> Vec<Value> {
+    ORPHEUS_PRESETS
+        .iter()
+        .map(|(id, name, gender, desc, is_def)| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": "en",
+                "description": desc,
+                "is_default": is_def,
+            })
+        })
+        .collect()
 }
 
 fn find_supertonic_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {

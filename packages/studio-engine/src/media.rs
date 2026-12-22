@@ -265,6 +265,23 @@ pub fn resolve_model_chunk_limits(repo_id: &str, driver_id: &str) -> ChunkLimits
             soft_max_chars: 300,
             hard_max_chars: 300,
         }
+    } else if drv.contains("orpheus") || repo.contains("orpheus") {
+        ChunkLimits {
+            target_chars: 240,
+            soft_max_chars: 320,
+            hard_max_chars: 320,
+        }
+    } else if drv == "dia"
+        || drv == "dia2"
+        || repo.contains("nari-labs/dia")
+        || repo.contains("/dia-")
+        || repo.contains("/dia2-")
+    {
+        ChunkLimits {
+            target_chars: 260,
+            soft_max_chars: 380,
+            hard_max_chars: 380,
+        }
     } else if drv.contains("kokoro") || repo.contains("kokoro") {
         ChunkLimits {
             target_chars: 260,
@@ -362,6 +379,47 @@ const VIENEU_NATIVE_TAGS: &[&str] = &["[cười]", "[thở dài]", "[hắng gi�
 const SUPERTONIC_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]"];
 const SUPERTONIC_NATIVE_TAGS: &[&str] = &["<laugh>", "<sigh>", "<breath>"];
 
+const ORPHEUS_SOUND_CANONICAL: &[&str] = &[
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+    "[sniff]",
+];
+const ORPHEUS_NATIVE_TAGS: &[&str] = &[
+    "<laugh>",
+    "<chuckle>",
+    "<sigh>",
+    "<cough>",
+    "<sniffle>",
+    "<groan>",
+    "<yawn>",
+    "<gasp>",
+];
+
+const DIA_SOUND_CANONICAL: &[&str] = &[
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+    "[clear throat]",
+];
+const DIA_NATIVE_TAGS: &[&str] = &[
+    "(laughs)",
+    "(chuckles)",
+    "(coughs)",
+    "(sighs)",
+    "(gasps)",
+    "(groans)",
+    "(clears throat)",
+    "[S1]",
+    "[S2]",
+];
+
 /// Per-model canonical expression tag capabilities exposed via REST API and MCP.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelSupportedTags {
@@ -397,6 +455,21 @@ pub fn supports_delivery_instruct(repo_id: &str, driver_id: &str) -> bool {
         && !is_qwen3_06b_non_design;
     let is_cosyvoice = driver == "cosyvoice" || repo.contains("cosyvoice");
     is_qwen3_instruct || is_cosyvoice
+}
+
+fn is_orpheus_model(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    driver == "orpheus-tts" || (driver == "mlx-audio" && repo.contains("orpheus"))
+}
+
+fn is_dia_model(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    driver == "dia"
+        || driver == "dia2"
+        || (driver == "mlx-audio"
+            && (repo.contains("/dia-") || repo.contains("/dia2-") || repo.contains("nari-labs/dia")))
 }
 
 fn is_fish_s2_pro(repo_id: &str, driver_id: &str) -> bool {
@@ -444,6 +517,12 @@ pub fn resolve_model_native_inline_tags(
     }
     if driver == "supertonic" || repo.contains("supertonic") {
         return vec_strings(SUPERTONIC_NATIVE_TAGS);
+    }
+    if is_orpheus_model(repo_id, driver_id) {
+        return vec_strings(ORPHEUS_NATIVE_TAGS);
+    }
+    if is_dia_model(repo_id, driver_id) {
+        return vec_strings(DIA_NATIVE_TAGS);
     }
     driver_emotions.to_vec()
 }
@@ -557,6 +636,22 @@ pub fn resolve_model_supported_tags(
             delivery: Vec::new(),
             pause,
             syntax: "angle".to_string(),
+        };
+    }
+    if is_orpheus_model(repo_id, driver_id) {
+        return ModelSupportedTags {
+            sounds: vec_strings(ORPHEUS_SOUND_CANONICAL),
+            delivery: Vec::new(),
+            pause,
+            syntax: "angle".to_string(),
+        };
+    }
+    if is_dia_model(repo_id, driver_id) {
+        return ModelSupportedTags {
+            sounds: vec_strings(DIA_SOUND_CANONICAL),
+            delivery: Vec::new(),
+            pause,
+            syntax: "parentheses".to_string(),
         };
     }
 
@@ -717,15 +812,15 @@ pub fn delivery_instructions_map() -> serde_json::Value {
 
 const EMOTION_GROUPS: &[&[&str]] = &[
     // Canonical Sounds (9)
-    &["[laugh]", "[laughter]", "(laughing)", "<laughter>", "<laugh>", "[cười]"],
-    &["[chuckle]", "(chuckling)", "[cười nhẹ]"],
-    &["[gasp]", "(gasping)", "<gasp>"],
-    &["[cough]", "(coughing)", "<cough>"],
-    &["[sigh]", "(sighing)", "<sigh>", "[thở dài]"],
-    &["[groan]", "(groaning)"],
-    &["[sniff]", "(sniffing)"],
+    &["[laugh]", "[laughter]", "(laughing)", "(laughs)", "<laughter>", "<laugh>", "[cười]"],
+    &["[chuckle]", "(chuckling)", "(chuckles)", "<chuckle>", "[cười nhẹ]"],
+    &["[gasp]", "(gasping)", "(gasps)", "<gasp>"],
+    &["[cough]", "(coughing)", "(coughs)", "<cough>"],
+    &["[sigh]", "(sighing)", "(sighs)", "<sigh>", "[thở dài]"],
+    &["[groan]", "(groaning)", "(groans)", "<groan>"],
+    &["[sniff]", "(sniffing)", "<sniffle>"],
     &["[shush]", "(shushing)"],
-    &["[clear throat]", "(clearing throat)", "[hắng giọng]"],
+    &["[clear throat]", "(clearing throat)", "(clears throat)", "[hắng giọng]"],
     // Canonical Delivery (10)
     &["[angry]", "(angry)", "(furious)", "[tức giận]"],
     &["[crying]", "(crying loudly)", "(sobbing)", "(crying)", "[khóc]"],
@@ -1886,6 +1981,36 @@ mod tests {
         let qwen_segs = prepare_speech_segments("[whispering] Keep quiet.", &qwen_native, 280, 0.0, 0.0);
         assert_eq!(qwen_segs[0].text, "Keep quiet.");
         assert_eq!(qwen_segs[0].delivery_tag.as_deref(), Some("[whispering]"));
+
+        let orpheus_tags =
+            resolve_model_supported_tags("unsloth/orpheus-3b-0.1-ft-GGUF", "orpheus-tts", "tts", &[]);
+        assert_eq!(orpheus_tags.syntax, "angle");
+        assert_eq!(orpheus_tags.sounds.len(), 7);
+        let orpheus_native =
+            resolve_model_native_inline_tags("unsloth/orpheus-3b-0.1-ft-GGUF", "orpheus-tts", &[]);
+        let orpheus_segs =
+            prepare_speech_segments("Hi [laugh] wait [sniff] okay.", &orpheus_native, 240, 0.0, 0.0);
+        assert_eq!(orpheus_segs[0].text, "Hi <laugh> wait <sniffle> okay.");
+
+        let dia_tags = resolve_model_supported_tags("nari-labs/Dia-1.6B-0626", "dia", "tts", &[]);
+        assert_eq!(dia_tags.syntax, "parentheses");
+        assert_eq!(dia_tags.sounds.len(), 7);
+        assert!(!dia_tags.sounds.iter().any(|s| s == "[S1]" || s == "[S2]"));
+        let dia_native =
+            resolve_model_native_inline_tags("nari-labs/Dia-1.6B-0626", "dia", &[]);
+        let dia_segs = prepare_speech_segments(
+            "[S1] Hello [laugh]! [S2] Nice [sigh].",
+            &dia_native,
+            260,
+            0.0,
+            0.0,
+        );
+        assert_eq!(dia_segs[0].text, "[S1] Hello (laughs)! [S2] Nice (sighs).");
+
+        let dia2_mlx_tags =
+            resolve_model_supported_tags("nari-labs/Dia2-2B", "dia2", "tts", &[]);
+        assert_eq!(dia2_mlx_tags.syntax, "parentheses");
+        assert_eq!(dia2_mlx_tags.sounds.len(), 7);
     }
 
     #[test]

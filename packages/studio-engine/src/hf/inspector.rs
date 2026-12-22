@@ -107,6 +107,13 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "ggml-org/whisper.cpp" => Some(("stt", "faster-whisper", false)),
         "swivid/f5-tts" | "hynt/f5-tts-vietnamese-vivoice" => Some(("tts", "f5-tts", true)),
         "mlx-community/f5-tts-mlx" => Some(("tts", "mlx-audio", true)),
+        "mlx-community/orpheus-3b-0.1-ft-4bit" => Some(("tts", "mlx-audio", false)),
+        "unsloth/orpheus-3b-0.1-ft-gguf" | "canopylabs/orpheus-3b-0.1-ft" => {
+            Some(("tts", "orpheus-tts", false))
+        }
+        "mlx-community/dia-1.6b" => Some(("tts", "mlx-audio", true)),
+        "nari-labs/dia-1.6b" | "nari-labs/dia-1.6b-0626" => Some(("tts", "dia", true)),
+        "nari-labs/dia2-1b" | "nari-labs/dia2-2b" => Some(("tts", "dia2", true)),
         "edge0/audio8-tts-realistic-air" => Some(("tts", "audio8-tts", true)),
         "fishaudio/s2-pro" | "fishaudio/openaudio-s1-mini" | "fishaudio/fish-speech-1.5" => {
             Some(("tts", "fish-speech", true))
@@ -318,7 +325,8 @@ pub fn classify_task(
     }
     if [
         "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
-        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8", "s2-pro",
+        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
+        "s2-pro", "orpheus", "dia-1.6b", "dia2-",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))
@@ -428,6 +436,15 @@ pub fn select_driver(
         push_front(&mut candidates, "f5-tts");
     } else if (lowered_repo.contains("audio8") || model_type == "arktts") && !is_mlx {
         push_front(&mut candidates, "audio8-tts");
+    } else if lowered_repo.contains("orpheus") && !is_mlx {
+        push_front(&mut candidates, "orpheus-tts");
+    } else if (lowered_repo.contains("nari-labs/dia2") || lowered_repo.contains("/dia2-"))
+        && !is_mlx
+    {
+        push_front(&mut candidates, "dia2");
+    } else if (lowered_repo.contains("nari-labs/dia") || lowered_repo.contains("/dia-")) && !is_mlx
+    {
+        push_front(&mut candidates, "dia");
     } else if (lowered_repo.contains("fish-speech")
         || lowered_repo.contains("openaudio")
         || lowered_repo.contains("s2-pro")

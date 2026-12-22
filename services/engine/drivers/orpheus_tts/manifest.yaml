@@ -1,0 +1,27 @@
+id: orpheus-tts
+name: Orpheus 3B Expressive TTS
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  emotions: ["<laugh>", "<chuckle>", "<sigh>", "<cough>", "<sniffle>", "<groan>", "<yawn>", "<gasp>"]
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "llama-cpp-python"
+    - "torch"
+    - "snac"
+    - "transformers"
+    - "soundfile"
+    - "numpy"
+    - "librosa"
+hf_match:
+  repo_patterns: ["canopylabs/orpheus*", "unsloth/orpheus*", "*orpheus-3b*"]

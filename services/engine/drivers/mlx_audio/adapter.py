@@ -387,8 +387,16 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
             if req.voice_sample_path or tts_model_type == "base" or is_06b_non_design:
                 design_prompt = None
         lang = req.language if req.language and req.language.lower() != "auto" else None
+        raw_voice = str(extra.get("preset_voice_id") or extra.get("voice") or "").strip()
+        voice = raw_voice if raw_voice and raw_voice.lower() not in {"default", "__default__"} else None
+        synth_text = req.text
+        if ("dia" in model_type or "/dia-" in model_dir_low or "models--mlx-community--dia-" in model_dir_low) and (
+            "[S1]" not in synth_text and "[S2]" not in synth_text
+        ):
+            synth_text = f"[S1] {synth_text.strip()}"
         gen_kwargs: dict[str, Any] = {
-            "text": req.text,
+            "text": synth_text,
+            "voice": voice,
             "ref_audio": req.voice_sample_path,
             "ref_text": req.reference_text,
             "language": lang,

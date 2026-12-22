@@ -1,0 +1,24 @@
+id: dia
+name: Nari Labs Dia 1.6B Dialogue TTS
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: ["(laughs)", "(chuckles)", "(coughs)", "(sighs)", "(gasps)", "(groans)", "(clears throat)"]
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "git+https://github.com/nari-labs/dia.git"
+    - "soundfile"
+    - "numpy"
+    - "librosa"
+hf_match:
+  repo_patterns: ["nari-labs/Dia-1.6B*", "*Dia-1.6B*"]

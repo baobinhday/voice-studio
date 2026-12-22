@@ -1803,7 +1803,11 @@ pub async fn sync_local_hf_cache_report(
                 skipped.push(json!({ "repo_id": repo_id, "reason": "unsupported_architecture" }));
                 continue;
             }
-            if driver_id == "mlx-audio" && !is_supported_mlx_audio_config(&cfg_data) {
+            if driver_id == "mlx-audio"
+                && !is_supported_mlx_audio_config(&cfg_data)
+                && find_catalog_entry(&repo_id).is_none()
+                && !repo_id.to_ascii_lowercase().contains("orpheus")
+            {
                 skipped.push(json!({ "repo_id": repo_id, "reason": "non_audio_mlx" }));
                 continue;
             }
