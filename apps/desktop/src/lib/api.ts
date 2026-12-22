@@ -1075,6 +1075,31 @@ function isSidecarBooting(status: SidecarStatus | null): boolean {
   );
 }
 
+function normalizeRequestHeaders(headers?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = { "Content-Type": "application/json" };
+  if (!headers) return out;
+  if (headers instanceof Headers) {
+    headers.forEach((v, k) => {
+      out[k] = v;
+    });
+  } else if (Array.isArray(headers)) {
+    for (const [k, v] of headers) {
+      out[k] = v;
+    }
+  } else {
+    Object.assign(out, headers);
+  }
+  return out;
+}
+
+function canUseNativeEngineHttp(init?: RequestInit): boolean {
+  return (
+    isTauriRuntime() &&
+    !init?.signal &&
+    (init?.body === undefined || init?.body === null || typeof init.body === "string")
+  );
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const isHealthProbe = path === "/api/v1/system/status" || path === "/health";
   let baseUrl = await getEngineBaseUrl();
@@ -1084,16 +1109,33 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      res = await fetch(`${baseUrl}${path}`, {
-        ...init,
-        headers: {
-          "Content-Type": "application/json",
-          ...(init?.headers ?? {}),
-        },
-      });
+      if (canUseNativeEngineHttp(init)) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const nativeRes = await invoke<{ status: number; body: string }>("engine_http_request", {
+          method: (init?.method ?? "GET").toUpperCase(),
+          path,
+          body: typeof init?.body === "string" ? init.body : null,
+          headers: normalizeRequestHeaders(init?.headers),
+        });
+        const nullBody =
+          nativeRes.status === 204 || nativeRes.status === 205 || nativeRes.status === 304;
+        res = new Response(nullBody ? null : nativeRes.body, {
+          status: nativeRes.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      } else {
+        res = await fetch(`${baseUrl}${path}`, {
+          ...init,
+          headers: {
+            "Content-Type": "application/json",
+            ...(init?.headers ?? {}),
+          },
+        });
+      }
       break;
     } catch (err) {
-      lastErr = err;
+      const errObj = err instanceof Error ? err : new Error(String(err));
+      lastErr = errObj;
       const nextBaseUrl = await refreshEngineBaseUrl();
       if (nextBaseUrl && nextBaseUrl !== baseUrl && !portSwitched) {
         portSwitched = true;
@@ -1108,19 +1150,18 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
           await sleepMs((attempt + 1) * 400);
           continue;
         }
-        throw err;
+        throw errObj;
       }
 
       if (!isHealthProbe) {
-        const msg = err instanceof Error ? err.message : String(err);
         recordClientError({
           source: "api",
           title: "Network Error",
-          message: msg,
+          message: errObj.message,
           endpoint: path,
         });
       }
-      throw err;
+      throw errObj;
     }
   }
 

@@ -10,6 +10,97 @@ use dictation::{DictationConfig, DictationSnapshot, DictationState};
 use sidecar::{BackendState, SidecarStatus};
 use tauri::{Emitter, Manager};
 
+#[derive(Debug, serde::Serialize)]
+struct EngineHttpResponse {
+    status: u16,
+    body: String,
+}
+
+fn is_safe_engine_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\r')
+        && !path.contains('\n')
+        && !path.contains('\\')
+}
+
+fn engine_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(1800))
+                .pool_idle_timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|err| format!("failed to build loopback HTTP client: {err}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+#[tauri::command]
+async fn engine_http_request(
+    method: String,
+    path: String,
+    body: Option<String>,
+    headers: Option<std::collections::HashMap<String, String>>,
+    state: tauri::State<'_, BackendState>,
+) -> Result<EngineHttpResponse, String> {
+    if !is_safe_engine_path(&path) {
+        return Err("Invalid engine API path".to_string());
+    }
+    let normalized_method = method.trim().to_ascii_uppercase();
+    if !matches!(
+        normalized_method.as_str(),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
+    ) {
+        return Err(format!("Unsupported HTTP method: {method}"));
+    }
+    let parsed_method = reqwest::Method::from_bytes(normalized_method.as_bytes())
+        .map_err(|err| format!("Invalid HTTP method: {err}"))?;
+
+    let url = format!("{}{}", state.base_url().trim_end_matches('/'), path);
+    if !is_loopback_http_url(&url) {
+        return Err("Refusing non-loopback engine request".to_string());
+    }
+
+    let client = engine_http_client()?;
+    let mut req = client.request(parsed_method, &url);
+    let mut has_content_type = false;
+    if let Some(hdrs) = headers {
+        for (k, v) in hdrs {
+            let lower = k.to_ascii_lowercase();
+            if lower == "host" || lower == "content-length" {
+                continue;
+            }
+            if lower == "content-type" {
+                has_content_type = true;
+            }
+            req = req.header(k, v);
+        }
+    }
+    if let Some(payload) = body {
+        if !has_content_type {
+            req = req.header("Content-Type", "application/json");
+        }
+        req = req.body(payload);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|err| format!("Engine request failed: {err}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|err| format!("Failed to read engine response: {err}"))?;
+    Ok(EngineHttpResponse { status, body: text })
+}
+
 #[tauri::command]
 fn get_backend_url(state: tauri::State<'_, BackendState>) -> String {
     state.base_url().to_string()
@@ -1060,6 +1151,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_url,
+            engine_http_request,
             get_sidecar_status,
             restart_backend,
             list_audio_devices,
@@ -1097,8 +1189,19 @@ mod tests {
 
     use super::{
         deduplicate_batch_filename, extract_zip_bytes_to_folder, is_loopback_http_url,
-        is_safe_external_url, sanitize_download_filename,
+        is_safe_engine_path, is_safe_external_url, sanitize_download_filename,
     };
+
+    #[test]
+    fn validates_safe_engine_paths() {
+        assert!(is_safe_engine_path("/api/v1/tts/generate"));
+        assert!(is_safe_engine_path("/api/v1/models?task=tts"));
+        assert!(!is_safe_engine_path("//evil.com/x"));
+        assert!(!is_safe_engine_path("https://evil.com/api"));
+        assert!(!is_safe_engine_path("/api\r\nHost: evil"));
+        assert!(!is_safe_engine_path("/api\nHost: evil"));
+        assert!(!is_safe_engine_path("\\evil"));
+    }
 
     #[test]
     fn validates_loopback_download_urls() {
