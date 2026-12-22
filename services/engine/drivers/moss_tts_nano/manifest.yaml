@@ -1,0 +1,28 @@
+id: moss-tts-nano
+name: OpenMOSS MOSS-TTS-Nano (100M)
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "torch"
+    - "torchaudio"
+    - "transformers>=4.57.0,<5.0.0"
+    - "sentencepiece"
+    - "soundfile"
+    - "numpy"
+    - "scipy"
+    - "accelerate"
+hf_match:
+  repo_patterns: ["OpenMOSS-Team/MOSS-TTS-Nano*", "*MOSS-TTS-Nano*"]

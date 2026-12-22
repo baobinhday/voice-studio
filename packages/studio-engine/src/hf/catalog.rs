@@ -47,6 +47,7 @@ const CPU_OFFLOADABLE_DRIVERS: &[&str] = &[
     "luxtts",
     "chatterbox-onnx",
     "orpheus-tts",
+    "moss-tts-nano",
 ];
 
 const GPU_ACCEL_DRIVERS: &[&str] = &[
@@ -74,6 +75,10 @@ const GPU_ACCEL_DRIVERS: &[&str] = &[
     "orpheus-tts",
     "dia",
     "dia2",
+    "moss-tts",
+    "moss-tts-nano",
+    "vibevoice-tts",
+    "vibevoice-asr",
 ];
 
 /// Compatibility assessment for a model against host hardware.
@@ -951,6 +956,111 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         github_url: Some("https://github.com/FunAudioLLM/CosyVoice"),
     },
     CatalogModelEntry {
+        repo_id: "OpenMOSS-Team/MOSS-TTS-Nano",
+        name: "MOSS-TTS Nano (100M)",
+        task_type: "tts",
+        recommended_driver: "moss-tts-nano",
+        summary_vi: "Model 100M siêu nhẹ chạy real-time trên CPU, hỗ trợ clone giọng 20 ngôn ngữ (chưa hỗ trợ tiếng Việt ở bản Nano).",
+        summary_en: "Ultra-light 100M real-time multilingual TTS for CPU with zero-shot voice cloning (20 languages).",
+        languages: &["EN", "ZH", "JA", "KO", "FR", "DE", "ES", "20 languages"],
+        capabilities: &["voice_cloning", "fast"],
+        estimated_disk_bytes: 227 * MIB,
+        estimated_ram_bytes: 900 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &["OpenMOSS-Team/MOSS-TTS-Nano-100M"],
+        github_url: Some("https://github.com/OpenMOSS/MOSS-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/MOSS-TTS-Local-Transformer-v1.5-4bit",
+        name: "MOSS-TTS Local v1.5 · 4-bit MLX",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Bản lượng tử hoá 4-bit MLX cho Apple Silicon: 31 ngôn ngữ có tiếng Việt, clone giọng 48 kHz và streaming.",
+        summary_en: "4-bit MLX quantized MOSS-TTS v1.5 for Apple Silicon: 31 languages including Vietnamese, 48 kHz cloning & streaming.",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "FR", "DE", "ES", "31 languages"],
+        capabilities: &["voice_cloning", "streaming"],
+        estimated_disk_bytes: 2_500 * MIB,
+        estimated_ram_bytes: 4_200 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/OpenMOSS/MOSS-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5",
+        name: "MOSS-TTS Local Transformer v1.5",
+        task_type: "tts",
+        recommended_driver: "moss-tts",
+        summary_vi: "TTS chất lượng studio 48 kHz hỗ trợ 31 ngôn ngữ có tiếng Việt, clone giọng ổn định và kiểm soát độ dài.",
+        summary_en: "48 kHz multilingual TTS supporting 31 languages including Vietnamese, stable zero-shot cloning & streaming.",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "FR", "DE", "ES", "31 languages"],
+        capabilities: &["voice_cloning", "streaming"],
+        estimated_disk_bytes: 8_695 * MIB,
+        estimated_ram_bytes: 11_200 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/OpenMOSS/MOSS-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/VibeVoice-Realtime-0.5B-4bit",
+        name: "VibeVoice Realtime 0.5B · 4-bit MLX",
+        task_type: "tts",
+        recommended_driver: "mlx-audio",
+        summary_vi: "TTS streaming siêu nhanh của Microsoft (4-bit MLX) với bộ giọng preset đa ngôn ngữ, tối ưu tiếng Anh.",
+        summary_en: "Lightweight 4-bit MLX Microsoft VibeVoice streaming TTS with built-in presets (English-focused, 9 extra languages).",
+        languages: &["EN", "DE", "FR", "IT", "JA", "KO", "NL", "PL", "PT", "ES"],
+        capabilities: &["fast", "streaming"],
+        estimated_disk_bytes: 699 * MIB,
+        estimated_ram_bytes: 1_600 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/microsoft/VibeVoice"),
+    },
+    CatalogModelEntry {
+        repo_id: "microsoft/VibeVoice-Realtime-0.5B",
+        name: "VibeVoice Realtime 0.5B",
+        task_type: "tts",
+        recommended_driver: "vibevoice-tts",
+        summary_vi: "TTS streaming nhẹ 0.5B độ trễ thấp (~200ms) kèm 21 giọng preset, tối ưu cho tiếng Anh.",
+        summary_en: "Low-latency 0.5B streaming TTS (~200ms first audio) with built-in presets, primarily tuned for English.",
+        languages: &["EN", "DE", "FR", "IT", "JA", "KO", "NL", "PL", "PT", "ES"],
+        capabilities: &["fast", "streaming"],
+        estimated_disk_bytes: 1_941 * MIB,
+        estimated_ram_bytes: 3_200 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/microsoft/VibeVoice"),
+    },
+    CatalogModelEntry {
         repo_id: "ggerganov/whisper.cpp",
         name: "Whisper Large v3 Turbo · GGML",
         task_type: "stt",
@@ -1054,6 +1164,48 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         tags: &["automatic-speech-recognition"],
         aliases: &[],
         github_url: Some("https://github.com/openai/whisper"),
+    },
+    CatalogModelEntry {
+        repo_id: "mlx-community/VibeVoice-ASR-4bit",
+        name: "VibeVoice ASR 7B · 4-bit MLX",
+        task_type: "stt",
+        recommended_driver: "mlx-audio",
+        summary_vi: "Nhận diện giọng nói 1 lượt dài tới 60 phút, tự phân tách người nói (diarization) và timestamp cho 50+ ngôn ngữ.",
+        summary_en: "60-minute single-pass ASR with native speaker diarization and timestamps across 50+ languages (4-bit MLX).",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "50+ languages"],
+        capabilities: &["long_form", "diarization"],
+        estimated_disk_bytes: 5_449 * MIB,
+        estimated_ram_bytes: 7_500 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &["mlx"],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition", "mlx"],
+        aliases: &[],
+        github_url: Some("https://github.com/microsoft/VibeVoice"),
+    },
+    CatalogModelEntry {
+        repo_id: "microsoft/VibeVoice-ASR-HF",
+        name: "VibeVoice ASR 7B (60-min Diarization)",
+        task_type: "stt",
+        recommended_driver: "vibevoice-asr",
+        summary_vi: "STT dài tới 60 phút trong 1 lượt, tự gộp nhận diện + phân tách người nói + timestamp cho 50+ ngôn ngữ (khuyến nghị GPU >= 16 GB).",
+        summary_en: "60-minute single-pass unified ASR, speaker diarization & timestamping across 50+ languages (16 GB+ VRAM/RAM recommended).",
+        languages: &["VI", "EN", "ZH", "JA", "KO", "50+ languages"],
+        capabilities: &["long_form", "diarization"],
+        estimated_disk_bytes: 15_901 * MIB,
+        estimated_ram_bytes: 18_500 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &["mlx"],
+        excluded_os: &[],
+        tags: &["automatic-speech-recognition"],
+        aliases: &["microsoft/VibeVoice-ASR"],
+        github_url: Some("https://github.com/microsoft/VibeVoice"),
     },
     CatalogModelEntry {
         repo_id: "ACE-Music/Ace-Step1.5",
@@ -1618,6 +1770,10 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
         ("luxtts", "LuxTTS")
     } else if repo.contains("cosyvoice") || driver == "cosyvoice" {
         ("cosyvoice", "CosyVoice")
+    } else if repo.contains("moss-tts") || driver.starts_with("moss-tts") {
+        ("moss-tts", "MOSS-TTS")
+    } else if repo.contains("vibevoice") || driver.starts_with("vibevoice") {
+        ("vibevoice", "VibeVoice")
     } else if repo.contains("whisper") || driver == "faster-whisper" {
         ("whisper", "Whisper")
     } else if repo.contains("ace-step") || driver == "ace-step" {
@@ -2293,6 +2449,22 @@ mod tests {
         assert_eq!(
             resolve_model_family("ggerganov/whisper.cpp", "faster-whisper").0,
             resolve_model_family("openai/whisper-large-v3-turbo", "transformers").0
+        );
+        assert_eq!(
+            resolve_model_family("OpenMOSS-Team/MOSS-TTS-Nano", "moss-tts-nano").0,
+            resolve_model_family("mlx-community/MOSS-TTS-Local-Transformer-v1.5-4bit", "mlx-audio").0
+        );
+        assert_eq!(
+            resolve_model_family("OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5", "moss-tts").0,
+            "moss-tts"
+        );
+        assert_eq!(
+            resolve_model_family("microsoft/VibeVoice-Realtime-0.5B", "vibevoice-tts").0,
+            resolve_model_family("mlx-community/VibeVoice-ASR-4bit", "mlx-audio").0
+        );
+        assert_eq!(
+            resolve_model_family("microsoft/VibeVoice-ASR-HF", "vibevoice-asr").0,
+            "vibevoice"
         );
     }
 }

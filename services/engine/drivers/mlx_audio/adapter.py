@@ -150,6 +150,80 @@ def _ensure_whisper_processor(model: Any, model_dir: str) -> None:
     model._processor = processor
 
 
+def _normalize_audio_chunk_to_mono(arr: Any) -> Any:
+    """Normalize 1D/2D/3D (mono, stereo, or batched) audio arrays to 1D float32."""
+    import numpy as np
+
+    audio = np.asarray(arr, dtype=np.float32)
+    if audio.ndim == 3:
+        audio = audio[0]
+    if audio.ndim == 2:
+        if audio.shape[0] <= 8 and audio.shape[1] > audio.shape[0]:
+            audio = audio.mean(axis=0)
+        elif audio.shape[1] <= 8:
+            audio = audio.mean(axis=1)
+        else:
+            audio = audio.reshape(-1)
+    return audio.reshape(-1)
+
+
+_MOSS_LANG_MAP: dict[str, str] = {
+    "vi": "Vietnamese",
+    "en": "English",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "fr": "French",
+    "de": "German",
+    "es": "Spanish",
+    "th": "Thai",
+    "ms": "Malay",
+    "hi": "Hindi",
+    "nl": "Dutch",
+    "fi": "Finnish",
+    "ro": "Romanian",
+    "tl": "Tagalog",
+    "sw": "Swahili",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "ar": "Arabic",
+    "pl": "Polish",
+    "tr": "Turkish",
+}
+
+
+def _resolve_moss_language(raw_lang: str | None) -> str | None:
+    if not raw_lang:
+        return None
+    cleaned = raw_lang.strip()
+    if not cleaned or cleaned.lower() == "auto":
+        return None
+    short = cleaned.lower().split("-")[0].split("_")[0]
+    return _MOSS_LANG_MAP.get(short, cleaned)
+
+
+_JSON_STT_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
+
+
+def _parse_json_stt_segments(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Parse VibeVoice-ASR style JSON turn arrays into readable text and segments."""
+    cleaned = raw_text.strip()
+    match = _JSON_STT_ARRAY_RE.search(cleaned)
+    if not match:
+        return cleaned, []
+    try:
+        parsed = json.loads(match.group(0))
+    except ValueError:
+        return cleaned, []
+    if not isinstance(parsed, list):
+        return cleaned, []
+    segments = _normalize_stt_segments(parsed)
+    if not segments:
+        return cleaned, []
+    return "\n".join(seg["text"] for seg in segments), segments
+
+
 def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
     """Normalize dict or attribute-based STT segments into standard dicts."""
     if not raw_segments:
@@ -157,15 +231,32 @@ def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for item in raw_segments:
         if isinstance(item, dict):
-            seg_text = str(item.get("text", "")).strip()
-            start = item.get("start", 0.0)
-            end = item.get("end", 0.0)
+            seg_text = str(
+                item.get("text")
+                or item.get("Content")
+                or item.get("content")
+                or ""
+            ).strip()
+            speaker = item.get("speaker")
+            if speaker is None:
+                speaker = item.get("Speaker")
+            start = item.get("start")
+            if start is None:
+                start = item.get("Start", 0.0)
+            end = item.get("end")
+            if end is None:
+                end = item.get("End", start)
         else:
-            seg_text = str(getattr(item, "text", "")).strip()
+            seg_text = str(
+                getattr(item, "text", None) or getattr(item, "content", None) or ""
+            ).strip()
+            speaker = getattr(item, "speaker", None)
             start = getattr(item, "start", 0.0)
-            end = getattr(item, "end", 0.0)
+            end = getattr(item, "end", start)
         if not seg_text:
             continue
+        if speaker is not None and not seg_text.startswith(f"[Speaker {speaker}]"):
+            seg_text = f"[Speaker {speaker}] {seg_text}"
         normalized.append(
             {
                 "start": float(start if start is not None else 0.0),
@@ -387,8 +478,14 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
             if req.voice_sample_path or tts_model_type == "base" or is_06b_non_design:
                 design_prompt = None
         lang = req.language if req.language and req.language.lower() != "auto" else None
+        if "moss_tts" in model_type or "moss-tts" in model_dir_low:
+            lang = _resolve_moss_language(lang)
         raw_voice = str(extra.get("preset_voice_id") or extra.get("voice") or "").strip()
         voice = raw_voice if raw_voice and raw_voice.lower() not in {"default", "__default__"} else None
+        if voice is None and (
+            "vibevoice_streaming" in model_type or "vibevoice-realtime" in model_dir_low
+        ):
+            voice = "en-Emma_woman"
         synth_text = req.text
         if ("dia" in model_type or "/dia-" in model_dir_low or "models--mlx-community--dia-" in model_dir_low) and (
             "[S1]" not in synth_text and "[S2]" not in synth_text
@@ -416,7 +513,9 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
             gen_kwargs = {k: v for k, v in gen_kwargs.items() if v is not None}
 
         for result in self._model.generate(**gen_kwargs):
-            chunks.append(np.asarray(result.audio, dtype=np.float32))
+            chunk = _normalize_audio_chunk_to_mono(result.audio)
+            if chunk.size > 0:
+                chunks.append(chunk)
             sample_rate = int(getattr(result, "sample_rate", sample_rate))
 
         if not chunks:
@@ -466,6 +565,11 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
         text = str(getattr(res, "text", res)).strip()
         raw_segments = getattr(res, "segments", None) or getattr(res, "sentences", None) or []
         segments = _normalize_stt_segments(raw_segments)
+        if not segments and text.startswith("["):
+            parsed_text, parsed_segments = _parse_json_stt_segments(text)
+            if parsed_segments:
+                text = parsed_text
+                segments = parsed_segments
         detected_language = getattr(res, "language", None) or lang
         return TranscriptionResult(text=text, language=detected_language, segments=segments)
 

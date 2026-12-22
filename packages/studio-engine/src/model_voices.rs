@@ -202,6 +202,30 @@ const ORPHEUS_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
     ("zoe", "Zoe (Female)", "female", "Calm, smooth English female voice", false),
 ];
 
+const VIBEVOICE_REALTIME_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
+    ("en-Emma_woman", "Emma (Female EN)", "female", "en", true),
+    ("en-Grace_woman", "Grace (Female EN)", "female", "en", false),
+    ("en-Carter_man", "Carter (Male EN)", "male", "en", false),
+    ("en-Davis_man", "Davis (Male EN)", "male", "en", false),
+    ("en-Frank_man", "Frank (Male EN)", "male", "en", false),
+    ("en-Mike_man", "Mike (Male EN)", "male", "en", false),
+    ("in-Samuel_man", "Samuel (Male IN-EN)", "male", "en", false),
+    ("de-Spk0_man", "Speaker 0 (Male DE)", "male", "de", false),
+    ("de-Spk1_woman", "Speaker 1 (Female DE)", "female", "de", false),
+    ("fr-Spk0_man", "Speaker 0 (Male FR)", "male", "fr", false),
+    ("fr-Spk1_woman", "Speaker 1 (Female FR)", "female", "fr", false),
+    ("it-Spk0_woman", "Speaker 0 (Female IT)", "female", "it", false),
+    ("it-Spk1_man", "Speaker 1 (Male IT)", "male", "it", false),
+    ("jp-Spk0_man", "Speaker 0 (Male JA)", "male", "ja", false),
+    ("jp-Spk1_woman", "Speaker 1 (Female JA)", "female", "ja", false),
+    ("kr-Spk0_woman", "Speaker 0 (Female KO)", "female", "ko", false),
+    ("kr-Spk1_man", "Speaker 1 (Male KO)", "male", "ko", false),
+    ("nl-Spk0_man", "Speaker 0 (Male NL)", "male", "nl", false),
+    ("pl-Spk0_man", "Speaker 0 (Male PL)", "male", "pl", false),
+    ("pt-Spk0_woman", "Speaker 0 (Female PT)", "female", "pt", false),
+    ("sp-Spk0_woman", "Speaker 0 (Female ES)", "female", "es", false),
+];
+
 const SUPERTONIC_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
     ("F1", "F1 (Female 1)", "female", "Supertonic 3 preset style (Female, 31 languages)", true),
     ("F2", "F2 (Female 2)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
@@ -554,6 +578,7 @@ pub async fn discover_model_voices(
         let is_zerotts = driver.contains("zerotts") || repo.contains("zerotts");
         let is_supertonic = driver.contains("supertonic") || repo.contains("supertonic");
         let is_orpheus = driver.contains("orpheus") || repo.contains("orpheus");
+        let is_vibevoice = driver == "vibevoice-tts" || repo.contains("vibevoice-realtime");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro = driver.contains("kokoro") || repo.contains("kokoro");
         let is_qwen3_custom = (driver.contains("qwen3") || repo.contains("qwen3-tts"))
@@ -571,6 +596,9 @@ pub async fn discover_model_voices(
         } else if is_orpheus {
             source = "builtin";
             raw_voices = find_orpheus_voices();
+        } else if is_vibevoice {
+            source = "builtin";
+            raw_voices = find_vibevoice_voices();
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
             source = "builtin";
             raw_voices = v;
@@ -1444,6 +1472,22 @@ fn find_orpheus_voices() -> Vec<Value> {
                 "gender": gender,
                 "language": "en",
                 "description": desc,
+                "is_default": is_def,
+            })
+        })
+        .collect()
+}
+
+fn find_vibevoice_voices() -> Vec<Value> {
+    VIBEVOICE_REALTIME_PRESETS
+        .iter()
+        .map(|(id, name, gender, lang, is_def)| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": lang,
+                "description": "VibeVoice Realtime built-in preset voice",
                 "is_default": is_def,
             })
         })

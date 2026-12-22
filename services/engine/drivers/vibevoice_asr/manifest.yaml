@@ -1,0 +1,26 @@
+id: vibevoice-asr
+name: Microsoft VibeVoice ASR (60-min Diarization STT)
+version: "1.0.0"
+task: stt
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "transformers>=5.3.0"
+    - "torch"
+    - "accelerate"
+    - "librosa"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["microsoft/VibeVoice-ASR-HF", "microsoft/VibeVoice-ASR*"]

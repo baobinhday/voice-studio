@@ -271,6 +271,16 @@ pub fn resolve_model_chunk_limits(repo_id: &str, driver_id: &str) -> ChunkLimits
             soft_max_chars: 320,
             hard_max_chars: 320,
         }
+    } else if drv.starts_with("moss-tts")
+        || repo.contains("moss-tts")
+        || drv == "vibevoice-tts"
+        || repo.contains("vibevoice-realtime")
+    {
+        ChunkLimits {
+            target_chars: 260,
+            soft_max_chars: 380,
+            hard_max_chars: 380,
+        }
     } else if drv == "dia"
         || drv == "dia2"
         || repo.contains("nari-labs/dia")

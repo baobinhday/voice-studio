@@ -744,6 +744,8 @@ fn driver_companion_repos(driver_id: &str) -> &'static [&'static str] {
         "vieneu-tts" => &["neuphonic/neucodec-onnx-decoder-int8", "neuphonic/neucodec"],
         "dia" => &["descript/dac_44khz"],
         "dia2" => &["kyutai/mimi"],
+        "moss-tts" => &["OpenMOSS-Team/MOSS-Audio-Tokenizer-v2"],
+        "moss-tts-nano" => &["OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano"],
         _ => &[],
     }
 }

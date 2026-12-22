@@ -1,0 +1,29 @@
+id: vibevoice-tts
+name: Microsoft VibeVoice Realtime 0.5B
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: true
+  emotions: []
+hardware:
+  darwin_arm64: ["mps", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "cpu"]
+dependencies:
+  common:
+    - "git+https://github.com/microsoft/VibeVoice.git"
+    - "transformers==4.51.3"
+    - "torch"
+    - "accelerate"
+    - "diffusers"
+    - "soundfile"
+    - "numpy"
+    - "scipy"
+    - "librosa"
+hf_match:
+  repo_patterns: ["microsoft/VibeVoice-Realtime-0.5B", "*VibeVoice-Realtime*"]

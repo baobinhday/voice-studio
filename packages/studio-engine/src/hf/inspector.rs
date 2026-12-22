@@ -130,6 +130,19 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
             Some(("tts", "mlx-audio", true))
         }
         "funaudiollm/cosyvoice2-0.5b" => Some(("tts", "cosyvoice", true)),
+        "openmoss-team/moss-tts-nano" | "openmoss-team/moss-tts-nano-100m" => {
+            Some(("tts", "moss-tts-nano", true))
+        }
+        "openmoss-team/moss-tts-local-transformer-v1.5" => Some(("tts", "moss-tts", true)),
+        "mlx-community/moss-tts-local-transformer-v1.5-4bit" => {
+            Some(("tts", "mlx-audio", false))
+        }
+        "microsoft/vibevoice-realtime-0.5b" => Some(("tts", "vibevoice-tts", false)),
+        "mlx-community/vibevoice-realtime-0.5b-4bit" => Some(("tts", "mlx-audio", false)),
+        "microsoft/vibevoice-asr-hf" | "microsoft/vibevoice-asr" => {
+            Some(("stt", "vibevoice-asr", false))
+        }
+        "mlx-community/vibevoice-asr-4bit" => Some(("stt", "mlx-audio", false)),
         "coqui/xtts-v2" | "capleaf/vixtts" => Some(("tts", "coqui-tts", true)),
         "openai/whisper-large-v3-turbo" => Some(("stt", "transformers", false)),
         "ace-step/ace-step1.5" | "ace-music/ace-step1.5" => Some(("music", "ace-step", false)),
@@ -334,14 +347,14 @@ pub fn classify_task(
     if [
         "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
         "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
-        "s2-pro", "orpheus", "dia-1.6b", "dia2-",
+        "s2-pro", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))
     {
         return "tts".to_string();
     }
-    if ["whisper", "asr", "stt", "transcrib"]
+    if ["whisper", "asr", "stt", "transcrib", "vibevoice-asr"]
         .iter()
         .any(|k| lowered_repo.contains(k))
     {
@@ -463,6 +476,16 @@ pub fn select_driver(
         push_front(&mut candidates, "fish-speech");
     } else if (lowered_repo.contains("cosyvoice") || model_type.contains("cosyvoice")) && !is_mlx {
         push_front(&mut candidates, "cosyvoice");
+    } else if (model_type == "moss_tts_nano" || lowered_repo.contains("moss-tts-nano")) && !is_mlx {
+        push_front(&mut candidates, "moss-tts-nano");
+    } else if (model_type == "moss_tts_local" || lowered_repo.contains("moss-tts")) && !is_mlx {
+        push_front(&mut candidates, "moss-tts");
+    } else if (model_type == "vibevoice_streaming" || lowered_repo.contains("vibevoice-realtime"))
+        && !is_mlx
+    {
+        push_front(&mut candidates, "vibevoice-tts");
+    } else if (model_type == "vibevoice_asr" || lowered_repo.contains("vibevoice-asr")) && !is_mlx {
+        push_front(&mut candidates, "vibevoice-asr");
     } else if lowered_repo.contains("ace-step") {
         push_front(&mut candidates, "ace-step");
     } else if lowered_repo.contains("heartmula") {
