@@ -259,6 +259,12 @@ pub fn resolve_model_chunk_limits(repo_id: &str, driver_id: &str) -> ChunkLimits
                 hard_max_chars: 320,
             }
         }
+    } else if drv.contains("supertonic") || repo.contains("supertonic") {
+        ChunkLimits {
+            target_chars: 240,
+            soft_max_chars: 300,
+            hard_max_chars: 300,
+        }
     } else if drv.contains("kokoro") || repo.contains("kokoro") {
         ChunkLimits {
             target_chars: 260,
@@ -353,6 +359,9 @@ const OMNIVOICE_DELIVERY_CANONICAL: &[&str] = &["[whispering]"];
 const VIENEU_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]", "[clear throat]"];
 const VIENEU_NATIVE_TAGS: &[&str] = &["[cười]", "[thở dài]", "[hắng giọng]"];
 
+const SUPERTONIC_SOUND_CANONICAL: &[&str] = &["[laugh]", "[sigh]"];
+const SUPERTONIC_NATIVE_TAGS: &[&str] = &["<laugh>", "<sigh>", "<breath>"];
+
 /// Per-model canonical expression tag capabilities exposed via REST API and MCP.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelSupportedTags {
@@ -420,6 +429,9 @@ pub fn resolve_model_native_inline_tags(
     }
     if driver == "vieneu-tts" {
         return vec_strings(VIENEU_NATIVE_TAGS);
+    }
+    if driver == "supertonic" || repo.contains("supertonic") {
+        return vec_strings(SUPERTONIC_NATIVE_TAGS);
     }
     driver_emotions.to_vec()
 }
@@ -517,6 +529,14 @@ pub fn resolve_model_supported_tags(
             delivery: Vec::new(),
             pause,
             syntax: "brackets_vi".to_string(),
+        };
+    }
+    if driver == "supertonic" || repo.contains("supertonic") {
+        return ModelSupportedTags {
+            sounds: vec_strings(SUPERTONIC_SOUND_CANONICAL),
+            delivery: Vec::new(),
+            pause,
+            syntax: "angle".to_string(),
         };
     }
 
@@ -677,7 +697,7 @@ pub fn delivery_instructions_map() -> serde_json::Value {
 
 const EMOTION_GROUPS: &[&[&str]] = &[
     // Canonical Sounds (9)
-    &["[laugh]", "[laughter]", "(laughing)", "<laughter>", "[cười]"],
+    &["[laugh]", "[laughter]", "(laughing)", "<laughter>", "<laugh>", "[cười]"],
     &["[chuckle]", "(chuckling)", "[cười nhẹ]"],
     &["[gasp]", "(gasping)", "<gasp>"],
     &["[cough]", "(coughing)", "<cough>"],

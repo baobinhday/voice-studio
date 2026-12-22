@@ -191,6 +191,19 @@ const KOKORO_FALLBACK_PRESETS: &[(&str, &str, &str, bool)] = &[
     ("bm_george", "George (Male UK)", "British English", false),
 ];
 
+const SUPERTONIC_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
+    ("F1", "F1 (Female 1)", "female", "Supertonic 3 preset style (Female, 31 languages)", true),
+    ("F2", "F2 (Female 2)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
+    ("F3", "F3 (Female 3)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
+    ("F4", "F4 (Female 4)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
+    ("F5", "F5 (Female 5)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
+    ("M1", "M1 (Male 1)", "male", "Supertonic 3 preset style (Male, 31 languages)", false),
+    ("M2", "M2 (Male 2)", "male", "Supertonic 3 preset style (Male, 31 languages)", false),
+    ("M3", "M3 (Male 3)", "male", "Supertonic 3 preset style (Male, 31 languages)", false),
+    ("M4", "M4 (Male 4)", "male", "Supertonic 3 preset style (Male, 31 languages)", false),
+    ("M5", "M5 (Male 5)", "male", "Supertonic 3 preset style (Male, 31 languages)", false),
+];
+
 /// Normalized built-in preset voice entry discovered from a worker or local model assets.
 #[derive(Debug, Clone)]
 pub struct DiscoveredVoice {
@@ -409,6 +422,8 @@ pub fn is_vietnamese_model_hint(model: &ModelRow) -> bool {
         || driver.contains("vieneu")
         || repo.contains("zerotts")
         || driver.contains("zerotts")
+        || repo.contains("supertonic")
+        || driver.contains("supertonic")
         || repo.contains("vixtts")
         || repo.contains("viet")
 }
@@ -526,6 +541,7 @@ pub async fn discover_model_voices(
         let repo = model.hf_repo_id.to_ascii_lowercase();
         let is_vieneu = driver.contains("vieneu") || repo.contains("vieneu");
         let is_zerotts = driver.contains("zerotts") || repo.contains("zerotts");
+        let is_supertonic = driver.contains("supertonic") || repo.contains("supertonic");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro = driver.contains("kokoro") || repo.contains("kokoro");
         let is_qwen3_custom = (driver.contains("qwen3") || repo.contains("qwen3-tts"))
@@ -537,6 +553,9 @@ pub async fn discover_model_voices(
         } else if is_zerotts && let Some(v) = non_empty(find_zerotts_voices(model, settings)) {
             source = "manifest";
             raw_voices = v;
+        } else if is_supertonic {
+            source = "builtin";
+            raw_voices = find_supertonic_voices(model, settings);
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
             source = "builtin";
             raw_voices = v;
@@ -1398,6 +1417,68 @@ fn find_manifest_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         }
     }
     Vec::new()
+}
+
+fn find_supertonic_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
+    for folder in candidate_model_dirs(model, settings) {
+        let style_dir = folder.join("voice_styles");
+        if style_dir.is_dir()
+            && let Ok(entries) = fs::read_dir(&style_dir)
+        {
+            let mut files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                })
+                .collect();
+            files.sort();
+            if !files.is_empty() {
+                let has_f1 = files
+                    .iter()
+                    .any(|p| p.file_stem().and_then(|s| s.to_str()) == Some("F1"));
+                return files
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(idx, p)| {
+                        let stem = p.file_stem()?.to_str()?.to_string();
+                        let upper = stem.to_ascii_uppercase();
+                        let (gender, g_label) = if upper.starts_with('F') {
+                            ("female", "Female")
+                        } else if upper.starts_with('M') {
+                            ("male", "Male")
+                        } else {
+                            ("", "Neutral")
+                        };
+                        Some(json!({
+                            "id": stem,
+                            "name": format!("{stem} ({g_label})"),
+                            "gender": gender,
+                            "language": "multi",
+                            "description": format!("Supertonic 3 preset style ({g_label}, 31 languages)"),
+                            "is_default": if has_f1 { stem == "F1" } else { idx == 0 },
+                        }))
+                    })
+                    .collect();
+            }
+        }
+    }
+    SUPERTONIC_PRESETS
+        .iter()
+        .map(|(id, name, gender, desc, is_def)| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": "multi",
+                "description": desc,
+                "is_default": is_def,
+            })
+        })
+        .collect()
 }
 
 fn find_kokoro_voices(model: &ModelRow) -> Vec<Value> {

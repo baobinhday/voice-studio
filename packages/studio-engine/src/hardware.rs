@@ -200,6 +200,7 @@ pub fn detect_hardware() -> HardwareProfile {
             "faster-whisper".into(),
             "vieneu-tts".into(),
             "zerotts".into(),
+            "supertonic".into(),
             "transformers".into(),
         ];
         mem.total_bytes

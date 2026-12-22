@@ -41,6 +41,7 @@ const CPU_OFFLOADABLE_DRIVERS: &[&str] = &[
     "faster-whisper",
     "kokoro",
     "zerotts",
+    "supertonic",
     "coqui-tts",
     "audio-separator",
     "luxtts",
@@ -55,6 +56,7 @@ const GPU_ACCEL_DRIVERS: &[&str] = &[
     "chatterbox-flash",
     "qwen3-tts",
     "kokoro",
+    "supertonic",
     "vieneu-tts",
     "voxcpm",
     "omnivoice",
@@ -198,6 +200,27 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         tags: &["text-to-speech", "onnx", "vietnamese"],
         aliases: &[],
         github_url: Some("https://github.com/zeroweight-ai/ZeroTTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "Supertone/supertonic-3",
+        name: "Supertonic 3 · ONNX",
+        task_type: "tts",
+        recommended_driver: "supertonic",
+        summary_vi: "Đa ngôn ngữ siêu nhẹ (~383 MB, 31 ngôn ngữ có tiếng Việt), âm thanh 44.1kHz chạy thuần Rust ONNX siêu nhanh với 10 giọng mẫu và thẻ <laugh>, <sigh>, <breath>.",
+        summary_en: "Ultra-fast 44.1kHz ONNX TTS (~383 MB) across 31 languages including Vietnamese, with 10 preset voices (F1–F5, M1–M5) and <laugh>, <sigh>, <breath> tags.",
+        languages: &["VI", "EN", "KO", "JA", "31 languages", "FR", "DE", "ES", "AR"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 383 * MIB,
+        estimated_ram_bytes: 900 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["onnx/*", "voice_styles/*", "config.json", "README.md", "LICENSE"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx", "vietnamese"],
+        aliases: &[],
+        github_url: Some("https://github.com/supertone-inc/supertonic"),
     },
     CatalogModelEntry {
         repo_id: "hynt/F5-TTS-Vietnamese-ViVoice",
@@ -1261,7 +1284,7 @@ pub fn evaluate_compatibility(
         ("optimal", "gpu_accelerated")
     } else if (lowered_repo.contains("gguf")
         || lowered_repo.contains("onnx")
-        || matches!(driver, "onnx-gguf" | "vieneu-tts" | "faster-whisper" | "zerotts"))
+        || matches!(driver, "onnx-gguf" | "vieneu-tts" | "faster-whisper" | "zerotts" | "supertonic"))
         && estimated_ram_bytes <= 2_560 * MIB
     {
         ("optimal", "gguf_fast_cpu")
@@ -1311,7 +1334,7 @@ pub fn detect_native_runtime_hint(
     let has_tag = |needle: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(needle));
     if driver == "kokoro" && (repo.contains("onnx") || has_tag("onnx")) {
         Some("onnx")
-    } else if driver == "zerotts" {
+    } else if driver == "zerotts" || driver == "supertonic" {
         Some("onnx")
     } else if driver == "vieneu-tts"
         && (repo.contains("v3-turbo")
@@ -1803,6 +1826,10 @@ mod tests {
         );
         assert_eq!(
             detect_native_runtime_hint("zeroweight-ai/ZeroTTS", "zerotts", &onnx_tags),
+            Some("onnx")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("Supertone/supertonic-3", "supertonic", &onnx_tags),
             Some("onnx")
         );
         assert_eq!(

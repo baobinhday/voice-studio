@@ -79,6 +79,7 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "pnnbao-ump/vieneu-tts-0.3b-q4-gguf"
         | "pnnbao-ump/vieneu-tts-0.3b" => Some(("tts", "vieneu-tts", true)),
         "zeroweight-ai/zerotts" => Some(("tts", "zerotts", false)),
+        "supertone/supertonic-3" | "supertone/supertonic-2" => Some(("tts", "supertonic", false)),
         "onnx-community/kokoro-82m-v1.0-onnx" | "hexgrad/kokoro-82m" => {
             Some(("tts", "kokoro", false))
         }
@@ -313,7 +314,7 @@ pub fn classify_task(
     }
     if [
         "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
-        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts",
+        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))
@@ -396,6 +397,8 @@ pub fn select_driver(
         && !is_mlx
     {
         push_front(&mut candidates, "zerotts");
+    } else if lowered_repo.contains("supertonic") && !is_mlx {
+        push_front(&mut candidates, "supertonic");
     } else if lowered_repo.contains("faster-whisper")
         || lowered_repo.contains("whisper.cpp")
         || has_ggml_whisper

@@ -1,9 +1,10 @@
-//! Specialized Rust native worker binary for ONNX TTS engines (`VieNeu-TTS v3 Turbo`, `ZeroTTS`, `Kokoro-ONNX`).
+//! Specialized Rust native worker binary for ONNX TTS engines (`VieNeu-TTS v3 Turbo`, `ZeroTTS`, `Kokoro-ONNX`, `Supertonic 3`).
 
 mod kaldi_fbank;
 mod kokoro;
 mod npy;
 mod ort_util;
+mod supertonic;
 mod vieneu_v3;
 mod zerotts;
 
@@ -15,11 +16,13 @@ use native_worker_rpc::{
 };
 
 use kokoro::{KokoroEngine, is_kokoro_model_dir};
+use supertonic::{SupertonicEngine, is_supertonic_model_dir};
 use vieneu_v3::{VieNeuV3Engine, is_vieneu_v3_model_dir};
 use zerotts::ZeroTtsEngine;
 
 enum OnnxEngine {
     VieNeuV3(Box<VieNeuV3Engine>),
+    Supertonic(Box<SupertonicEngine>),
     ZeroTts(Box<ZeroTtsEngine>),
     Kokoro(KokoroEngine),
 }
@@ -40,6 +43,8 @@ impl NativeWorker for OnnxWorker {
         let model_dir = Path::new(&params.model_dir);
         let loaded = if is_vieneu_v3_model_dir(model_dir) {
             OnnxEngine::VieNeuV3(Box::new(VieNeuV3Engine::load(model_dir, &params.config)?))
+        } else if is_supertonic_model_dir(model_dir) {
+            OnnxEngine::Supertonic(Box::new(SupertonicEngine::load(model_dir)?))
         } else if is_kokoro_model_dir(model_dir) {
             OnnxEngine::Kokoro(KokoroEngine::load(model_dir)?)
         } else {
@@ -56,6 +61,7 @@ impl NativeWorker for OnnxWorker {
     ) -> Result<SynthesisResult, WorkerError> {
         match self.engine.as_mut() {
             Some(OnnxEngine::VieNeuV3(engine)) => engine.synthesize(params, notifier),
+            Some(OnnxEngine::Supertonic(engine)) => engine.synthesize(params, notifier),
             Some(OnnxEngine::ZeroTts(engine)) => engine.synthesize(params, notifier),
             Some(OnnxEngine::Kokoro(engine)) => engine.synthesize(params, notifier),
             None => Err(WorkerError::NotLoaded),
@@ -65,6 +71,7 @@ impl NativeWorker for OnnxWorker {
     fn list_voices(&self) -> Result<Vec<VoiceInfo>, WorkerError> {
         match &self.engine {
             Some(OnnxEngine::VieNeuV3(engine)) => Ok(engine.list_voices()),
+            Some(OnnxEngine::Supertonic(engine)) => Ok(engine.list_voices()),
             Some(OnnxEngine::ZeroTts(engine)) => Ok(engine.list_voices()),
             Some(OnnxEngine::Kokoro(engine)) => Ok(engine.list_voices()),
             None => Ok(Vec::new()),

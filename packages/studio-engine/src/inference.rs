@@ -33,6 +33,7 @@ const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
     "transformers",
     "onnx-gguf",
     "zerotts",
+    "supertonic",
     "coqui-tts",
     "chatterbox",
 ];
