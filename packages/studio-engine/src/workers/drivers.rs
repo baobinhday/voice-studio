@@ -216,11 +216,86 @@ pub fn evaluate_driver_host_status(
     let compatible = !supported_accelerators.is_empty();
 
     let env_dir = envs_dir.join(&manifest.id);
+    let expected_marker = env_provision_marker_value(&manifest.version, hardware);
     let env_ready = [".provisioned", ".installed-version"].iter().any(|marker| {
         fs::read_to_string(env_dir.join(marker))
-            .is_ok_and(|content| content.trim() == manifest.version)
+            .is_ok_and(|content| content.trim() == expected_marker)
     });
     (env_ready, compatible, supported_accelerators)
+}
+
+/// Compute the `.provisioned` marker string scoped to CUDA/ROCm wheel revisions.
+///
+/// Non-darwin CUDA/ROCm hosts receive a `-v2` suffix so legacy venvs installed
+/// against the stale `cu124`/`rocm6.2` indices automatically re-provision with
+/// GPU-enabled PyTorch wheels; macOS and CPU-only hosts keep plain versions.
+#[must_use]
+pub fn env_provision_marker_value(manifest_version: &str, hardware: &HardwareProfile) -> String {
+    if !hardware.os.eq_ignore_ascii_case("darwin") {
+        if hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("cuda")) {
+            return format!("{manifest_version}|cuda-v2");
+        }
+        if hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("rocm")) {
+            return format!("{manifest_version}|rocm-v2");
+        }
+    }
+    manifest_version.to_string()
+}
+
+fn build_uv_pip_install_args(
+    python_exe: &Path,
+    driver: &DriverSpec,
+    hardware: &HardwareProfile,
+    settings: &Settings,
+    packages: &[String],
+    use_torch_backend: bool,
+) -> Vec<String> {
+    let mut install_args = vec![
+        "pip".to_string(),
+        "install".to_string(),
+        "--python".to_string(),
+        python_exe.to_string_lossy().into_owned(),
+        "--upgrade".to_string(),
+    ];
+    if !hardware.os.eq_ignore_ascii_case("darwin") {
+        let has_cuda = hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("cuda"));
+        let has_rocm = hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("rocm"));
+        if has_cuda || has_rocm {
+            if use_torch_backend {
+                install_args.push("--torch-backend".to_string());
+                install_args.push("auto".to_string());
+            } else if has_cuda {
+                for url in [
+                    "https://download.pytorch.org/whl/cu128",
+                    "https://download.pytorch.org/whl/cu126",
+                    "https://download.pytorch.org/whl/cu124",
+                ] {
+                    install_args.push("--extra-index-url".to_string());
+                    install_args.push(url.to_string());
+                }
+                install_args.push("--index-strategy".to_string());
+                install_args.push("unsafe-best-match".to_string());
+            } else {
+                for url in [
+                    "https://download.pytorch.org/whl/rocm6.4",
+                    "https://download.pytorch.org/whl/rocm6.2",
+                ] {
+                    install_args.push("--extra-index-url".to_string());
+                    install_args.push(url.to_string());
+                }
+                install_args.push("--index-strategy".to_string());
+                install_args.push("unsafe-best-match".to_string());
+            }
+        }
+    }
+    let excludes_file = driver.root_dir.join("excludes.txt");
+    if excludes_file.is_file() {
+        install_args.push("--excludes".to_string());
+        install_args.push(excludes_file.to_string_lossy().into_owned());
+    }
+    install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
+    install_args.extend(packages.iter().cloned());
+    install_args
 }
 
 fn venv_python_path(venv_dir: &Path) -> PathBuf {
@@ -352,11 +427,12 @@ impl EnvProvisioner {
             .clone()
     }
 
-    /// Return `true` if a compatible native binary exists or the isolated venv matches manifest version.
+    /// Return `true` if a compatible native binary exists or the isolated venv matches manifest version & backend.
     #[must_use]
     pub fn is_env_ready(
         &self,
         driver: &DriverSpec,
+        hardware: &HardwareProfile,
         model_dir: Option<&Path>,
         settings: &Settings,
     ) -> bool {
@@ -365,9 +441,10 @@ impl EnvProvisioner {
         }
         let venv_dir = settings.envs_dir().join(&driver.manifest.id);
         let python_exe = venv_python_path(&venv_dir);
+        let expected_marker = env_provision_marker_value(&driver.manifest.version, hardware);
         python_exe.is_file()
             && fs::read_to_string(venv_dir.join(".provisioned"))
-                .is_ok_and(|content| content.trim() == driver.manifest.version)
+                .is_ok_and(|content| content.trim() == expected_marker)
     }
 
     /// Return native binary (skipping `uv venv`) or create/update the driver's isolated `uv` venv.
@@ -388,9 +465,10 @@ impl EnvProvisioner {
         let venv_dir = settings.envs_dir().join(&driver.manifest.id);
         let python_exe = venv_python_path(&venv_dir);
         let marker = venv_dir.join(".provisioned");
+        let expected_marker = env_provision_marker_value(&driver.manifest.version, hardware);
         if python_exe.is_file()
             && fs::read_to_string(&marker)
-                .is_ok_and(|content| content.trim() == driver.manifest.version)
+                .is_ok_and(|content| content.trim() == expected_marker)
         {
             return Ok(python_exe);
         }
@@ -425,36 +503,24 @@ impl EnvProvisioner {
         }
         let packages = adapt_packages_for_hardware(packages, hardware);
 
-        let mut install_args = vec![
-            "pip".to_string(),
-            "install".to_string(),
-            "--python".to_string(),
-            python_exe.to_string_lossy().into_owned(),
-            "--upgrade".to_string(),
-        ];
-        if hardware.os != "darwin" {
-            if hardware.accelerators.iter().any(|a| a == "cuda") {
-                install_args.push("--extra-index-url".to_string());
-                install_args.push("https://download.pytorch.org/whl/cu124".to_string());
-                install_args.push("--index-strategy".to_string());
-                install_args.push("unsafe-best-match".to_string());
-            } else if hardware.accelerators.iter().any(|a| a == "rocm") {
-                install_args.push("--extra-index-url".to_string());
-                install_args.push("https://download.pytorch.org/whl/rocm6.2".to_string());
-                install_args.push("--index-strategy".to_string());
-                install_args.push("unsafe-best-match".to_string());
+        let install_args =
+            build_uv_pip_install_args(&python_exe, driver, hardware, settings, &packages, true);
+        if let Err(err) = run_cmd(&uv_bin, &install_args).await {
+            if err.to_string().contains("--torch-backend") {
+                let fallback_args = build_uv_pip_install_args(
+                    &python_exe,
+                    driver,
+                    hardware,
+                    settings,
+                    &packages,
+                    false,
+                );
+                run_cmd(&uv_bin, &fallback_args).await?;
+            } else {
+                return Err(err);
             }
         }
-        let excludes_file = driver.root_dir.join("excludes.txt");
-        if excludes_file.is_file() {
-            install_args.push("--excludes".to_string());
-            install_args.push(excludes_file.to_string_lossy().into_owned());
-        }
-        install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
-        install_args.extend(packages);
-
-        run_cmd(&uv_bin, &install_args).await?;
-        fs::write(&marker, &driver.manifest.version)?;
+        fs::write(&marker, &expected_marker)?;
         Ok(python_exe)
     }
 }
@@ -491,5 +557,74 @@ mod tests {
 
         let win = adapt_packages_for_hardware(pkgs.clone(), &hw("windows", "x86_64"));
         assert_eq!(win, pkgs);
+    }
+
+    #[test]
+    fn env_provision_marker_value_scopes_cuda_and_rocm_without_churning_macos() {
+        let mut win_cuda = hw("windows", "x86_64");
+        win_cuda.accelerators = vec!["cuda".into(), "cpu".into()];
+        assert_eq!(env_provision_marker_value("1.0.0", &win_cuda), "1.0.0|cuda-v2");
+
+        let mut linux_rocm = hw("linux", "x86_64");
+        linux_rocm.accelerators = vec!["rocm".into(), "cpu".into()];
+        assert_eq!(env_provision_marker_value("1.0.0", &linux_rocm), "1.0.0|rocm-v2");
+
+        let mut mac_mps = hw("darwin", "arm64");
+        mac_mps.accelerators = vec!["mps".into(), "cpu".into()];
+        assert_eq!(env_provision_marker_value("1.0.0", &mac_mps), "1.0.0");
+
+        let win_cpu = hw("windows", "x86_64");
+        assert_eq!(env_provision_marker_value("1.0.0", &win_cpu), "1.0.0");
+    }
+
+    #[test]
+    fn build_uv_pip_install_args_uses_torch_backend_auto_and_cu128_fallback_on_windows_cuda() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Settings::for_dirs(dir.path().join("data"), dir.path().join("hf"));
+        let driver = DriverSpec {
+            manifest: AdapterManifest {
+                id: "demo".into(),
+                name: "Demo".into(),
+                version: "1.0.0".into(),
+                task: "tts".into(),
+                runtime: "python".into(),
+                native_binary: None,
+                python: "3.12".into(),
+                capabilities: DriverCapabilities::default(),
+                hardware: BTreeMap::new(),
+                dependencies: BTreeMap::new(),
+                hf_match: BTreeMap::new(),
+            },
+            root_dir: dir.path().to_path_buf(),
+            adapter_path: None,
+            is_builtin: true,
+        };
+        let mut win_cuda = hw("windows", "x86_64");
+        win_cuda.accelerators = vec!["cuda".into(), "cpu".into()];
+        let pkgs = vec!["torch".to_string(), "soundfile".to_string()];
+
+        let modern = build_uv_pip_install_args(
+            Path::new("python.exe"),
+            &driver,
+            &win_cuda,
+            &cfg,
+            &pkgs,
+            true,
+        );
+        assert!(modern.windows(2).any(|w| w == ["--torch-backend", "auto"]));
+        assert!(!modern.iter().any(|a| a.contains("cu124")));
+
+        let legacy = build_uv_pip_install_args(
+            Path::new("python.exe"),
+            &driver,
+            &win_cuda,
+            &cfg,
+            &pkgs,
+            false,
+        );
+        assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu128"));
+        assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu126"));
+        assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu124"));
+        assert!(legacy.windows(2).any(|w| w == ["--index-strategy", "unsafe-best-match"]));
     }
 }

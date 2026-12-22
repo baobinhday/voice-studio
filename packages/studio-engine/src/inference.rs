@@ -282,7 +282,7 @@ pub async fn acquire_driver_worker_opts(
     let initial_stage = if native_bin.is_some()
         || state
             .provisioner
-            .is_env_ready(driver, Some(model_dir_path), &cfg)
+            .is_env_ready(driver, &state.hardware, Some(model_dir_path), &cfg)
     {
         "loading"
     } else {
@@ -475,7 +475,10 @@ pub async fn acquire_driver_worker_opts(
             driver.manifest.id
         ))
     })?;
-    if !state.provisioner.is_env_ready(driver, None, &cfg) {
+    if !state
+        .provisioner
+        .is_env_ready(driver, &state.hardware, None, &cfg)
+    {
         loading_guard.set_stage("provisioning");
     }
     let python_exe = state
@@ -723,7 +726,7 @@ pub async fn synthesize_to_wav_unlocked(
         let cfg = state.settings.read().await.clone();
         let stage = if state
             .provisioner
-            .is_env_ready(&driver, Some(Path::new(&model.local_path)), &cfg)
+            .is_env_ready(&driver, &state.hardware, Some(Path::new(&model.local_path)), &cfg)
         {
             "loading"
         } else {
@@ -1070,7 +1073,12 @@ pub async fn run_stt_pipeline(
                         let cfg = st_for_job.settings.read().await.clone();
                         let stage = if st_for_job
                             .provisioner
-                            .is_env_ready(&driver, Some(Path::new(&model.local_path)), &cfg)
+                            .is_env_ready(
+                                &driver,
+                                &st_for_job.hardware,
+                                Some(Path::new(&model.local_path)),
+                                &cfg,
+                            )
                         {
                             "loading"
                         } else {

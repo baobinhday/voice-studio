@@ -211,17 +211,36 @@ class EnvProvisioner:
             self._locks[env_id] = asyncio.Lock()
         return self._locks[env_id]
 
-    def is_env_ready(self, driver: DriverSpec, model_dir: str | Path | None = None) -> bool:
+    @staticmethod
+    def _env_provision_marker_value(
+        manifest_version: str,
+        hardware: HardwareProfile | None,
+    ) -> str:
+        if hardware is not None and hardware.os.lower() != "darwin":
+            accs = {a.lower() for a in hardware.accelerators}
+            if "cuda" in accs:
+                return f"{manifest_version}|cuda-v2"
+            if "rocm" in accs:
+                return f"{manifest_version}|rocm-v2"
+        return manifest_version
+
+    def is_env_ready(
+        self,
+        driver: DriverSpec,
+        model_dir: str | Path | None = None,
+        hardware: HardwareProfile | None = None,
+    ) -> bool:
         """Return True if a compatible native binary exists or the driver venv matches manifest version."""
         if resolve_native_binary_for_driver(driver, model_dir, self._settings) is not None:
             return True
         venv_dir = self._settings.envs_dir / driver.manifest.id
         python_exe = _venv_python_path(venv_dir)
         marker = venv_dir / ".provisioned"
+        expected = self._env_provision_marker_value(driver.manifest.version, hardware)
         return (
             python_exe.exists()
             and marker.exists()
-            and marker.read_text(encoding="utf-8").strip() == driver.manifest.version
+            and marker.read_text(encoding="utf-8").strip() == expected
         )
 
     async def ensure_env(
@@ -239,10 +258,11 @@ class EnvProvisioner:
             venv_dir = self._settings.envs_dir / env_id
             python_exe = _venv_python_path(venv_dir)
             marker = venv_dir / ".provisioned"
+            expected_marker = self._env_provision_marker_value(driver.manifest.version, hardware)
             if (
                 python_exe.exists()
                 and marker.exists()
-                and marker.read_text(encoding="utf-8").strip() == driver.manifest.version
+                and marker.read_text(encoding="utf-8").strip() == expected_marker
             ):
                 return python_exe
 
@@ -253,30 +273,43 @@ class EnvProvisioner:
             await _run_cmd([uv_bin, "venv", str(venv_dir), "--python", driver.manifest.python])
 
             packages = self._select_packages(driver.manifest, hardware)
-            install_cmd = [
-                uv_bin,
-                "pip",
-                "install",
-                "--python",
-                str(python_exe),
-                "--upgrade",
-            ]
-            index_url = self._pytorch_index_url(hardware)
-            if index_url:
-                install_cmd.extend(
-                    ["--extra-index-url", index_url, "--index-strategy", "unsafe-best-match"]
-                )
 
-            if driver.adapter_path is not None:
-                excludes_file = driver.adapter_path.parent / "excludes.txt"
-                if excludes_file.is_file():
-                    install_cmd.extend(["--excludes", str(excludes_file)])
-            if self._settings.sdk_dir.exists():
-                install_cmd.append(str(self._settings.sdk_dir))
-            install_cmd.extend(packages)
+            def _build_cmd(use_torch_backend: bool) -> list[str]:
+                cmd = [
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(python_exe),
+                    "--upgrade",
+                ]
+                if hardware.os.lower() != "darwin":
+                    accs = {a.lower() for a in hardware.accelerators}
+                    if "cuda" in accs or "rocm" in accs:
+                        if use_torch_backend:
+                            cmd.extend(["--torch-backend", "auto"])
+                        else:
+                            for url in self._pytorch_index_urls(hardware):
+                                cmd.extend(["--extra-index-url", url])
+                            cmd.extend(["--index-strategy", "unsafe-best-match"])
 
-            await _run_cmd(install_cmd)
-            marker.write_text(driver.manifest.version, encoding="utf-8")
+                if driver.adapter_path is not None:
+                    excludes_file = driver.adapter_path.parent / "excludes.txt"
+                    if excludes_file.is_file():
+                        cmd.extend(["--excludes", str(excludes_file)])
+                if self._settings.sdk_dir.exists():
+                    cmd.append(str(self._settings.sdk_dir))
+                cmd.extend(packages)
+                return cmd
+
+            try:
+                await _run_cmd(_build_cmd(use_torch_backend=True))
+            except RuntimeError as exc:
+                if "--torch-backend" in str(exc):
+                    await _run_cmd(_build_cmd(use_torch_backend=False))
+                else:
+                    raise
+            marker.write_text(expected_marker, encoding="utf-8")
             return python_exe
 
     @staticmethod
@@ -329,14 +362,27 @@ class EnvProvisioner:
         return EnvProvisioner.adapt_packages_for_hardware(selected, hardware)
 
     @staticmethod
+    def _pytorch_index_urls(hardware: HardwareProfile) -> list[str]:
+        if hardware.os.lower() == "darwin":
+            return []
+        accs = {a.lower() for a in hardware.accelerators}
+        if "cuda" in accs:
+            return [
+                "https://download.pytorch.org/whl/cu128",
+                "https://download.pytorch.org/whl/cu126",
+                "https://download.pytorch.org/whl/cu124",
+            ]
+        if "rocm" in accs:
+            return [
+                "https://download.pytorch.org/whl/rocm6.4",
+                "https://download.pytorch.org/whl/rocm6.2",
+            ]
+        return []
+
+    @staticmethod
     def _pytorch_index_url(hardware: HardwareProfile) -> str | None:
-        if hardware.os == "darwin":
-            return None
-        if "cuda" in hardware.accelerators:
-            return "https://download.pytorch.org/whl/cu124"
-        if "rocm" in hardware.accelerators:
-            return "https://download.pytorch.org/whl/rocm6.2"
-        return None
+        urls = EnvProvisioner._pytorch_index_urls(hardware)
+        return urls[0] if urls else None
 
 
 async def _run_cmd(cmd: list[str]) -> None:

@@ -767,7 +767,7 @@ async fn provision_model_runtime_after_download(
             let can_fallback_python = driver.manifest.runtime == "hybrid"
                 && driver.adapter_path.is_some()
                 && python_compatible;
-            if can_fallback_python && !provisioner.is_env_ready(driver, None, settings)
+            if can_fallback_python && !provisioner.is_env_ready(driver, hardware, None, settings)
                 && let Err(py_err) = provisioner.ensure_env(driver, hardware, None, settings).await
             {
                 warn!(
@@ -780,7 +780,7 @@ async fn provision_model_runtime_after_download(
     }
 
     if driver.manifest.runtime != "native"
-        && !provisioner.is_env_ready(driver, Some(snap_dir), settings)
+        && !provisioner.is_env_ready(driver, hardware, Some(snap_dir), settings)
     {
         emit_provisioning();
         if let Err(err) = provisioner

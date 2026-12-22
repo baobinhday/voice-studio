@@ -201,23 +201,9 @@ def _select_packages_and_flags(manifest: dict[str, Any], target: dict[str, Any])
         flags.extend(["--excludes", str(excludes_file)])
     if target["os"] != "darwin":
         if "cuda" in target["accelerators"]:
-            flags.extend(
-                [
-                    "--extra-index-url",
-                    "https://download.pytorch.org/whl/cu124",
-                    "--index-strategy",
-                    "unsafe-best-match",
-                ]
-            )
+            flags.extend(["--torch-backend", "auto"])
         elif "rocm" in target["accelerators"]:
-            flags.extend(
-                [
-                    "--extra-index-url",
-                    "https://download.pytorch.org/whl/rocm6.2",
-                    "--index-strategy",
-                    "unsafe-best-match",
-                ]
-            )
+            flags.extend(["--torch-backend", "auto"])
     return pkgs, flags
 
 

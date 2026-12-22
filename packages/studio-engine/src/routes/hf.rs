@@ -463,16 +463,22 @@ async fn hf_catalog(
     })))
 }
 
-fn is_driver_provisioned(cfg: &Settings, spec: &crate::workers::DriverSpec) -> bool {
+fn is_driver_provisioned(
+    cfg: &Settings,
+    hw: &crate::hardware::HardwareProfile,
+    spec: &crate::workers::DriverSpec,
+) -> bool {
     let env_dir = cfg.envs_dir().join(&spec.manifest.id);
+    let expected_marker = crate::workers::env_provision_marker_value(&spec.manifest.version, hw);
     [".provisioned", ".installed-version"].iter().any(|marker| {
         std::fs::read_to_string(env_dir.join(marker))
-            .is_ok_and(|content| content.trim() == spec.manifest.version)
+            .is_ok_and(|content| content.trim() == expected_marker)
     })
 }
 
 fn estimate_driver_venv_bytes(
     cfg: &Settings,
+    hw: &crate::hardware::HardwareProfile,
     registry: &HashMap<String, crate::workers::DriverSpec>,
     driver_id: &str,
     repo_id: &str,
@@ -484,7 +490,7 @@ fn estimate_driver_venv_bytes(
     let Some(spec) = registry.get(driver_id) else {
         return 0;
     };
-    if spec.manifest.runtime == "native" || is_driver_provisioned(cfg, spec) {
+    if spec.manifest.runtime == "native" || is_driver_provisioned(cfg, hw, spec) {
         0
     } else {
         ESTIMATED_PYTHON_VENV_BYTES
@@ -498,7 +504,9 @@ async fn hf_bundles(State(state): State<Arc<AppState>>) -> Result<Json<Value>, A
     let readiness = resolve_feature_readiness(&state.hardware, &installed, &registry);
     let mut unprovisioned_python_drivers: Vec<String> = registry
         .values()
-        .filter(|spec| spec.manifest.runtime != "native" && !is_driver_provisioned(&cfg, spec))
+        .filter(|spec| {
+            spec.manifest.runtime != "native" && !is_driver_provisioned(&cfg, &state.hardware, spec)
+        })
         .map(|spec| spec.manifest.id.clone())
         .collect();
     unprovisioned_python_drivers.sort();
@@ -604,14 +612,21 @@ async fn hf_inspect(
         for drv in drivers.iter().filter_map(Value::as_str) {
             driver_venv_bytes_map.insert(
                 drv.to_string(),
-                estimate_driver_venv_bytes(&cfg, &registry, drv, &repo_id, &tags),
+                estimate_driver_venv_bytes(&cfg, &state.hardware, &registry, drv, &repo_id, &tags),
             );
         }
     }
     if !recommended_driver.is_empty() && !driver_venv_bytes_map.contains_key(&recommended_driver) {
         driver_venv_bytes_map.insert(
             recommended_driver.clone(),
-            estimate_driver_venv_bytes(&cfg, &registry, &recommended_driver, &repo_id, &tags),
+            estimate_driver_venv_bytes(
+                &cfg,
+                &state.hardware,
+                &registry,
+                &recommended_driver,
+                &repo_id,
+                &tags,
+            ),
         );
     }
     let default_venv_bytes = driver_venv_bytes_map

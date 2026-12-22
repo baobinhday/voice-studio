@@ -108,15 +108,48 @@ def _release_accelerator_memory() -> None:
                 torch_mod.mps.empty_cache()
 
 
+def _resolve_effective_device(requested: str) -> str:
+    """Fall back from CUDA/MPS to CPU when PyTorch is installed without that backend."""
+    dev = (requested or "cpu").strip() or "cpu"
+    low = dev.lower()
+    if low == "cuda" or low.startswith("cuda:"):
+        try:
+            import torch  # type: ignore[import-not-found]
+        except ImportError:
+            return dev
+        if not hasattr(torch, "cuda") or not torch.cuda.is_available():
+            print(
+                f"[voice-studio-worker] Requested device '{dev}' unavailable in installed PyTorch; falling back to 'cpu'.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return "cpu"
+    elif low == "mps":
+        try:
+            import torch  # type: ignore[import-not-found]
+        except ImportError:
+            return dev
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        if mps_backend is None or not mps_backend.is_available():
+            print(
+                "[voice-studio-worker] Requested device 'mps' unavailable in installed PyTorch; falling back to 'cpu'.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return "cpu"
+    return dev
+
+
 def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, bool]:
     if method == "ping":
         return {"status": "ok"}, False
 
     if method == "load":
         _patch_torch_jit_compat()
+        effective_device = _resolve_effective_device(params.get("device", "cpu"))
         adapter.load(
             model_dir=params["model_dir"],
-            device=params.get("device", "cpu"),
+            device=effective_device,
             config=params.get("config", {}),
         )
         return {"loaded": True}, False
