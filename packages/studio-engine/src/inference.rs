@@ -13,8 +13,8 @@ use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::media::{
-    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_omnivoice_model,
-    prepare_speech_segments_with_limits, resolve_model_chunk_limits,
+    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_libra_tts_model,
+    is_omnivoice_model, prepare_speech_segments_with_limits, resolve_model_chunk_limits,
     resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
 };
 use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
@@ -37,6 +37,7 @@ const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
     "orpheus-tts",
     "coqui-tts",
     "chatterbox",
+    "libra-tts",
 ];
 
 fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {
@@ -653,6 +654,7 @@ pub async fn synthesize_to_wav_unlocked(
         &driver.manifest.capabilities.emotions,
     );
     let is_omnivoice = is_omnivoice_model(&model.hf_repo_id, &model.driver_id);
+    let is_libra = is_libra_tts_model(&model.hf_repo_id, &model.driver_id);
     let is_qwen3 = model.driver_id.eq_ignore_ascii_case("qwen3-tts")
         || model.hf_repo_id.to_ascii_lowercase().contains("qwen3-tts");
     let can_instruct = supports_delivery_instruct(&model.hf_repo_id, &model.driver_id);
@@ -832,6 +834,10 @@ pub async fn synthesize_to_wav_unlocked(
                     };
                     seg_extra_map.insert("voice_design_prompt".to_string(), json!(next_prompt));
                 }
+            } else if is_libra
+                && let Some(tag) = seg.delivery_tag.as_deref()
+            {
+                seg_extra_map.insert("delivery_tag".to_string(), json!(tag));
             }
             let rpc_params = json!({
                 "text": seg.text,

@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::error::AppError;
 use crate::hardware::HardwareProfile;
 use crate::hf::catalog::{
-    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility, find_catalog_entry,
+    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility,
+    resolve_catalog_allow_patterns,
 };
 use crate::hf::downloader::is_allowed_file;
 
@@ -94,6 +95,7 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "sahilmahendrakar/paradee-8m-v1.2"
         | "sahilmahendrakar/paradee-8m-v1.1"
         | "sahilmahendrakar/paradee-8m-v1.0" => Some(("tts", "kokoro", false)),
+        "ekam/libra-tts" => Some(("tts", "libra-tts", false)),
         "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
             Some(("tts", "chatterbox", true))
         }
@@ -339,8 +341,9 @@ pub fn classify_task(
     }
     if model_arch == "xtts"
         || [
-            "bark", "vits", "speecht5", "kokoro", "paradee", "qwen3_tts", "tts", "xtts",
-            "voxcpm", "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice", "arktts",
+            "bark", "vits", "speecht5", "kokoro", "paradee", "libra-tts", "qwen3_tts", "tts",
+            "xtts", "voxcpm", "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice",
+            "arktts",
         ]
         .iter()
         .any(|k| model_type.contains(k))
@@ -348,7 +351,7 @@ pub fn classify_task(
         return "tts".to_string();
     }
     if [
-        "tts", "xtts", "voice", "kokoro", "paradee", "chatterbox", "speech", "voxcpm", "omnivoice",
+        "tts", "xtts", "voice", "kokoro", "paradee", "libra-tts", "chatterbox", "speech", "voxcpm", "omnivoice",
         "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
         "s2-pro", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
     ]
@@ -420,7 +423,7 @@ pub fn select_driver(
     }
 
     if let Some((_, curated_driver, _)) = curated_recipe(repo_id) {
-        if !(is_mlx && has_mlx) || curated_driver == "mlx-audio" {
+        if !(is_mlx && has_mlx) || matches!(curated_driver, "mlx-audio" | "libra-tts") {
             push_front(&mut candidates, curated_driver);
         } else if !candidates.iter().any(|c| c == curated_driver) {
             candidates.push(curated_driver.to_string());
@@ -454,6 +457,8 @@ pub fn select_driver(
         push_front(&mut candidates, "voxcpm");
     } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice") && !is_mlx {
         push_front(&mut candidates, "omnivoice");
+    } else if lowered_repo.contains("libra-tts") || model_type == "libra-tts" {
+        push_front(&mut candidates, "libra-tts");
     } else if (lowered_repo.contains("kokoro")
         || lowered_repo.contains("paradee")
         || model_type == "paradee")
@@ -636,9 +641,14 @@ pub async fn inspect_repo(
         .map(str::to_string)
         .collect();
 
-    let allow_patterns: &[&str] = find_catalog_entry(&resolved_id)
-        .or_else(|| find_catalog_entry(&repo_id))
-        .map_or(&[], |e| e.allow_patterns);
+    let allow_patterns: &[&str] = {
+        let primary = resolve_catalog_allow_patterns(&resolved_id, hw);
+        if !primary.is_empty() {
+            primary
+        } else {
+            resolve_catalog_allow_patterns(&repo_id, hw)
+        }
+    };
     let mut siblings = Vec::new();
     let mut filenames = Vec::new();
     let mut weight_bytes = 0_u64;
@@ -1003,5 +1013,30 @@ mod tests {
                 "expected standalone model to remain allowed: {model}"
             );
         }
+    }
+
+    #[test]
+    fn select_driver_routes_libra_tts_to_dedicated_driver_even_on_apple_silicon() {
+        let hw = crate::hardware::HardwareProfile {
+            os: "macos".to_string(),
+            arch: "arm64".to_string(),
+            accelerators: vec!["mps".to_string(), "mlx".to_string(), "cpu".to_string()],
+            preferred_device: "mps".to_string(),
+            preferred_drivers: vec!["mlx-audio".to_string()],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 10 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let files = vec![
+            "config.json".to_string(),
+            "model.safetensors".to_string(),
+            "codec.safetensors".to_string(),
+            "onnx/talker.onnx".to_string(),
+        ];
+        let tags = vec!["mlx".to_string(), "onnx".to_string(), "text-to-speech".to_string()];
+        let cfg = serde_json::json!({"model_type": "libra-tts"});
+        let (preferred, _) = super::select_driver("Ekam/Libra-TTS", &files, &tags, &cfg, &hw);
+        assert_eq!(preferred, "libra-tts");
     }
 }

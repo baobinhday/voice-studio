@@ -1,0 +1,42 @@
+id: libra-tts
+name: Libra-TTS 0.3B Multilingual
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  requires_reference_audio: false
+  emotions:
+    - "<laugh>"
+    - "<chuckle>"
+    - "<gasp>"
+    - "<cough>"
+    - "<sigh>"
+    - "<groan>"
+    - "<throat-clearing>"
+hardware:
+  darwin_arm64: ["mlx", "cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cuda", "cpu"]
+  linux: ["cuda", "rocm", "cpu"]
+dependencies:
+  common:
+    - "libra-tts @ git+https://github.com/ekambrar100/Libra-TTS.git"
+    - "numpy>=1.24"
+    - "tokenizers>=0.20"
+    - "soundfile>=0.12"
+    - "huggingface_hub>=0.24"
+  mlx:
+    - "mlx>=0.29"
+  cuda:
+    - "torch>=2.5"
+    - "safetensors>=0.4"
+  rocm:
+    - "onnxruntime>=1.18"
+  cpu:
+    - "onnxruntime>=1.18"
+hf_match:
+  repo_patterns: ["Ekam/Libra-TTS*", "*libra-tts*", "*Libra-TTS*"]

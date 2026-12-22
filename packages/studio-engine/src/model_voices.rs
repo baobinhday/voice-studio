@@ -226,6 +226,17 @@ const VIBEVOICE_REALTIME_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
     ("sp-Spk0_woman", "Speaker 0 (Female ES)", "female", "es", false),
 ];
 
+const LIBRA_PRESETS: &[(&str, &str, &str, bool)] = &[
+    ("nina", "Nina", "female", true),
+    ("sofia", "Sofia", "female", false),
+    ("aliya", "Aliya", "female", false),
+    ("omar", "Omar", "male", false),
+    ("jon", "Jon", "male", false),
+    ("bob", "Bob", "male", false),
+    ("maya", "Maya", "female", false),
+    ("sam", "Sam", "male", false),
+];
+
 const SUPERTONIC_PRESETS: &[(&str, &str, &str, &str, bool)] = &[
     ("F1", "F1 (Female 1)", "female", "Supertonic 3 preset style (Female, 31 languages)", true),
     ("F2", "F2 (Female 2)", "female", "Supertonic 3 preset style (Female, 31 languages)", false),
@@ -579,6 +590,7 @@ pub async fn discover_model_voices(
         let is_supertonic = driver.contains("supertonic") || repo.contains("supertonic");
         let is_orpheus = driver.contains("orpheus") || repo.contains("orpheus");
         let is_vibevoice = driver == "vibevoice-tts" || repo.contains("vibevoice-realtime");
+        let is_libra = driver == "libra-tts" || repo.contains("libra-tts");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro =
             driver.contains("kokoro") || repo.contains("kokoro") || repo.contains("paradee");
@@ -600,6 +612,9 @@ pub async fn discover_model_voices(
         } else if is_vibevoice {
             source = "builtin";
             raw_voices = find_vibevoice_voices();
+        } else if is_libra {
+            source = "builtin";
+            raw_voices = find_libra_voices(model);
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
             source = "builtin";
             raw_voices = v;
@@ -1497,6 +1512,69 @@ fn find_vibevoice_voices() -> Vec<Value> {
         .collect()
 }
 
+fn find_libra_voices(model: &ModelRow) -> Vec<Value> {
+    let config_path = Path::new(&model.local_path).join("config.json");
+    if let Ok(raw) = fs::read_to_string(config_path)
+        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+        && let Some(voice_arr) = parsed.get("voices").and_then(Value::as_array)
+    {
+        let default_voice = parsed
+            .get("default_voice")
+            .and_then(Value::as_str)
+            .unwrap_or("nina")
+            .trim()
+            .to_ascii_lowercase();
+        let mut voices = Vec::new();
+        for (idx, item) in voice_arr.iter().enumerate() {
+            let Some(id) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let display = item
+                .get("display")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let gender = item
+                .get("gender")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_default = id.eq_ignore_ascii_case(&default_voice)
+                || (default_voice.is_empty() && idx == 0);
+            voices.push(json!({
+                "id": id,
+                "name": display,
+                "gender": gender,
+                "language": "en",
+                "description": "Libra-TTS multilingual built-in voice (16 languages)",
+                "is_default": is_default,
+            }));
+        }
+        if !voices.is_empty() {
+            return voices;
+        }
+    }
+
+    LIBRA_PRESETS
+        .iter()
+        .map(|(id, name, gender, is_def)| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": "en",
+                "description": "Libra-TTS multilingual built-in voice (16 languages)",
+                "is_default": is_def,
+            })
+        })
+        .collect()
+}
+
 fn find_supertonic_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
     for folder in candidate_model_dirs(model, settings) {
         let style_dir = folder.join("voice_styles");
@@ -1926,5 +2004,55 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_libra_voices_from_config_json_and_fallback() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vs_libra_voices_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{
+                "model_type": "libra-tts",
+                "default_voice": "sofia",
+                "voices": [
+                    {"name": "nina", "display": "Nina", "gender": "female"},
+                    {"name": "sofia", "display": "Sofia", "gender": "female"},
+                    {"name": "omar", "display": "Omar", "gender": "male"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let model = ModelRow {
+            id: "m-libra".to_string(),
+            hf_repo_id: "Ekam/Libra-TTS".to_string(),
+            revision_sha: "rev1".to_string(),
+            task_type: "tts".to_string(),
+            driver_id: "libra-tts".to_string(),
+            local_path: dir.to_string_lossy().into_owned(),
+            size_bytes: 0,
+            trust_remote_code_approved: false,
+            status: "ready".to_string(),
+            metadata_json: "{}".to_string(),
+            created_at: String::new(),
+        };
+
+        let parsed = find_libra_voices(&model);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[1]["id"], "sofia");
+        assert_eq!(parsed[1]["is_default"], true);
+        assert_eq!(parsed[2]["gender"], "male");
+
+        let _ = fs::remove_dir_all(&dir);
+
+        let fallback = find_libra_voices(&model);
+        assert_eq!(fallback.len(), 8);
+        assert_eq!(fallback[0]["id"], "nina");
+        assert_eq!(fallback[0]["is_default"], true);
     }
 }

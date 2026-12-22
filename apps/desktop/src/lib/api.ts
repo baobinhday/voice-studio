@@ -270,7 +270,7 @@ export interface VoiceExpressionSupport {
   supports_emotion_tone: boolean;
   emotion_presets: string[];
   supports_style_prompt: boolean;
-  style_prompt_mode: "freeform" | "structured_omnivoice" | "none";
+  style_prompt_mode: "freeform" | "structured_omnivoice" | "structured_libra" | "none";
   structured_style_hint?: string | null;
 }
 

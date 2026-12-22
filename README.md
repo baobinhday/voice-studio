@@ -136,6 +136,7 @@ Voice Studio Pro Max includes curated, hardware-aware presets alongside universa
 | **ZeroTTS** *(`zeroweight-ai/ZeroTTS`)* | ⚡ **Native Rust**, **48 kHz VI** & code-switched EN, pure ONNX CPU (no PyTorch) | — | `zerotts` (`vs-worker-onnx`) | ~1.6 GB |
 | **Kokoro 82M** *(ONNX ~115 MB, MLX, PyTorch)* | ⚡ **Native Rust** (`ONNX`), ultra-fast EN/JA/ZH/ES/FR with rich built-in presets | — | `kokoro` (`vs-worker-onnx`) / `mlx-audio` | ~0.4–1.1 GB |
 | **Paradee 8M v1.3** *(ONNX ~8.5 MB)* | ⚡ **Native Rust** (`ONNX`), ultra-tiny ~8.5 MB CPU-fast (~62x RT) EN/HI/FR/ES with 8 built-in presets | — | `kokoro` (`vs-worker-onnx`) | ~0.1 GB |
+| **Libra-TTS 0.3B** *(MLX / CUDA ~1.0 GB, ONNX CPU ~1.75 GB)* | **16 languages**, 8 built-in voices (`Nina`..`Sam`), hardware-aware weights (MLX 44x RT / CUDA 72x RT / CPU ONNX 2.4x RT) | 12 styles (`warm`..`documentary` + `slow`/`fast`) & 22 inline tags (`<laugh>`, `<sigh>`, `<gasp>`, `<cough>`, `<throat-clearing>`...) | `libra-tts` | ~1.5 GB |
 | **OmniVoice 0.6B** *(MLX 8-bit / PyTorch)* | **600+ languages**, zero-shot voice cloning & structured Voice Design | `[laugh]`, `[sigh]`, `[whispering]` | `mlx-audio` / `omnivoice` | ~1.6–2.6 GB |
 | **VoxCPM2 2B** *(MLX 4-bit / PyTorch)* | **48 kHz studio audio**, 30 languages (incl. VI), cloning & Voice Design | — | `mlx-audio` / `voxcpm` | ~3.6–6.2 GB |
 | **Audio8 TTS · Realistic Air** *(Apache 2.0)* | 0.6B, **23 languages (incl. VI)**, 44.1 kHz zero-shot cloning (`trust_remote_code` gate) | — | `audio8-tts` | ~2.5 GB |

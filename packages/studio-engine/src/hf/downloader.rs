@@ -21,7 +21,7 @@ use crate::db::{Database, ModelRow, NewModel};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
-use crate::hf::catalog::{find_catalog_entry, repo_id_variants};
+use crate::hf::catalog::{find_catalog_entry, repo_id_variants, resolve_catalog_allow_patterns};
 use crate::hf::inspector::{
     CACHE_WEIGHT_EXTENSIONS, HFInspectResult, HFSibling, NON_WEIGHT_AUX_FILENAMES,
     build_security_report, classify_task, inspect_repo, is_auxiliary_audio_repo,
@@ -832,9 +832,8 @@ pub async fn install_hf_model_job(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| inspect.recommended_driver.clone());
-    let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
-        .map(|e| e.allow_patterns.to_vec())
-        .unwrap_or_default();
+    let allow_patterns: Vec<&'static str> =
+        resolve_catalog_allow_patterns(&inspect.repo_id, &hardware).to_vec();
 
     let canonical_repo = inspect.repo_id.clone();
     let initial_snap = json!({
@@ -1042,9 +1041,8 @@ pub async fn install_bundle_job(
                                 inspect.repo_id
                             ));
                         }
-                        let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
-                            .map(|e| e.allow_patterns.to_vec())
-                            .unwrap_or_default();
+                        let allow_patterns: Vec<&'static str> =
+                            resolve_catalog_allow_patterns(&inspect.repo_id, &hardware).to_vec();
                         let bmeta = json!({
                             "bundle_id": bundle_id,
                             "bundle_name": bundle_name,
@@ -1403,9 +1401,8 @@ pub async fn check_installed_model_updates(
             let mut changed_files_count = 0_usize;
             let mut delta_download_bytes = 0_u64;
             if has_update {
-                let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
-                    .map(|e| e.allow_patterns.to_vec())
-                    .unwrap_or_default();
+                let allow_patterns: Vec<&'static str> =
+                    resolve_catalog_allow_patterns(&inspect.repo_id, &hw_clone).to_vec();
                 let prev_hashes = parse_saved_file_hashes(&model.metadata_json);
                 let prev_dir = Path::new(&model.local_path);
                 for sib in &inspect.siblings {
@@ -1517,9 +1514,8 @@ pub async fn update_installed_model_job(
         }));
     }
 
-    let allow_patterns: Vec<&'static str> = find_catalog_entry(&inspect.repo_id)
-        .map(|e| e.allow_patterns.to_vec())
-        .unwrap_or_default();
+    let allow_patterns: Vec<&'static str> =
+        resolve_catalog_allow_patterns(&inspect.repo_id, &state.hardware).to_vec();
     let prev_hashes = parse_saved_file_hashes(&existing.metadata_json);
     let canonical_repo = existing.hf_repo_id.clone();
     let approved_flag = existing.trust_remote_code_approved || trust_remote_code_approved;

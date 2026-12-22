@@ -48,6 +48,7 @@ const CPU_OFFLOADABLE_DRIVERS: &[&str] = &[
     "chatterbox-onnx",
     "orpheus-tts",
     "moss-tts-nano",
+    "libra-tts",
 ];
 
 const GPU_ACCEL_DRIVERS: &[&str] = &[
@@ -79,6 +80,7 @@ const GPU_ACCEL_DRIVERS: &[&str] = &[
     "moss-tts-nano",
     "vibevoice-tts",
     "vibevoice-asr",
+    "libra-tts",
 ];
 
 /// Compatibility assessment for a model against host hardware.
@@ -420,6 +422,38 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         tags: &["text-to-speech", "onnx", "paradee"],
         aliases: &[],
         github_url: Some("https://github.com/sahilmahendrakar/paradee"),
+    },
+    CatalogModelEntry {
+        repo_id: "Ekam/Libra-TTS",
+        name: "Libra-TTS 0.3B",
+        task_type: "tts",
+        recommended_driver: "libra-tts",
+        summary_vi: "Đa ngôn ngữ 0.3B (16 ngôn ngữ), 8 giọng, 12 phong cách cảm xúc & 22 thẻ âm thanh — chạy nhanh trên MLX, CUDA và CPU ONNX.",
+        summary_en: "0.3B multilingual TTS (16 languages), 8 voices, 12 speaking styles & 22 inline sound tags — fast on MLX, CUDA, and CPU ONNX.",
+        languages: &[
+            "EN", "ZH", "JA", "KO", "DE", "FR", "ES", "IT", "PT", "RU", "AR", "HI", "PA", "BN",
+            "UR", "ID",
+        ],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 954 * MIB,
+        estimated_ram_bytes: 1_536 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[
+            "config.json",
+            "tokenizer.json",
+            "frontend/*",
+            "model.safetensors",
+            "codec.safetensors",
+            "README.md",
+            "LICENSE",
+        ],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "mlx", "onnx", "multilingual"],
+        aliases: &[],
+        github_url: Some("https://github.com/ekambrar100/Libra-TTS"),
     },
     CatalogModelEntry {
         repo_id: "mlx-community/Kokoro-82M-bf16",
@@ -1425,6 +1459,56 @@ pub fn find_catalog_entry(repo_id: &str) -> Option<&'static CatalogModelEntry> {
     })
 }
 
+const LIBRA_SAFETENSORS_PATTERNS: &[&str] = &[
+    "config.json",
+    "tokenizer.json",
+    "frontend/*",
+    "model.safetensors",
+    "codec.safetensors",
+    "README.md",
+    "LICENSE",
+];
+const LIBRA_ONNX_PATTERNS: &[&str] = &[
+    "config.json",
+    "tokenizer.json",
+    "frontend/*",
+    "onnx/*",
+    "README.md",
+    "LICENSE",
+];
+
+fn hw_uses_libra_safetensors(hw: &HardwareProfile) -> bool {
+    hw.accelerators
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("mlx") || a.eq_ignore_ascii_case("cuda"))
+}
+
+/// Resolve download `allow_patterns` tailored to the host hardware when a repo ships multi-backend weights.
+#[must_use]
+pub fn resolve_catalog_allow_patterns(repo_id: &str, hw: &HardwareProfile) -> &'static [&'static str] {
+    if repo_id.trim().eq_ignore_ascii_case("Ekam/Libra-TTS") {
+        return if hw_uses_libra_safetensors(hw) {
+            LIBRA_SAFETENSORS_PATTERNS
+        } else {
+            LIBRA_ONNX_PATTERNS
+        };
+    }
+    find_catalog_entry(repo_id).map_or(&[], |e| e.allow_patterns)
+}
+
+/// Resolve estimated download size in bytes tailored to the host hardware when a repo ships multi-backend weights.
+#[must_use]
+pub fn resolve_catalog_estimated_disk_bytes(entry: &CatalogModelEntry, hw: &HardwareProfile) -> u64 {
+    if entry.repo_id.eq_ignore_ascii_case("Ekam/Libra-TTS") {
+        return if hw_uses_libra_safetensors(hw) {
+            954 * MIB
+        } else {
+            1_672 * MIB
+        };
+    }
+    entry.estimated_disk_bytes
+}
+
 /// Return lowercase canonical repo ID and aliases for `repo_id`.
 #[must_use]
 pub fn repo_id_variants(repo_id: &str) -> HashSet<String> {
@@ -1795,6 +1879,8 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
         ("moss-tts", "MOSS-TTS")
     } else if repo.contains("vibevoice") || driver.starts_with("vibevoice") {
         ("vibevoice", "VibeVoice")
+    } else if repo.contains("libra-tts") || driver == "libra-tts" {
+        ("libra-tts", "Libra-TTS")
     } else if repo.contains("whisper") || driver == "faster-whisper" {
         ("whisper", "Whisper")
     } else if repo.contains("ace-step") || driver == "ace-step" {
@@ -1902,7 +1988,7 @@ pub fn get_compatible_catalog(
                 "capabilities": capabilities,
                 "requires_tasks": entry.requires_tasks,
                 "recommended_driver": entry.recommended_driver,
-                "estimated_disk_bytes": entry.estimated_disk_bytes,
+                "estimated_disk_bytes": resolve_catalog_estimated_disk_bytes(entry, hw),
                 "estimated_ram_bytes": entry.estimated_ram_bytes,
                 "featured": entry.featured,
                 "native_supported": native_supported,
@@ -2300,8 +2386,55 @@ pub fn compute_model_dependents(
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_native_runtime_hint, get_compatible_catalog, resolve_model_family};
+    use super::{
+        catalog_entry_supports_emotions, detect_native_runtime_hint, get_compatible_catalog,
+        resolve_catalog_allow_patterns, resolve_model_family,
+    };
     use crate::hardware::HardwareProfile;
+
+    #[test]
+    fn libra_tts_selects_allow_patterns_by_hardware_and_supports_emotions() {
+        let mlx_hw = HardwareProfile {
+            os: "macos".to_string(),
+            arch: "arm64".to_string(),
+            accelerators: vec!["mps".to_string(), "mlx".to_string(), "cpu".to_string()],
+            preferred_device: "mps".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 10 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let cuda_hw = HardwareProfile {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cuda".to_string(), "cpu".to_string()],
+            preferred_device: "cuda".to_string(),
+            ..mlx_hw.clone()
+        };
+        let cpu_hw = HardwareProfile {
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cpu".to_string()],
+            preferred_device: "cpu".to_string(),
+            ..mlx_hw.clone()
+        };
+
+        assert!(
+            resolve_catalog_allow_patterns("Ekam/Libra-TTS", &mlx_hw)
+                .contains(&"model.safetensors")
+        );
+        assert!(
+            resolve_catalog_allow_patterns("Ekam/Libra-TTS", &cuda_hw)
+                .contains(&"model.safetensors")
+        );
+        assert!(resolve_catalog_allow_patterns("Ekam/Libra-TTS", &cpu_hw).contains(&"onnx/*"));
+        assert!(catalog_entry_supports_emotions("Ekam/Libra-TTS", "libra-tts", "tts"));
+        assert_eq!(
+            resolve_model_family("Ekam/Libra-TTS", "libra-tts"),
+            ("libra-tts", "Libra-TTS")
+        );
+    }
 
     #[test]
     fn detects_native_runtime_hint_accurately() {

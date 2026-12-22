@@ -298,6 +298,12 @@ pub fn resolve_model_chunk_limits(repo_id: &str, driver_id: &str) -> ChunkLimits
             soft_max_chars: 360,
             hard_max_chars: 360,
         }
+    } else if drv == "libra-tts" || repo.contains("libra-tts") {
+        ChunkLimits {
+            target_chars: 280,
+            soft_max_chars: 400,
+            hard_max_chars: 400,
+        }
     } else if drv == "f5-tts" || drv == "f5_tts" || repo.contains("f5-tts") || repo.contains("f5_tts")
     {
         ChunkLimits {
@@ -430,6 +436,52 @@ const DIA_NATIVE_TAGS: &[&str] = &[
     "[S2]",
 ];
 
+const LIBRA_SOUND_CANONICAL: &[&str] = &[
+    "[laugh]",
+    "[chuckle]",
+    "[gasp]",
+    "[cough]",
+    "[sigh]",
+    "[groan]",
+    "[clear throat]",
+];
+const LIBRA_DELIVERY_CANONICAL: &[&str] = &[
+    "[crying]",
+    "[dramatic]",
+    "[fear]",
+    "[happy]",
+    "[narration]",
+    "[sarcastic]",
+    "[whispering]",
+];
+const LIBRA_NATIVE_TAGS: &[&str] = &[
+    "<laugh>",
+    "<chuckle>",
+    "<giggle>",
+    "<snicker>",
+    "<sigh>",
+    "<gasp>",
+    "<breath>",
+    "<heavy breath>",
+    "<exhales>",
+    "<phew>",
+    "<short pause>",
+    "<long pause>",
+    "<cough>",
+    "<throat-clearing>",
+    "<sneeze>",
+    "<yawn>",
+    "<sob>",
+    "<cry>",
+    "<whimper>",
+    "<groan>",
+    "<tsk>",
+    "<shout>",
+];
+
+/// Guidance string describing Libra-TTS's structured style/pace syntax.
+pub const LIBRA_STRUCTURED_STYLE_HINT: &str = "Libra-TTS styles: warm, cheerful, excited, sad, frightened, calm, serious, wry, tender, whispering, dramatic, documentary (optional pace: slow, fast).";
+
 /// Per-model canonical expression tag capabilities exposed via REST API and MCP.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelSupportedTags {
@@ -489,6 +541,14 @@ fn is_fish_s2_pro(repo_id: &str, driver_id: &str) -> bool {
         && (repo.contains("s2-pro") || repo.contains("s2_pro"))
 }
 
+/// Return `true` when the model belongs to the Libra-TTS family.
+#[must_use]
+pub fn is_libra_tts_model(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    driver == "libra-tts" || repo.contains("libra-tts")
+}
+
 /// Resolve the exact native inline tag strings accepted by the model's tokenizer/text processor.
 #[must_use]
 pub fn resolve_model_native_inline_tags(
@@ -533,6 +593,9 @@ pub fn resolve_model_native_inline_tags(
     }
     if is_dia_model(repo_id, driver_id) {
         return vec_strings(DIA_NATIVE_TAGS);
+    }
+    if is_libra_tts_model(repo_id, driver_id) {
+        return vec_strings(LIBRA_NATIVE_TAGS);
     }
     driver_emotions.to_vec()
 }
@@ -664,6 +727,14 @@ pub fn resolve_model_supported_tags(
             syntax: "parentheses".to_string(),
         };
     }
+    if is_libra_tts_model(repo_id, driver_id) {
+        return ModelSupportedTags {
+            sounds: vec_strings(LIBRA_SOUND_CANONICAL),
+            delivery: vec_strings(LIBRA_DELIVERY_CANONICAL),
+            pause,
+            syntax: "angle_and_style".to_string(),
+        };
+    }
 
     let mut sounds = Vec::new();
     let mut delivery = Vec::new();
@@ -743,11 +814,12 @@ pub fn resolve_model_expression_support(
     let is_qwen3 = driver == "qwen3-tts" || repo.contains("qwen3-tts");
     let is_voxcpm = driver == "voxcpm" || (driver == "mlx-audio" && repo.contains("voxcpm"));
     let is_omni = is_omnivoice_model(repo_id, driver_id);
+    let is_libra = is_libra_tts_model(repo_id, driver_id);
     let is_chatterbox_expressive =
         driver == "chatterbox" && !repo.contains("turbo") && !repo.contains("flash");
     let freeform_delivery =
         supports_delivery_instruct(repo_id, driver_id) && !(is_qwen3 && is_cloned_voice);
-    let supports_emotion_tone = freeform_delivery || is_chatterbox_expressive;
+    let supports_emotion_tone = freeform_delivery || is_chatterbox_expressive || is_libra;
 
     let emotion_presets = if supports_emotion_tone {
         vec_strings(CANONICAL_EMOTION_PRESETS)
@@ -763,6 +835,12 @@ pub fn resolve_model_expression_support(
                 true,
                 "structured_omnivoice".to_string(),
                 Some(OMNIVOICE_STRUCTURED_STYLE_HINT.to_string()),
+            )
+        } else if is_libra {
+            (
+                true,
+                "structured_libra".to_string(),
+                Some(LIBRA_STRUCTURED_STYLE_HINT.to_string()),
             )
         } else {
             (false, "none".to_string(), None)
@@ -830,7 +908,7 @@ const EMOTION_GROUPS: &[&[&str]] = &[
     &["[groan]", "(groaning)", "(groans)", "<groan>"],
     &["[sniff]", "(sniffing)", "<sniffle>"],
     &["[shush]", "(shushing)"],
-    &["[clear throat]", "(clearing throat)", "(clears throat)", "[hắng giọng]"],
+    &["[clear throat]", "(clearing throat)", "(clears throat)", "<throat-clearing>", "[hắng giọng]"],
     // Canonical Delivery (10)
     &["[angry]", "(angry)", "(furious)", "[tức giận]"],
     &["[crying]", "(crying loudly)", "(sobbing)", "(crying)", "[khóc]"],
@@ -2134,6 +2212,33 @@ mod tests {
         assert!(!vox.supports_emotion_tone);
         assert!(vox.supports_style_prompt);
         assert_eq!(vox.style_prompt_mode, "freeform");
+    }
+
+    #[test]
+    fn libra_tts_tags_mapping_and_expression_support() {
+        let tags = resolve_model_supported_tags("Ekam/Libra-TTS", "libra-tts", "tts", &[]);
+        assert_eq!(tags.sounds.len(), 7);
+        assert_eq!(tags.delivery.len(), 7);
+        assert_eq!(tags.syntax, "angle_and_style");
+
+        let native = resolve_model_native_inline_tags("Ekam/Libra-TTS", "libra-tts", &[]);
+        assert!(native.contains(&"<laugh>".to_string()));
+        assert!(native.contains(&"<throat-clearing>".to_string()));
+
+        let segs = prepare_speech_segments(
+            "[laugh] Hello [clear throat] world",
+            &native,
+            400,
+            0.0,
+            0.0,
+        );
+        assert_eq!(segs[0].text, "<laugh> Hello <throat-clearing> world");
+
+        let expr = resolve_model_expression_support("Ekam/Libra-TTS", "libra-tts", "tts", false);
+        assert!(expr.supports_emotion_tone);
+        assert!(expr.supports_style_prompt);
+        assert_eq!(expr.style_prompt_mode, "structured_libra");
+        assert!(expr.structured_style_hint.is_some());
     }
 
     #[test]
