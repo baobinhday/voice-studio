@@ -30,6 +30,7 @@ import { useThemeStore } from "../app/theme";
 import { AboutModal } from "./AboutModal";
 import { LocaleFlag } from "./LocaleFlag";
 import {
+  clearStartupClientErrors,
   recordClientError,
   reportIssueToGitHub,
   useDiagnosticsStore,
@@ -168,7 +169,14 @@ export function TopNavBar() {
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+    enabled: !isTauriRuntime() || statusQuery.isSuccess,
   });
+
+  useEffect(() => {
+    if (statusQuery.isSuccess) {
+      clearStartupClientErrors();
+    }
+  }, [statusQuery.isSuccess]);
 
   const updateQuery = useQuery({
     queryKey: ["app-latest-release"],

@@ -4,7 +4,7 @@ import { toast } from "@heroui/react";
 import { create } from "zustand";
 
 import { translate } from "../app/i18n";
-import { recordClientError } from "./bugReport";
+import { clearStartupClientErrors, recordClientError } from "./bugReport";
 import type {
   BundleDiskSpaceInfo,
   DiskSpaceAssessment,
@@ -1062,29 +1062,71 @@ async function parseErrorAndThrow(res: Response, endpoint?: string): Promise<nev
   throw new Error(detail);
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isSidecarBooting(status: SidecarStatus | null): boolean {
+  return (
+    status?.phase === "starting" ||
+    status?.phase === "provisioning" ||
+    status?.phase === "idle"
+  );
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const baseUrl = await getEngineBaseUrl();
-  let res: Response;
-  try {
-    res = await fetch(`${baseUrl}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
-    });
-  } catch (err) {
-    if (path !== "/api/v1/system/status" && path !== "/health") {
-      const msg = err instanceof Error ? err.message : String(err);
-      recordClientError({
-        source: "api",
-        title: "Network Error",
-        message: msg,
-        endpoint: path,
+  const isHealthProbe = path === "/api/v1/system/status" || path === "/health";
+  let baseUrl = await getEngineBaseUrl();
+  let res: Response | undefined;
+  let lastErr: unknown;
+  let portSwitched = false;
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...(init?.headers ?? {}),
+        },
       });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const nextBaseUrl = await refreshEngineBaseUrl();
+      if (nextBaseUrl && nextBaseUrl !== baseUrl && !portSwitched) {
+        portSwitched = true;
+        baseUrl = nextBaseUrl;
+        continue;
+      }
+      baseUrl = nextBaseUrl || baseUrl;
+
+      const sidecar = isTauriRuntime() ? await getDesktopSidecarStatus() : null;
+      if (isSidecarBooting(sidecar)) {
+        if (attempt < 3) {
+          await sleepMs((attempt + 1) * 400);
+          continue;
+        }
+        throw err;
+      }
+
+      if (!isHealthProbe) {
+        const msg = err instanceof Error ? err.message : String(err);
+        recordClientError({
+          source: "api",
+          title: "Network Error",
+          message: msg,
+          endpoint: path,
+        });
+      }
+      throw err;
     }
-    throw err;
   }
+
+  if (!res) {
+    throw lastErr instanceof Error ? lastErr : new Error("Failed to fetch");
+  }
+  clearStartupClientErrors();
   if (!res.ok) {
     await parseErrorAndThrow(res, path);
   }

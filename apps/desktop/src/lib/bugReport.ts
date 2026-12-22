@@ -36,6 +36,7 @@ interface DiagnosticsState {
   lastError: RecentClientError | null;
   unreportedError: boolean;
   pushError: (entry: RecentClientError) => void;
+  clearStartupErrors: () => void;
   markReported: () => void;
   clear: () => void;
 }
@@ -55,12 +56,39 @@ export const useDiagnosticsStore = create<DiagnosticsState>((set) => ({
       ) {
         return state;
       }
+      if (entry.source === "toast" && prev && prev.source === "api") {
+        const prevTs = Date.parse(prev.timestamp);
+        const curTs = Date.parse(entry.timestamp);
+        const withinWindow = Number.isFinite(prevTs) && Number.isFinite(curTs) && curTs - prevTs <= 3000;
+        if (
+          withinWindow &&
+          (entry.message === prev.message || entry.message.includes(prev.message))
+        ) {
+          return state;
+        }
+      }
       const next = [...state.errors, entry].slice(-MAX_CLIENT_ERRORS);
       return { errors: next, lastError: entry, unreportedError: true };
+    }),
+  clearStartupErrors: () =>
+    set((state) => {
+      const remaining = state.errors.filter((e) => e.category !== "sidecar_startup");
+      if (remaining.length === state.errors.length) {
+        return state;
+      }
+      return {
+        errors: remaining,
+        lastError: remaining[remaining.length - 1] ?? null,
+        unreportedError: remaining.length > 0 ? state.unreportedError : false,
+      };
     }),
   markReported: () => set({ unreportedError: false }),
   clear: () => set({ errors: [], lastError: null, unreportedError: false }),
 }));
+
+export function clearStartupClientErrors(): void {
+  useDiagnosticsStore.getState().clearStartupErrors();
+}
 
 export interface BackendDiagnostics {
   app_version?: string;
@@ -288,10 +316,13 @@ export function buildGitHubIssuePayload(params: {
       recentErrors[recentErrors.length - 1]?.message ||
       "User reported an issue",
   );
+  const latestErr = recentErrors[recentErrors.length - 1];
+  const effectiveEndpoint = trigger?.endpoint || latestErr?.endpoint;
+  const effectiveStatus = trigger?.status ?? latestErr?.status;
   const { category, labels } = classifyErrorCategory(
     primaryErrorMsg,
-    trigger?.endpoint || recentErrors[recentErrors.length - 1]?.endpoint,
-    trigger?.source || recentErrors[recentErrors.length - 1]?.source,
+    effectiveEndpoint,
+    trigger?.source || latestErr?.source,
   );
   const title = `[Bug][v${appVer}][${osShort}] ${shortOneLine(primaryErrorMsg, 72)}`;
 
@@ -345,15 +376,15 @@ export function buildGitHubIssuePayload(params: {
     runtimes: backend?.runtimes ?? null,
     loaded_slots: loadedSlots,
     error: shortOneLine(primaryErrorMsg, 300),
-    endpoint: trigger?.endpoint ?? null,
-    status: trigger?.status ?? null,
+    endpoint: effectiveEndpoint ?? null,
+    status: effectiveStatus ?? null,
   };
 
   const fullBodyParts = [
     "### Error Summary",
     `- **Category:** \`${category}\``,
     `- **Message:** ${primaryErrorMsg}`,
-    trigger?.endpoint ? `- **Endpoint:** \`${trigger.endpoint}\`${trigger.status ? ` (HTTP ${trigger.status})` : ""}` : "",
+    effectiveEndpoint ? `- **Endpoint:** \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}` : "",
     desktop?.sidecar_last_error ? `- **Sidecar Last Error:** ${desktop.sidecar_last_error}` : "",
     "",
     "### Environment",
@@ -404,6 +435,9 @@ export function buildGitHubIssuePayload(params: {
     const compactBody = [
       `### Error (${category})`,
       shortOneLine(primaryErrorMsg, isWin ? 260 : 700),
+      effectiveEndpoint
+        ? `Endpoint: \`${effectiveEndpoint}\`${effectiveStatus ? ` (HTTP ${effectiveStatus})` : ""}`
+        : null,
       "",
       "### Environment",
       `- App: \`v${appVer}\` | OS: ${osName} (\`${arch}\`)`,
@@ -411,7 +445,9 @@ export function buildGitHubIssuePayload(params: {
       `- Runtimes: \`${runtimes}\` | Sidecar: \`${desktop?.sidecar_phase || (backend ? "running" : "offline")}\``,
       `- Loaded: ${loadedSlots}`,
       notice,
-    ].join("\n");
+    ]
+      .filter((line): line is string => line !== null)
+      .join("\n");
     url = buildUrl(compactBody);
     if (url.length > maxUrlLen) {
       const tinyBody = `App v${appVer} | ${osName} (${arch})\nError: ${shortOneLine(primaryErrorMsg, 220)}${notice}`;
