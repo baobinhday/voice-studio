@@ -19,6 +19,7 @@ pub mod workers;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, Method};
 use axum::middleware;
 use tower_http::cors::{AllowHeaders, CorsLayer};
@@ -68,6 +69,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::music::router())
         .merge(routes::mcp::router())
         .layer(middleware::from_fn_with_state(sec_state, security_middleware))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(cors)
         .with_state(state)
 }

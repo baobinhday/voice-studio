@@ -652,6 +652,9 @@ pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
     env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
     env_map.insert("PYTHONUTF8".to_string(), "1".to_string());
     env_map.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        env_map.insert("USE_HUB_KERNELS".to_string(), "0".to_string());
+    }
     env_map.insert("TOKENIZERS_PARALLELISM".to_string(), "false".to_string());
     env_map.insert("OMP_NUM_THREADS".to_string(), "4".to_string());
 
@@ -753,6 +756,8 @@ mod tests {
             env_map.get("PYTHONIOENCODING").map(String::as_str),
             Some("utf-8")
         );
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(env_map.get("USE_HUB_KERNELS").map(String::as_str), Some("0"));
         let pythonpath = env_map.get("PYTHONPATH").expect("PYTHONPATH should be set");
         let first_entry = env::split_paths(pythonpath).next().unwrap();
         assert_eq!(first_entry, sdk_src);

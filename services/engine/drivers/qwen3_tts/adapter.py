@@ -105,6 +105,9 @@ _LANG_MAP: dict[str, str] = {
 }
 
 
+_SUPPORTED_BY_LOW: dict[str, str] = {v.lower(): v for v in _LANG_MAP.values()}
+
+
 def _normalize_language(raw: str | None) -> str:
     if not raw:
         return "Auto"
@@ -114,10 +117,14 @@ def _normalize_language(raw: str | None) -> str:
     lowered = cleaned.lower()
     if lowered in _LANG_MAP:
         return _LANG_MAP[lowered]
+    if lowered in _SUPPORTED_BY_LOW:
+        return _SUPPORTED_BY_LOW[lowered]
     short = lowered.split("-", 1)[0].split("_", 1)[0]
     if short in _LANG_MAP:
         return _LANG_MAP[short]
-    return cleaned
+    if short in _SUPPORTED_BY_LOW:
+        return _SUPPORTED_BY_LOW[short]
+    return "Auto"
 
 
 def _detect_variant(repo_id: str, model_dir: str) -> str:

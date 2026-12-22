@@ -1456,10 +1456,23 @@ export async function uploadVoiceSample(
     form.append("clean_audio", String(options.cleanAudio));
   }
 
-  const res = await fetch(`${baseUrl}/api/v1/voices/${voiceId}/samples`, {
-    method: "POST",
-    body: form,
-  });
+  let res: Response;
+  const endpoint = `/api/v1/voices/${voiceId}/samples`;
+  try {
+    res = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST",
+      body: form,
+    });
+  } catch (err) {
+    const errObj = err instanceof Error ? err : new Error(String(err));
+    recordClientError({
+      source: "api",
+      title: "Network Error",
+      message: errObj.message,
+      endpoint,
+    });
+    throw errObj;
+  }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
@@ -1470,6 +1483,13 @@ export async function uploadVoiceSample(
     } catch {
       // ignore
     }
+    recordClientError({
+      source: "api",
+      title: `HTTP ${res.status}`,
+      message: detail,
+      endpoint,
+      status: res.status,
+    });
     throw new Error(detail);
   }
   return (await res.json()) as VoiceSample;
@@ -1531,27 +1551,17 @@ async function requestJsonWithRestartHint<T>(
   method: "POST" | "PATCH",
   body: unknown,
 ): Promise<T> {
-  const baseUrl = await getEngineBaseUrl();
-  const res = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    let rawDetail: unknown;
-    try {
-      const errBody = (await res.json()) as { detail?: unknown };
-      rawDetail = errBody.detail;
-    } catch {
-      // ignore json parse failure
-    }
-    if (res.status === 404 && (rawDetail === undefined || rawDetail === "Not Found")) {
+  try {
+    return await apiFetch<T>(path, {
+      method,
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message === "HTTP 404" || err.message === "Not Found")) {
       throw new Error(translate("abEngineRestartHint"));
     }
-    const fallback = `HTTP ${res.status}`;
-    throw new Error(rawDetail !== undefined ? formatApiErrorDetail(rawDetail, fallback) : fallback);
+    throw err;
   }
-  return (await res.json()) as T;
 }
 
 export function previewVoiceDesign(payload: {

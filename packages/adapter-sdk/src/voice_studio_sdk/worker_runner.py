@@ -11,6 +11,7 @@ import contextlib
 import gc
 import importlib.util
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -57,7 +58,16 @@ def _patch_torch_jit_compat() -> None:
             setattr(jit, name, fallback)
 
 
+def _configure_hub_kernels_env() -> None:
+    """Disable transformers hub/Liger Triton kernels on platforms lacking triton."""
+    if "USE_HUB_KERNELS" in os.environ:
+        return
+    if sys.platform in ("win32", "darwin") or importlib.util.find_spec("triton") is None:
+        os.environ["USE_HUB_KERNELS"] = "0"
+
+
 def _load_adapter_instance(adapter_path: Path) -> Any:
+    _configure_hub_kernels_env()
     _patch_torch_jit_compat()
     spec = importlib.util.spec_from_file_location("voice_studio_user_adapter", adapter_path)
     if spec is None or spec.loader is None:
@@ -245,6 +255,7 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
 def run_worker_loop(adapter_path: Path) -> int:
     """Run the blocking stdin/stdout JSON-RPC 2.0 worker loop."""
     _configure_utf8_stdio()
+    _configure_hub_kernels_env()
     with contextlib.redirect_stdout(sys.stderr):
         adapter = _load_adapter_instance(adapter_path)
 

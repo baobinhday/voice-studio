@@ -80,6 +80,8 @@ def build_sanitized_env(settings: Settings) -> dict[str, str]:
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if sys.platform in ("win32", "darwin"):
+        env["USE_HUB_KERNELS"] = "0"
     env["TOKENIZERS_PARALLELISM"] = "false"
     env["OMP_NUM_THREADS"] = "4"
     if sys.platform == "darwin":

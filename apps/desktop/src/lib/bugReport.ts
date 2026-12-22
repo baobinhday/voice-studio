@@ -202,7 +202,7 @@ export function classifyErrorCategory(
   if (low.includes("transcribe") || low.includes("/stt")) {
     return { category: "stt_transcribe", labels: ["bug", "stt"] };
   }
-  if (low.includes("synthesize") || low.includes("/tts")) {
+  if (low.includes("synthesize") || low.includes("/tts") || low.includes("/voices")) {
     return { category: "tts_synthesis", labels: ["bug", "tts"] };
   }
   if (
