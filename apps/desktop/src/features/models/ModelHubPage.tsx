@@ -519,6 +519,71 @@ function groupCatalogByFamily(
   ];
 }
 
+interface AdapterFamilyGroup {
+  id: string;
+  label: string;
+  items: AdapterInfo[];
+}
+
+function resolveAdapterFamily(ad: AdapterInfo): {
+  id: string;
+  label: string;
+  variantLabel: string;
+} {
+  switch (ad.id) {
+    case "chatterbox":
+      return { id: "chatterbox", label: "ResembleAI Chatterbox", variantLabel: "Standard / Turbo" };
+    case "chatterbox-onnx":
+      return { id: "chatterbox", label: "ResembleAI Chatterbox", variantLabel: "Turbo (ONNX)" };
+    case "chatterbox-flash":
+      return { id: "chatterbox", label: "ResembleAI Chatterbox", variantLabel: "Flash" };
+    case "moss-tts":
+      return { id: "moss-tts", label: "OpenMOSS MOSS-TTS", variantLabel: "Local v1.5" };
+    case "moss-tts-nano":
+      return { id: "moss-tts", label: "OpenMOSS MOSS-TTS", variantLabel: "Nano (100M)" };
+    case "vibevoice-tts":
+      return { id: "vibevoice", label: "Microsoft VibeVoice", variantLabel: "Realtime 0.5B" };
+    case "vibevoice-asr":
+      return { id: "vibevoice", label: "Microsoft VibeVoice", variantLabel: "ASR 7B" };
+    case "dia":
+      return { id: "dia", label: "Nari Labs Dia", variantLabel: "Dia 1.6B" };
+    case "dia2":
+      return { id: "dia", label: "Nari Labs Dia", variantLabel: "Dia2" };
+    default:
+      return { id: ad.id, label: ad.name, variantLabel: ad.name };
+  }
+}
+
+function groupAdaptersByFamily(items: AdapterInfo[]): AdapterFamilyGroup[] {
+  const buckets = new Map<string, AdapterFamilyGroup>();
+  for (const ad of items) {
+    const family = resolveAdapterFamily(ad);
+    const existing = buckets.get(family.id);
+    if (existing) {
+      existing.items.push(ad);
+    } else {
+      buckets.set(family.id, { id: family.id, label: family.label, items: [ad] });
+    }
+  }
+  const multi: AdapterFamilyGroup[] = [];
+  const single: AdapterFamilyGroup[] = [];
+  for (const group of buckets.values()) {
+    if (group.items.length >= 2) {
+      group.items.sort((a, b) => {
+        const compatDiff = Number(!(a.compatible ?? true)) - Number(!(b.compatible ?? true));
+        if (compatDiff !== 0) return compatDiff;
+        const readyDiff = Number(!a.env_ready) - Number(!b.env_ready);
+        if (readyDiff !== 0) return readyDiff;
+        return a.id.localeCompare(b.id);
+      });
+      multi.push(group);
+    } else {
+      single.push(group);
+    }
+  }
+  return [...multi, ...single];
+}
+
 function formatCompactLanguages(languages: string[], locale: Locale, max = 3): string {
   const formatted = languages.slice(0, max).map((lang) => formatCatalogLang(lang, locale));
   const extra = languages.length - formatted.length;
@@ -2476,7 +2541,100 @@ export function ModelHubPage() {
           </div>
 
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {adaptersList.map((ad) => {
+            {groupAdaptersByFamily(adaptersList).map((group) => {
+              if (group.items.length >= 2) {
+                const compatCount = group.items.filter((ad) => ad.compatible ?? true).length;
+                const readyCount = group.items.filter(
+                  (ad) => (ad.compatible ?? true) && ad.env_ready,
+                ).length;
+                const summaryColor =
+                  compatCount === 0 ? "warning" : readyCount > 0 ? "success" : "default";
+                const summaryLabel =
+                  compatCount === 0
+                    ? t("adapterStatusOtherOs")
+                    : readyCount > 0
+                      ? `${readyCount}/${compatCount}`
+                      : t("adapterStatusAuto");
+
+                return (
+                  <div
+                    key={group.id}
+                    className={`space-y-2 rounded-xl border border-separator bg-surface-secondary/25 p-3 text-xs ${
+                      compatCount === 0 ? "opacity-60" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold text-foreground">{group.label}</span>
+                      <Chip size="sm" variant="soft" color={summaryColor} className="shrink-0">
+                        {summaryLabel}
+                      </Chip>
+                    </div>
+                    <div className="divide-y divide-separator/60">
+                      {group.items.map((ad) => {
+                        const isCompatible = ad.compatible ?? true;
+                        const statusColor = !isCompatible
+                          ? "warning"
+                          : ad.env_ready
+                            ? "success"
+                            : "default";
+                        const statusLabel = !isCompatible
+                          ? t("adapterStatusOtherOs")
+                          : ad.env_ready
+                            ? t("adapterStatusReady")
+                            : t("adapterStatusAuto");
+                        const taskLabel = ad.task === "both" ? "TTS · STT" : ad.task.toUpperCase();
+                        const accels = ad.supported_accelerators ?? [];
+                        const { variantLabel } = resolveAdapterFamily(ad);
+
+                        return (
+                          <div
+                            key={ad.id}
+                            className={`flex items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0 ${
+                              !isCompatible ? "opacity-60" : ""
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">
+                                {variantLabel}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted">
+                                <span>{taskLabel}</span>
+                                {isCompatible && accels.length > 0 && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-mono uppercase text-foreground/80">
+                                      {accels.join("/")}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Chip size="sm" variant="soft" color={statusColor}>
+                                {statusLabel}
+                              </Chip>
+                              {!ad.is_builtin && (
+                                <Button
+                                  isIconOnly
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={t("deleteBtn")}
+                                  onPress={() => deleteAdapterMutation.mutate(ad.id)}
+                                  className="text-danger"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
+
+              const ad = group.items[0];
               const isCompatible = ad.compatible ?? true;
               const statusColor = !isCompatible
                 ? "warning"
