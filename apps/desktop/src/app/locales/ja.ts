@@ -693,6 +693,10 @@ export const jaDict: LocaleDict = {
   toastModelsCleared: "全モデルをメモリから解放しました",
   toastModelDeleted: "モデルを削除しました",
   toastModelDeletedFreed: "モデルを削除しました · {size} 解放",
+  toastModelDeletedDiskWarnTitle: "一覧から削除しましたが、ディスク上にファイルが残っています",
+  toastModelDeletedFailedPaths:
+    "削除できませんでした: {paths}。実行中の処理を閉じるか手動で削除して、キャッシュスキャンでの再取り込みを防いでください。",
+  toastModelDeletedExternalPath: "HF_HOME 外のフォルダのため安全上保持しました: {paths}",
   toastInstallStarted: "ダウンロードを開始しました",
   toastDownloadCompleted: "ダウンロードが完了しました",
   toastDownloadFailed: "ダウンロードに失敗しました",

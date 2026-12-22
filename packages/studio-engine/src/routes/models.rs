@@ -732,6 +732,58 @@ struct ModelDiskCleanupReport {
     venv_freed_bytes: u64,
     skipped_external_path: bool,
     deleted_paths: Vec<String>,
+    failed_paths: Vec<String>,
+    skipped_paths: Vec<String>,
+    deleted_companion_repos: Vec<String>,
+}
+
+fn driver_companion_repos(driver_id: &str) -> &'static [&'static str] {
+    match driver_id.trim().to_ascii_lowercase().as_str() {
+        "heartmula" => &["HeartMuLa/HeartMuLaGen", "HeartMuLa/HeartCodec-oss"],
+        "orpheus-tts" => &["hubertsiuzdak/snac_24khz"],
+        "vieneu-tts" => &["neuphonic/neucodec-onnx-decoder-int8", "neuphonic/neucodec"],
+        "dia" => &["descript/dac_44khz"],
+        "dia2" => &["kyutai/mimi"],
+        _ => &[],
+    }
+}
+
+fn find_matching_hf_repo_dirs(
+    hf_home: &Path,
+    repo_id: &str,
+    managed_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    if !is_safe_repo_component(repo_id) {
+        return Vec::new();
+    }
+    let target_lower = format!("models--{}", repo_id.replace('/', "--")).to_ascii_lowercase();
+    let mut matches = Vec::new();
+    for base in [hf_home.join("hub"), hf_home.to_path_buf()] {
+        let Ok(entries) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name == target_lower
+                && let Some(canon) = canonicalize_if_strictly_inside(&entry.path(), managed_roots)
+            {
+                matches.push(canon);
+            }
+        }
+    }
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+fn remove_dir_all_with_retry(path: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            fs::remove_dir_all(path)
+        }
+    }
 }
 
 fn dir_disk_bytes(path: &Path) -> u64 {
@@ -835,32 +887,18 @@ fn purge_model_files_on_disk(
         {
             protected_paths.push(canon);
         }
-        if is_safe_repo_component(&other.hf_repo_id) {
-            let folder = format!("models--{}", other.hf_repo_id.replace('/', "--"));
-            for base in [cfg.hf_home.join("hub"), cfg.hf_home.clone()] {
-                let p = base.join(&folder);
-                if let Ok(canon) = fs::canonicalize(&p) {
-                    protected_paths.push(canon);
-                }
-            }
+        for canon in find_matching_hf_repo_dirs(&cfg.hf_home, &other.hf_repo_id, &managed_roots) {
+            protected_paths.push(canon);
         }
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if !remaining_repos.contains(&model.hf_repo_id.to_ascii_lowercase())
-        && is_safe_repo_component(&model.hf_repo_id)
-    {
-        let repo_folder = format!("models--{}", model.hf_repo_id.replace('/', "--"));
-        for p in [
-            cfg.hf_home.join("hub").join(&repo_folder),
-            cfg.hf_home.join(&repo_folder),
-        ] {
-            if p.exists()
-                && let Some(canon) = canonicalize_if_strictly_inside(&p, &managed_roots)
-            {
-                candidates.push(canon);
-            }
-        }
+    if !remaining_repos.contains(&model.hf_repo_id.to_ascii_lowercase()) {
+        candidates.extend(find_matching_hf_repo_dirs(
+            &cfg.hf_home,
+            &model.hf_repo_id,
+            &managed_roots,
+        ));
     }
 
     let local = Path::new(&model.local_path);
@@ -872,6 +910,7 @@ fn purge_model_files_on_disk(
             candidates.push(canon);
         } else {
             report.skipped_external_path = true;
+            report.skipped_paths.push(local.to_string_lossy().into_owned());
         }
     }
 
@@ -895,7 +934,7 @@ fn purge_model_files_on_disk(
             continue;
         }
         let bytes = dir_disk_bytes(&cand);
-        match fs::remove_dir_all(&cand) {
+        match remove_dir_all_with_retry(&cand) {
             Ok(()) => {
                 report.deleted_files = true;
                 report.freed_bytes = report.freed_bytes.saturating_add(bytes);
@@ -906,6 +945,7 @@ fn purge_model_files_on_disk(
                     "Failed to delete model directory {}: {err}",
                     cand.display()
                 );
+                report.failed_paths.push(cand.to_string_lossy().into_owned());
             }
         }
     }
@@ -913,6 +953,49 @@ fn purge_model_files_on_disk(
     let driver_still_used = remaining_models
         .iter()
         .any(|m| m.driver_id.eq_ignore_ascii_case(&model.driver_id));
+    if !driver_still_used {
+        let remaining_companion_repos: HashSet<String> = remaining_models
+            .iter()
+            .flat_map(|m| driver_companion_repos(&m.driver_id).iter().copied())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for comp_repo in driver_companion_repos(&model.driver_id) {
+            let comp_lower = comp_repo.to_ascii_lowercase();
+            if remaining_repos.contains(&comp_lower)
+                || remaining_companion_repos.contains(&comp_lower)
+            {
+                continue;
+            }
+            let comp_dirs = find_matching_hf_repo_dirs(&cfg.hf_home, comp_repo, &managed_roots);
+            let mut removed_any = false;
+            for cand in comp_dirs {
+                let is_protected = protected_paths
+                    .iter()
+                    .any(|prot| prot == &cand || prot.starts_with(&cand) || cand.starts_with(prot));
+                if is_protected {
+                    continue;
+                }
+                let bytes = dir_disk_bytes(&cand);
+                match remove_dir_all_with_retry(&cand) {
+                    Ok(()) => {
+                        removed_any = true;
+                        report.freed_bytes = report.freed_bytes.saturating_add(bytes);
+                        report.deleted_paths.push(cand.to_string_lossy().into_owned());
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "Failed to delete companion repo directory {}: {err}",
+                            cand.display()
+                        );
+                        report.failed_paths.push(cand.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if removed_any {
+                report.deleted_companion_repos.push((*comp_repo).to_string());
+            }
+        }
+    }
     if !driver_still_used && is_safe_driver_id(&model.driver_id) {
         let envs_root = cfg.envs_dir();
         let venv_dir = envs_root.join(&model.driver_id);
@@ -924,7 +1007,7 @@ fn purge_model_files_on_disk(
             && canon_venv.starts_with(&canon_envs)
         {
             let venv_bytes = dir_disk_bytes(&canon_venv);
-            match fs::remove_dir_all(&canon_venv) {
+            match remove_dir_all_with_retry(&canon_venv) {
                 Ok(()) => {
                     report.deleted_venv = true;
                     report.venv_freed_bytes = venv_bytes;
@@ -938,6 +1021,9 @@ fn purge_model_files_on_disk(
                         "Failed to remove unused driver venv {}: {err}",
                         canon_venv.display()
                     );
+                    report
+                        .failed_paths
+                        .push(canon_venv.to_string_lossy().into_owned());
                 }
             }
         }
@@ -983,6 +1069,9 @@ async fn delete_model(
         "deleted_venv": cleanup.deleted_venv,
         "venv_freed_bytes": cleanup.venv_freed_bytes,
         "skipped_external_path": cleanup.skipped_external_path,
+        "failed_paths": cleanup.failed_paths,
+        "skipped_paths": cleanup.skipped_paths,
+        "deleted_companion_repos": cleanup.deleted_companion_repos,
     })))
 }
 
@@ -1160,5 +1249,65 @@ mod tests {
         assert!(!report.deleted_files);
         assert!(!report.deleted_venv);
         assert!(snap.join("weights.bin").is_file());
+    }
+
+    #[test]
+    fn purge_model_files_matches_case_different_repo_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let repo_root = hf_home.join("hub").join("models--Org--demo");
+        let snap = repo_root.join("snapshots").join("r1");
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("model.safetensors"), b"weights").unwrap();
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let model = make_model_row("m1", "org/Demo", "kokoro", &snap);
+        let report = purge_model_files_on_disk(&model, &[], &cfg);
+
+        assert!(report.deleted_files);
+        assert!(report.failed_paths.is_empty());
+        assert!(!repo_root.exists());
+    }
+
+    #[test]
+    fn purge_model_files_removes_unused_driver_companion_repos_and_keeps_when_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let hf_home = dir.path().join("hf");
+        let hub = hf_home.join("hub");
+
+        let main_snap = hub.join("models--HeartMuLa--HeartMuLa-oss-3B").join("snapshots").join("r1");
+        let other_snap = hub.join("models--HeartMuLa--HeartMuLa-oss-7B").join("snapshots").join("r1");
+        let codec_dir = hub.join("models--HeartMuLa--HeartCodec-oss");
+        let gen_dir = hub.join("models--HeartMuLa--HeartMuLaGen");
+
+        for p in [
+            main_snap.clone(),
+            other_snap.clone(),
+            codec_dir.join("snapshots").join("r1"),
+            gen_dir.join("snapshots").join("r1"),
+        ] {
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("weights.bin"), vec![1_u8; 512]).unwrap();
+        }
+
+        let cfg = Settings::for_dirs(data_dir, hf_home);
+        let m1 = make_model_row("m1", "HeartMuLa/HeartMuLa-oss-3B", "heartmula", &main_snap);
+        let m2 = make_model_row("m2", "HeartMuLa/HeartMuLa-oss-7B", "heartmula", &other_snap);
+
+        // When another heartmula model remains, companion repos are kept.
+        let shared = purge_model_files_on_disk(&m1, &[m2], &cfg);
+        assert!(shared.deleted_files);
+        assert!(shared.deleted_companion_repos.is_empty());
+        assert!(codec_dir.exists());
+        assert!(gen_dir.exists());
+
+        // When deleting the last heartmula model, companion repos are purged.
+        let final_del = purge_model_files_on_disk(&m1, &[], &cfg);
+        assert!(final_del.deleted_companion_repos.contains(&"HeartMuLa/HeartCodec-oss".to_string()));
+        assert!(final_del.deleted_companion_repos.contains(&"HeartMuLa/HeartMuLaGen".to_string()));
+        assert!(!codec_dir.exists());
+        assert!(!gen_dir.exists());
     }
 }

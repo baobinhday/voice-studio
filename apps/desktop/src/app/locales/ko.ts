@@ -693,6 +693,10 @@ export const koDict: LocaleDict = {
   toastModelsCleared: "모든 모델이 메모리에서 해제되었습니다",
   toastModelDeleted: "모델이 삭제되었습니다",
   toastModelDeletedFreed: "모델 삭제됨 · {size} 확보",
+  toastModelDeletedDiskWarnTitle: "목록에서 제거되었지만 디스크에 파일이 남아 있습니다",
+  toastModelDeletedFailedPaths:
+    "삭제할 수 없음: {paths}. 실행 중인 작업을 닫거나 폴더를 수동으로 삭제해야 캐시 스캔 시 다시 가져오지 않습니다.",
+  toastModelDeletedExternalPath: "HF_HOME 외부 폴더이므로 안전을 위해 유지되었습니다: {paths}",
   toastInstallStarted: "모델 다운로드를 시작했습니다",
   toastDownloadCompleted: "모델 다운로드 완료",
   toastDownloadFailed: "모델 다운로드 실패",

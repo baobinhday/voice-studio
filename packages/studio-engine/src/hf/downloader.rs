@@ -1147,7 +1147,9 @@ fn dir_has_weights(dir: &Path) -> bool {
             let p = entry.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            } else if p.is_file()
+                && let Some(name) = p.file_name().and_then(|n| n.to_str())
+            {
                 let lower = name.to_ascii_lowercase();
                 if !NON_WEIGHT_AUX_FILENAMES.contains(&lower.as_str())
                     && CACHE_WEIGHT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))

@@ -702,6 +702,11 @@ export const esDict: LocaleDict = {
   toastModelsCleared: "Todos los modelos descargados",
   toastModelDeleted: "Modelo eliminado",
   toastModelDeletedFreed: "Modelo eliminado · {size} liberados",
+  toastModelDeletedDiskWarnTitle: "Modelo quitado de la lista, pero quedan archivos en el disco",
+  toastModelDeletedFailedPaths:
+    "No se pudo eliminar: {paths}. Cierra las tareas activas o borra la carpeta manualmente para evitar que reaparezca al escanear la caché.",
+  toastModelDeletedExternalPath:
+    "La carpeta está fuera de HF_HOME y se conservó por seguridad: {paths}",
   toastInstallStarted: "Descarga iniciada",
   toastDownloadCompleted: "Descarga completada",
   toastDownloadFailed: "Error en la descarga",

@@ -692,6 +692,10 @@ export const zhDict: LocaleDict = {
   toastModelsCleared: "已释放全部模型",
   toastModelDeleted: "已删除模型",
   toastModelDeletedFreed: "已删除模型 · 释放 {size}",
+  toastModelDeletedDiskWarnTitle: "已从列表移除，但磁盘上仍有残留文件",
+  toastModelDeletedFailedPaths:
+    "无法删除：{paths}。请关闭正在使用的任务或手动删除该文件夹，以免扫描缓存时重新导入。",
+  toastModelDeletedExternalPath: "文件夹位于 HF_HOME 之外，出于安全已保留：{paths}",
   toastInstallStarted: "已开始下载模型",
   toastDownloadCompleted: "模型下载完成",
   toastDownloadFailed: "模型下载失败",

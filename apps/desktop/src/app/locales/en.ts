@@ -698,6 +698,10 @@ export const enDict = {
   toastModelsCleared: "All models unloaded",
   toastModelDeleted: "Model deleted",
   toastModelDeletedFreed: "Model deleted · Freed {size}",
+  toastModelDeletedDiskWarnTitle: "Model removed from list, but files remain on disk",
+  toastModelDeletedFailedPaths:
+    "Could not delete: {paths}. Close active tasks or remove the folder manually so Scan Cache does not re-import it.",
+  toastModelDeletedExternalPath: "Folder is outside HF_HOME and was kept for safety: {paths}",
   toastInstallStarted: "Model download started",
   toastDownloadCompleted: "Model download completed",
   toastDownloadFailed: "Model download failed",

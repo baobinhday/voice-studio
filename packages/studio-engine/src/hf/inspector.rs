@@ -35,6 +35,14 @@ const AUXILIARY_REPO_KEYWORDS: &[&str] = &[
     "punctuation",
     "silero",
     "blink-code",
+    "codec",
+    "heartmulagen",
+    "wavtokenizer",
+    "bigvgan",
+    "hifigan",
+    "encodec",
+    "dac_44khz",
+    "dac-44khz",
 ];
 const SUPPORTED_TRANSFORMERS_TTS_MODEL_TYPES: &[&str] = &[
     "bark",
@@ -879,7 +887,9 @@ pub fn is_auxiliary_audio_repo(repo_id: &str) -> bool {
     if AUXILIARY_REPO_KEYWORDS.iter().any(|kw| lowered.contains(kw)) {
         return true;
     }
-    lowered.split(['-', '_', '/']).any(|seg| seg == "vad")
+    lowered
+        .split(['-', '_', '/'])
+        .any(|seg| matches!(seg, "vad" | "mimi" | "snac" | "dac"))
 }
 
 /// Check if local `config.json` matches a runnable `transformers` audio architecture.
@@ -932,4 +942,36 @@ pub fn is_supported_mlx_audio_config(config_data: &Value) -> bool {
         .trim()
         .to_ascii_lowercase();
     model_type.is_empty() || !NON_AUDIO_MODEL_TYPES.contains(&model_type.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_auxiliary_audio_repo;
+
+    #[test]
+    fn auxiliary_repo_filter_blocks_companion_codecs_and_keeps_curated_models() {
+        for aux in [
+            "HeartMuLa/HeartCodec-oss",
+            "HeartMuLa/HeartMuLaGen",
+            "hubertsiuzdak/snac_24khz",
+            "neuphonic/neucodec-onnx-decoder-int8",
+            "kyutai/mimi",
+            "descript/dac_44khz",
+        ] {
+            assert!(is_auxiliary_audio_repo(aux), "expected auxiliary repo: {aux}");
+        }
+
+        for model in [
+            "HeartMuLa/HeartMuLa-oss-3B",
+            "canopylabs/orpheus-3b-0.1-ft",
+            "nari-labs/Dia-1.6B-0626",
+            "nari-labs/Dia2-2B",
+            "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+        ] {
+            assert!(
+                !is_auxiliary_audio_repo(model),
+                "expected standalone model to remain allowed: {model}"
+            );
+        }
+    }
 }

@@ -895,8 +895,12 @@ export function ModelHubPage() {
       apiFetch<{
         deleted: boolean;
         id: string;
+        deleted_files?: boolean;
         freed_bytes?: number;
         deleted_venv?: boolean;
+        skipped_external_path?: boolean;
+        failed_paths?: string[];
+        skipped_paths?: string[];
       }>(`/api/v1/models/${id}`, { method: "DELETE" }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["models"] });
@@ -907,7 +911,23 @@ export function ModelHubPage() {
       queryClient.invalidateQueries({ queryKey: ["hf-updates"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       setDeleteConfirmModel(null);
-      if (res?.freed_bytes && res.freed_bytes > 0) {
+      if ((res?.failed_paths?.length ?? 0) > 0) {
+        toast.warning(t("toastModelDeletedDiskWarnTitle"), {
+          description: t("toastModelDeletedFailedPaths").replace(
+            "{paths}",
+            res.failed_paths!.join(", "),
+          ),
+          timeout: 8000,
+        });
+      } else if (res?.skipped_external_path) {
+        toast.warning(t("toastModelDeletedDiskWarnTitle"), {
+          description: t("toastModelDeletedExternalPath").replace(
+            "{paths}",
+            (res.skipped_paths ?? []).join(", "),
+          ),
+          timeout: 8000,
+        });
+      } else if (res?.freed_bytes && res.freed_bytes > 0) {
         toast.success(t("toastModelDeletedFreed").replace("{size}", formatBytes(res.freed_bytes)));
       } else {
         toast.success(t("toastModelDeleted"));

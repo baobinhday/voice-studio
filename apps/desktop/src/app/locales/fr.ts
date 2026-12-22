@@ -702,6 +702,11 @@ export const frDict: LocaleDict = {
   toastModelsCleared: "Tous les modèles ont été déchargés",
   toastModelDeleted: "Modèle supprimé",
   toastModelDeletedFreed: "Modèle supprimé · {size} libérés",
+  toastModelDeletedDiskWarnTitle: "Modèle retiré de la liste, mais des fichiers restent sur le disque",
+  toastModelDeletedFailedPaths:
+    "Suppression impossible : {paths}. Fermez les tâches actives ou supprimez le dossier manuellement pour éviter qu'il ne réapparaisse lors du scan.",
+  toastModelDeletedExternalPath:
+    "Ce dossier est hors de HF_HOME et a été conservé par sécurité : {paths}",
   toastInstallStarted: "Téléchargement lancé",
   toastDownloadCompleted: "Téléchargement terminé",
   toastDownloadFailed: "Échec du téléchargement",

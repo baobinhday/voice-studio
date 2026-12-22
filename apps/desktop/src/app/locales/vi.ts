@@ -711,6 +711,11 @@ export const viDict: LocaleDict = {
   toastModelsCleared: "Đã giải phóng toàn bộ model",
   toastModelDeleted: "Đã xóa model",
   toastModelDeletedFreed: "Đã xóa model · Giải phóng {size}",
+  toastModelDeletedDiskWarnTitle: "Đã xoá khỏi danh sách nhưng file vẫn còn trên ổ cứng",
+  toastModelDeletedFailedPaths:
+    "Không thể xoá thư mục: {paths}. Hãy đóng tiến trình đang dùng hoặc xoá thủ công để tránh hiện lại khi quét cache.",
+  toastModelDeletedExternalPath:
+    "Thư mục nằm ngoài HF_HOME nên được giữ lại để an toàn: {paths}",
   toastInstallStarted: "Đã bắt đầu tải model",
   toastDownloadCompleted: "Tải model hoàn tất",
   toastDownloadFailed: "Tải model thất bại",
