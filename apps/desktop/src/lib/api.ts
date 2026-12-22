@@ -122,6 +122,9 @@ export interface CatalogModelItem {
   downloads?: number;
   likes?: number;
   usage_count?: number;
+  supports_emotions?: boolean;
+  model_family?: string;
+  model_family_label?: string;
 }
 
 export interface BundleCandidateItem {
@@ -395,6 +398,7 @@ export interface HFSearchItem {
   loaded?: boolean;
   native_supported?: boolean;
   native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  supports_emotions?: boolean;
 }
 
 export function sortInstalledModels(models: InstalledModel[]): InstalledModel[] {

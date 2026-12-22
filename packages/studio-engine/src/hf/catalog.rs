@@ -1571,6 +1571,85 @@ pub fn detect_native_runtime_hint(
     }
 }
 
+/// Canonical `(family_id, display_label)` grouping multi-variant model lines together.
+#[must_use]
+pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'static str) {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    if repo.contains("vieneu") || driver.contains("vieneu") {
+        ("vieneu", "VieNeu-TTS")
+    } else if repo.contains("supertonic") || driver.contains("supertonic") {
+        ("supertonic", "Supertonic")
+    } else if repo.contains("zerotts") || driver.contains("zerotts") {
+        ("zerotts", "ZeroTTS")
+    } else if repo.contains("kokoro") || driver.contains("kokoro") {
+        ("kokoro", "Kokoro")
+    } else if repo.contains("chatterbox") || driver.contains("chatterbox") {
+        ("chatterbox", "Chatterbox")
+    } else if repo.contains("qwen3-tts") || repo.contains("qwen3_tts") || driver.contains("qwen3") {
+        ("qwen3-tts", "Qwen3-TTS")
+    } else if driver == "dia"
+        || driver == "dia2"
+        || repo.contains("nari-labs/dia")
+        || repo.contains("/dia-")
+        || repo.contains("/dia2-")
+    {
+        ("dia", "Dia & Dia2")
+    } else if repo.contains("orpheus") || driver.contains("orpheus") {
+        ("orpheus", "Orpheus")
+    } else if repo.contains("fishaudio/")
+        || repo.contains("fish-audio")
+        || repo.contains("fish-speech")
+        || repo.contains("openaudio")
+        || driver == "fish-speech"
+    {
+        ("fish-audio", "Fish Audio")
+    } else if repo.contains("audio8") || driver.contains("audio8") {
+        ("audio8", "Audio8 TTS")
+    } else if repo.contains("f5-tts") || driver == "f5-tts" {
+        ("f5-tts", "F5-TTS")
+    } else if repo.contains("xtts") || driver == "coqui-tts" {
+        ("xtts", "XTTS")
+    } else if repo.contains("omnivoice") || driver == "omnivoice" {
+        ("omnivoice", "OmniVoice")
+    } else if repo.contains("voxcpm") || driver == "voxcpm" {
+        ("voxcpm", "VoxCPM")
+    } else if repo.contains("luxtts") || driver == "luxtts" {
+        ("luxtts", "LuxTTS")
+    } else if repo.contains("cosyvoice") || driver == "cosyvoice" {
+        ("cosyvoice", "CosyVoice")
+    } else if repo.contains("whisper") || driver == "faster-whisper" {
+        ("whisper", "Whisper")
+    } else if repo.contains("ace-step") || driver == "ace-step" {
+        ("ace-step", "ACE-Step")
+    } else if repo.contains("heartmula") || driver == "heartmula" {
+        ("heartmula", "HeartMuLa")
+    } else if repo.contains("musicgen") {
+        ("musicgen", "MusicGen")
+    } else if repo.contains("audio-separator")
+        || repo.contains("roformer")
+        || repo.contains("demucs")
+        || driver == "audio-separator"
+    {
+        ("audio-separator", "Audio Separator")
+    } else if repo.contains("vevo") || driver == "amphion-vevo" {
+        ("vevo", "Vevo")
+    } else {
+        ("other", "Other")
+    }
+}
+
+/// Return `true` when a model supports inline emotion/sound tags or Emotion & Tone presets.
+#[must_use]
+pub fn catalog_entry_supports_emotions(repo_id: &str, driver_id: &str, task_type: &str) -> bool {
+    let tags = crate::media::resolve_model_supported_tags(repo_id, driver_id, task_type, &[]);
+    if !tags.sounds.is_empty() || !tags.delivery.is_empty() {
+        return true;
+    }
+    let expr = crate::media::resolve_model_expression_support(repo_id, driver_id, task_type, false);
+    expr.supports_emotion_tone
+}
+
 /// Filter and rank curated catalog entries compatible with host hardware.
 #[must_use]
 pub fn get_compatible_catalog(
@@ -1616,6 +1695,17 @@ pub fn get_compatible_catalog(
         let native_runtime =
             detect_native_runtime_hint(entry.repo_id, entry.recommended_driver, &tags_owned);
         let native_supported = native_runtime.is_some();
+        let supports_emotions = catalog_entry_supports_emotions(
+            entry.repo_id,
+            entry.recommended_driver,
+            entry.task_type,
+        );
+        let (model_family, model_family_label) =
+            resolve_model_family(entry.repo_id, entry.recommended_driver);
+        let mut capabilities: Vec<&str> = entry.capabilities.to_vec();
+        if supports_emotions && !capabilities.contains(&"emotions") {
+            capabilities.push("emotions");
+        }
         let native_rank = u8::from(!native_supported);
         let feat_rank = u8::from(!entry.featured);
         let t_rank = tier_rank(&compat.tier);
@@ -1632,7 +1722,7 @@ pub fn get_compatible_catalog(
                 "summary_vi": entry.summary_vi,
                 "summary_en": entry.summary_en,
                 "languages": entry.languages,
-                "capabilities": entry.capabilities,
+                "capabilities": capabilities,
                 "requires_tasks": entry.requires_tasks,
                 "recommended_driver": entry.recommended_driver,
                 "estimated_disk_bytes": entry.estimated_disk_bytes,
@@ -1640,6 +1730,9 @@ pub fn get_compatible_catalog(
                 "featured": entry.featured,
                 "native_supported": native_supported,
                 "native_runtime": native_runtime,
+                "supports_emotions": supports_emotions,
+                "model_family": model_family,
+                "model_family_label": model_family_label,
                 "github_url": entry.github_url,
                 "compatibility": compat,
             }),
@@ -2137,5 +2230,67 @@ mod tests {
         let flash = find_catalog_entry("ResembleAI/chatterbox-flash").expect("flash variant");
         assert_eq!(flash.recommended_driver, "chatterbox-flash");
         assert_eq!(flash.estimated_disk_bytes, 3_052 * MIB);
+    }
+
+    #[test]
+    fn emotion_support_and_model_family_grouping_are_accurate() {
+        use super::{catalog_entry_supports_emotions, resolve_model_family};
+
+        for (repo, driver) in [
+            ("ResembleAI/chatterbox-turbo", "chatterbox"),
+            ("ResembleAI/chatterbox", "chatterbox"),
+            ("Supertone/supertonic-3", "supertonic"),
+            ("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "qwen3-tts"),
+            ("fishaudio/s2-pro", "fish-speech"),
+            ("unsloth/orpheus-3b-0.1-ft-GGUF", "orpheus-tts"),
+            ("nari-labs/Dia-1.6B-0626", "dia"),
+            ("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts"),
+        ] {
+            assert!(
+                catalog_entry_supports_emotions(repo, driver, "tts"),
+                "expected emotions support for {repo}"
+            );
+        }
+
+        assert!(!catalog_entry_supports_emotions(
+            "onnx-community/Kokoro-82M-v1.0-ONNX",
+            "kokoro",
+            "tts"
+        ));
+        assert!(!catalog_entry_supports_emotions(
+            "YatharthS/LuxTTS",
+            "luxtts",
+            "tts"
+        ));
+        assert!(!catalog_entry_supports_emotions(
+            "ggerganov/whisper.cpp",
+            "faster-whisper",
+            "stt"
+        ));
+
+        assert_eq!(
+            resolve_model_family("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "qwen3-tts").0,
+            resolve_model_family("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "qwen3-tts").0
+        );
+        assert_eq!(
+            resolve_model_family("pnnbao-ump/VieNeu-TTS-v3-Turbo", "vieneu-tts").0,
+            resolve_model_family("pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf", "vieneu-tts").0
+        );
+        assert_eq!(
+            resolve_model_family("ResembleAI/chatterbox", "chatterbox").0,
+            resolve_model_family("ResembleAI/chatterbox-turbo-ONNX", "chatterbox-onnx").0
+        );
+        assert_eq!(
+            resolve_model_family("nari-labs/Dia-1.6B-0626", "dia").0,
+            resolve_model_family("nari-labs/Dia2-2B", "dia2").0
+        );
+        assert_eq!(
+            resolve_model_family("fishaudio/s2-pro", "fish-speech").0,
+            resolve_model_family("mlx-community/fish-audio-s2-pro-8bit", "mlx-audio").0
+        );
+        assert_eq!(
+            resolve_model_family("ggerganov/whisper.cpp", "faster-whisper").0,
+            resolve_model_family("openai/whisper-large-v3-turbo", "transformers").0
+        );
     }
 }

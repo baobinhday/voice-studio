@@ -184,6 +184,8 @@ function capLabelKey(cap: string) {
       return "capVoiceDesign" as const;
     case "fast":
       return "capFast" as const;
+    case "emotions":
+      return "capEmotions" as const;
     case "vocals":
       return "capVocals" as const;
     case "instrumental":
@@ -229,7 +231,7 @@ function formatCatalogLang(tag: string, locale: Locale): string {
   return tag;
 }
 
-type CatalogSortOption = "recommended" | "native" | "downloads" | "usage" | "ram";
+type CatalogSortOption = "recommended" | "native" | "emotions" | "downloads" | "usage" | "ram";
 
 function tierSortRank(tier: string): number {
   if (tier === "optimal") return 0;
@@ -300,6 +302,18 @@ const VOX30_LANGS = new Set([
 const XTTS17_LANGS = new Set([
   "AR", "CS", "DE", "EN", "ES", "FR", "HI", "HU", "IT", "JA",
   "KO", "NL", "PL", "PT", "RU", "TR", "ZH",
+]);
+
+const SUPERTONIC31_LANGS = new Set([
+  "AR", "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI",
+  "FR", "HI", "HR", "HU", "ID", "IT", "JA", "KO", "LT", "LV",
+  "NL", "PL", "PT", "RO", "RU", "SK", "SL", "SV", "TR", "UK", "VI",
+]);
+
+const AUDIO8_23_LANGS = new Set([
+  "AR", "DE", "EN", "ES", "FI", "FR", "HI", "ID", "IT", "JA",
+  "KO", "MS", "NL", "NO", "PL", "PT", "RU", "SV", "TH", "TR",
+  "VI", "YUE", "ZH",
 ]);
 
 function normalizeSearchText(input: string): string {
@@ -438,8 +452,11 @@ function matchesCatalogLanguage(languages: string[], filter: CatalogLanguageFilt
       upper.startsWith(`${target} (`) ||
       upper === "MULTILINGUAL" ||
       upper.includes("600+ LANGUAGES") ||
+      upper.includes("80+ LANGUAGES") ||
       upper.includes("50+ LANGUAGES") ||
+      (upper.includes("31 LANGUAGES") && SUPERTONIC31_LANGS.has(target)) ||
       (upper.includes("30 LANGUAGES") && VOX30_LANGS.has(target)) ||
+      (upper.includes("23 LANGUAGES") && AUDIO8_23_LANGS.has(target)) ||
       (upper.includes("18 LANGUAGES") && (XTTS17_LANGS.has(target) || target === "VI")) ||
       (upper.includes("17 LANGUAGES") && XTTS17_LANGS.has(target))
     );
@@ -454,6 +471,47 @@ function matchesTaskFilter(taskType: string, filter: ModelFilterOption): boolean
     return taskType === "music" || taskType === "stem" || taskType === "svc";
   }
   return taskType === filter;
+}
+
+interface CatalogFamilySection {
+  id: string;
+  label: string | null;
+  items: CatalogModelItem[];
+}
+
+function groupCatalogByFamily(
+  items: CatalogModelItem[],
+  otherLabel: string,
+): CatalogFamilySection[] {
+  const buckets = new Map<string, { label: string; items: CatalogModelItem[] }>();
+  for (const item of items) {
+    const familyId = item.model_family || item.recommended_driver || item.repo_id;
+    const label = item.model_family_label || item.name;
+    const existing = buckets.get(familyId);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      buckets.set(familyId, { label, items: [item] });
+    }
+  }
+  const multiGroups: CatalogFamilySection[] = [];
+  const standaloneItems: CatalogModelItem[] = [];
+  for (const [id, bucket] of buckets.entries()) {
+    if (bucket.items.length >= 2) {
+      multiGroups.push({ id, label: bucket.label, items: bucket.items });
+    } else {
+      standaloneItems.push(bucket.items[0]);
+    }
+  }
+  if (multiGroups.length === 0) {
+    return [{ id: "__flat__", label: null, items: standaloneItems }];
+  }
+  return [
+    ...multiGroups,
+    ...(standaloneItems.length > 0
+      ? [{ id: "__standalone__", label: otherLabel, items: standaloneItems }]
+      : []),
+  ];
 }
 
 function formatCompactLanguages(languages: string[], locale: Locale, max = 3): string {
@@ -1023,7 +1081,9 @@ export function ModelHubPage() {
       (item) =>
         matchesTaskFilter(item.task_type, taskFilter) &&
         matchesCatalogLanguage(item.languages, langFilter) &&
-        (sortBy !== "native" || Boolean(item.native_supported)),
+        (sortBy !== "native" || Boolean(item.native_supported)) &&
+        (sortBy !== "emotions" ||
+          Boolean(item.supports_emotions || item.capabilities.includes("emotions"))),
     )
     .sort((a, b) => {
       const dlA = a.downloads ?? 0;
@@ -1051,9 +1111,6 @@ export function ModelHubPage() {
       }
       return natA - natB || featA - featB || tierA - tierB || dlB - dlA || ramA - ramB;
     });
-  const searchItems = (searchQuery.data?.items ?? []).filter(
-    (item) => sortBy !== "native" || Boolean(item.native_supported),
-  );
   const catalogByRepo = new Map<string, CatalogModelItem>();
   for (const item of catalogItems) {
     catalogByRepo.set(item.repo_id.toLowerCase(), item);
@@ -1061,6 +1118,19 @@ export function ModelHubPage() {
       catalogByRepo.set(alias.toLowerCase(), item);
     }
   }
+  const searchItems = (searchQuery.data?.items ?? []).filter(
+    (item) =>
+      (sortBy !== "native" || Boolean(item.native_supported)) &&
+      (sortBy !== "emotions" ||
+        Boolean(
+          item.supports_emotions ||
+            catalogByRepo.get(item.repo_id.toLowerCase())?.supports_emotions,
+        )),
+  );
+  const groupedCatalogSections = groupCatalogByFamily(
+    filteredCatalogItems,
+    t("modelsStandaloneGroupTitle"),
+  );
   const downloadsByRepoLower = new Map(
     Object.entries(activeDownloads).map(([key, item]) => [key.toLowerCase(), item]),
   );
@@ -1146,6 +1216,252 @@ export function ModelHubPage() {
     } finally {
       setDownloadBusyRepo(null);
     }
+  }
+
+  function renderCatalogGridCard(item: CatalogModelItem) {
+    const installedMatch = findInstalledModel(
+      item.repo_id,
+      item.aliases,
+      item.installed_model_id,
+    );
+    const dl = findDownloadState(item.repo_id, item.aliases);
+    const dlRepo = dl?.repo_id ?? item.repo_id;
+    const description = locale === "vi" ? item.summary_vi : item.summary_en;
+    const showWarnTier =
+      item.compatibility.tier === "heavy" ||
+      item.compatibility.tier === "incompatible";
+    return (
+      <div
+        key={item.repo_id}
+        className="model-card flex h-full flex-col justify-between gap-3 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65"
+      >
+        <div className="space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <Tooltip delay={250}>
+                  <h3 className="truncate text-sm font-semibold text-foreground">
+                    {item.name}
+                  </h3>
+                  <Tooltip.Content placement="top">
+                    <p className="font-mono text-[11px]">{item.repo_id}</p>
+                  </Tooltip.Content>
+                </Tooltip>
+                {item.featured && (
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                )}
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-muted">
+                {t(taskLabelKey(item.task_type))} ·{" "}
+                {formatCompactLanguages(item.languages, locale)}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {item.native_supported && <NativeBadge />}
+              {showWarnTier && (
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color={compatChipColor(item.compatibility.tier)}
+                  className="shrink-0"
+                >
+                  {t(compatLabelKey(item.compatibility.tier))}
+                </Chip>
+              )}
+            </div>
+          </div>
+
+          <p className="line-clamp-2 min-h-[2.3rem] text-xs leading-relaxed text-muted">
+            {description}
+          </p>
+
+          <div className="flex min-h-[1.5rem] flex-wrap items-center gap-1.5">
+            <CapabilityPills
+              capabilities={item.capabilities}
+              requiresTasks={item.requires_tasks}
+              maxVisible={4}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-muted">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+              <CompatDot
+                tier={item.compatibility.tier}
+                reasonCode={item.compatibility.reason_code}
+              />
+              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+              <span>·</span>
+              <span className="inline-flex items-center gap-0.5">
+                <HardDrive className="h-3 w-3" />~
+                {formatBytes(item.estimated_disk_bytes)}
+              </span>
+              {(item.downloads ?? 0) > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-0.5">
+                    <Download className="h-3 w-3" />
+                    {formatCompactCount(item.downloads ?? 0)}
+                  </span>
+                </>
+              )}
+              {(item.usage_count ?? 0) > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="font-medium text-accent">
+                    {item.usage_count} {t("modelsUsageCountSuffix")}
+                  </span>
+                </>
+              )}
+            </div>
+            <ModelExternalLinks
+              repoId={item.repo_id}
+              githubUrl={item.github_url}
+            />
+          </div>
+        </div>
+
+        <ModelCardFooter
+          installedRecord={installedMatch}
+          isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+          downloadState={dl}
+          downloadBusy={downloadBusyRepo === dlRepo}
+          activating={activatingId === installedMatch?.id}
+          loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+          onInstall={() => handleCatalogInstall(item, description)}
+          onLoad={() =>
+            installedMatch &&
+            requestLoadModel(installedMatch, item.estimated_ram_bytes)
+          }
+          onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
+          onPause={() => void handlePauseDownload(dlRepo)}
+          onResume={() => void handleResumeDownload(dlRepo)}
+          onCancel={() => void handleCancelDownload(dlRepo)}
+        />
+      </div>
+    );
+  }
+
+  function renderCatalogListRow(item: CatalogModelItem) {
+    const installedMatch = findInstalledModel(
+      item.repo_id,
+      item.aliases,
+      item.installed_model_id,
+    );
+    const dl = findDownloadState(item.repo_id, item.aliases);
+    const dlRepo = dl?.repo_id ?? item.repo_id;
+    const description = locale === "vi" ? item.summary_vi : item.summary_en;
+    const reasonKey = compatReasonKey(item.compatibility.reason_code);
+    const showWarnTier =
+      item.compatibility.tier === "heavy" ||
+      item.compatibility.tier === "incompatible";
+    return (
+      <div
+        key={item.repo_id}
+        className="model-card flex flex-col gap-3 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65 md:flex-row md:items-center md:justify-between"
+      >
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-foreground">
+                {item.name}
+              </h3>
+              {item.featured && (
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+              )}
+            </div>
+            {item.native_supported && <NativeBadge />}
+            {showWarnTier && (
+              <Chip
+                size="sm"
+                variant="soft"
+                color={compatChipColor(item.compatibility.tier)}
+                className="shrink-0"
+              >
+                {t(compatLabelKey(item.compatibility.tier))}
+              </Chip>
+            )}
+            <ModelExternalLinks
+              repoId={item.repo_id}
+              githubUrl={item.github_url}
+            />
+          </div>
+
+          <p className="truncate text-[11px] text-muted">
+            {t(taskLabelKey(item.task_type))} ·{" "}
+            {formatCompactLanguages(item.languages, locale, 5)} ·{" "}
+            <span className="font-mono">{item.repo_id}</span>
+          </p>
+
+          <p className="text-xs leading-relaxed text-muted">{description}</p>
+
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-0.5 text-[11px] text-muted tabular-nums">
+            <CapabilityPills
+              capabilities={item.capabilities}
+              requiresTasks={item.requires_tasks}
+              maxVisible={5}
+            />
+            <span className="inline-flex items-center gap-1.5">
+              <CompatDot
+                tier={item.compatibility.tier}
+                reasonCode={item.compatibility.reason_code}
+              />
+              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
+            </span>
+            <span>·</span>
+            <span className="inline-flex items-center gap-0.5">
+              <HardDrive className="h-3 w-3" />~
+              {formatBytes(item.estimated_disk_bytes)}
+            </span>
+            {(item.downloads ?? 0) > 0 && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-0.5">
+                  <Download className="h-3 w-3" />
+                  {formatCompactCount(item.downloads ?? 0)}
+                </span>
+              </>
+            )}
+            {(item.usage_count ?? 0) > 0 && (
+              <>
+                <span>·</span>
+                <span className="font-medium text-accent">
+                  {item.usage_count} {t("modelsUsageCountSuffix")}
+                </span>
+              </>
+            )}
+            {reasonKey && (
+              <>
+                <span>·</span>
+                <span>{t(reasonKey)}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="w-full shrink-0 md:w-44">
+          <ModelCardFooter
+            layout="list"
+            installedRecord={installedMatch}
+            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
+            downloadState={dl}
+            downloadBusy={downloadBusyRepo === dlRepo}
+            activating={activatingId === installedMatch?.id}
+            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
+            onInstall={() => handleCatalogInstall(item, description)}
+            onLoad={() =>
+              installedMatch &&
+              requestLoadModel(installedMatch, item.estimated_ram_bytes)
+            }
+            onUnload={() =>
+              installedMatch && unloadModel.mutate(installedMatch.id)
+            }
+            onPause={() => void handlePauseDownload(dlRepo)}
+            onResume={() => void handleResumeDownload(dlRepo)}
+            onCancel={() => void handleCancelDownload(dlRepo)}
+          />
+        </div>
+      </div>
+    );
   }
 
   const installBlockedBySecurity =
@@ -1425,6 +1741,7 @@ export function ModelHubPage() {
                             [
                               ["recommended", "modelsSortRecommended"],
                               ["native", "modelsNativeOnlyToggle"],
+                              ["emotions", "modelsEmotionsOnlyFilter"],
                               ["downloads", "modelsSortDownloads"],
                               ["usage", "modelsSortUsage"],
                               ["ram", "modelsSortRam"],
@@ -1779,255 +2096,36 @@ export function ModelHubPage() {
                     {t("modelsResetFiltersBtn")}
                   </Button>
                 </div>
-              ) : viewMode === "grid" ? (
-                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredCatalogItems.map((item) => {
-                    const installedMatch = findInstalledModel(
-                      item.repo_id,
-                      item.aliases,
-                      item.installed_model_id,
-                    );
-                    const dl = findDownloadState(item.repo_id, item.aliases);
-                    const dlRepo = dl?.repo_id ?? item.repo_id;
-                    const description = locale === "vi" ? item.summary_vi : item.summary_en;
-                    const showWarnTier =
-                      item.compatibility.tier === "heavy" ||
-                      item.compatibility.tier === "incompatible";
-                    return (
-                      <div
-                        key={item.repo_id}
-                        className="model-card flex h-full flex-col justify-between gap-3 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65"
-                      >
-                        <div className="space-y-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <Tooltip delay={250}>
-                                  <h3 className="truncate text-sm font-semibold text-foreground">
-                                    {item.name}
-                                  </h3>
-                                  <Tooltip.Content placement="top">
-                                    <p className="font-mono text-[11px]">{item.repo_id}</p>
-                                  </Tooltip.Content>
-                                </Tooltip>
-                                {item.featured && (
-                                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                                )}
-                              </div>
-                              <p className="mt-0.5 truncate text-[11px] text-muted">
-                                {t(taskLabelKey(item.task_type))} ·{" "}
-                                {formatCompactLanguages(item.languages, locale)}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {item.native_supported && <NativeBadge />}
-                              {showWarnTier && (
-                                <Chip
-                                  size="sm"
-                                  variant="soft"
-                                  color={compatChipColor(item.compatibility.tier)}
-                                  className="shrink-0"
-                                >
-                                  {t(compatLabelKey(item.compatibility.tier))}
-                                </Chip>
-                              )}
-                            </div>
-                          </div>
-
-                          <p className="line-clamp-2 min-h-[2.3rem] text-xs leading-relaxed text-muted">
-                            {description}
-                          </p>
-
-                          <div className="flex min-h-[1.5rem] flex-wrap items-center gap-1.5">
-                            <CapabilityPills
-                              capabilities={item.capabilities}
-                              requiresTasks={item.requires_tasks}
-                              maxVisible={3}
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-muted">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-                              <CompatDot
-                                tier={item.compatibility.tier}
-                                reasonCode={item.compatibility.reason_code}
-                              />
-                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
-                              <span>·</span>
-                              <span className="inline-flex items-center gap-0.5">
-                                <HardDrive className="h-3 w-3" />~
-                                {formatBytes(item.estimated_disk_bytes)}
-                              </span>
-                              {(item.downloads ?? 0) > 0 && (
-                                <>
-                                  <span>·</span>
-                                  <span className="inline-flex items-center gap-0.5">
-                                    <Download className="h-3 w-3" />
-                                    {formatCompactCount(item.downloads ?? 0)}
-                                  </span>
-                                </>
-                              )}
-                              {(item.usage_count ?? 0) > 0 && (
-                                <>
-                                  <span>·</span>
-                                  <span className="font-medium text-accent">
-                                    {item.usage_count} {t("modelsUsageCountSuffix")}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                            <ModelExternalLinks
-                              repoId={item.repo_id}
-                              githubUrl={item.github_url}
-                            />
-                          </div>
-                        </div>
-
-                        <ModelCardFooter
-                          installedRecord={installedMatch}
-                          isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                          downloadState={dl}
-                          downloadBusy={downloadBusyRepo === dlRepo}
-                          activating={activatingId === installedMatch?.id}
-                          loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                          onInstall={() => handleCatalogInstall(item, description)}
-                          onLoad={() =>
-                            installedMatch &&
-                            requestLoadModel(installedMatch, item.estimated_ram_bytes)
-                          }
-                          onUnload={() => installedMatch && unloadModel.mutate(installedMatch.id)}
-                          onPause={() => void handlePauseDownload(dlRepo)}
-                          onResume={() => void handleResumeDownload(dlRepo)}
-                          onCancel={() => void handleCancelDownload(dlRepo)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
               ) : (
-                <div className="flex flex-col gap-3">
-                  {filteredCatalogItems.map((item) => {
-                    const installedMatch = findInstalledModel(
-                      item.repo_id,
-                      item.aliases,
-                      item.installed_model_id,
-                    );
-                    const dl = findDownloadState(item.repo_id, item.aliases);
-                    const dlRepo = dl?.repo_id ?? item.repo_id;
-                    const description = locale === "vi" ? item.summary_vi : item.summary_en;
-                    const reasonKey = compatReasonKey(item.compatibility.reason_code);
-                    const showWarnTier =
-                      item.compatibility.tier === "heavy" ||
-                      item.compatibility.tier === "incompatible";
-                    return (
-                      <div
-                        key={item.repo_id}
-                        className="model-card flex flex-col gap-3 rounded-xl bg-surface-secondary/20 p-4 transition-[border-color,background-color,box-shadow] hover:bg-surface-secondary/45 focus-within:border-accent/65 md:flex-row md:items-center md:justify-between"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="text-sm font-semibold text-foreground">
-                                {item.name}
-                              </h3>
-                              {item.featured && (
-                                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                              )}
-                            </div>
-                            {item.native_supported && <NativeBadge />}
-                            {showWarnTier && (
-                              <Chip
-                                size="sm"
-                                variant="soft"
-                                color={compatChipColor(item.compatibility.tier)}
-                                className="shrink-0"
-                              >
-                                {t(compatLabelKey(item.compatibility.tier))}
-                              </Chip>
-                            )}
-                            <ModelExternalLinks
-                              repoId={item.repo_id}
-                              githubUrl={item.github_url}
-                            />
-                          </div>
-
-                          <p className="truncate text-[11px] text-muted">
-                            {t(taskLabelKey(item.task_type))} ·{" "}
-                            {formatCompactLanguages(item.languages, locale, 5)} ·{" "}
-                            <span className="font-mono">{item.repo_id}</span>
-                          </p>
-
-                          <p className="text-xs leading-relaxed text-muted">{description}</p>
-
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-0.5 text-[11px] text-muted tabular-nums">
-                            <CapabilityPills
-                              capabilities={item.capabilities}
-                              requiresTasks={item.requires_tasks}
-                              maxVisible={5}
-                            />
-                            <span className="inline-flex items-center gap-1.5">
-                              <CompatDot
-                                tier={item.compatibility.tier}
-                                reasonCode={item.compatibility.reason_code}
-                              />
-                              <span>RAM ~{formatBytes(item.estimated_ram_bytes)}</span>
-                            </span>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-0.5">
-                              <HardDrive className="h-3 w-3" />~
-                              {formatBytes(item.estimated_disk_bytes)}
-                            </span>
-                            {(item.downloads ?? 0) > 0 && (
-                              <>
-                                <span>·</span>
-                                <span className="inline-flex items-center gap-0.5">
-                                  <Download className="h-3 w-3" />
-                                  {formatCompactCount(item.downloads ?? 0)}
-                                </span>
-                              </>
-                            )}
-                            {(item.usage_count ?? 0) > 0 && (
-                              <>
-                                <span>·</span>
-                                <span className="font-medium text-accent">
-                                  {item.usage_count} {t("modelsUsageCountSuffix")}
-                                </span>
-                              </>
-                            )}
-                            {reasonKey && (
-                              <>
-                                <span>·</span>
-                                <span>{t(reasonKey)}</span>
-                              </>
-                            )}
-                          </div>
+                <div className="space-y-6">
+                  {groupedCatalogSections.map((section) => (
+                    <section key={section.id} className="space-y-3">
+                      {section.label && (
+                        <div className="flex items-center gap-2 border-b border-separator/70 pb-1.5">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-foreground/85">
+                            {section.label}
+                          </h3>
+                          <Chip
+                            size="sm"
+                            variant="soft"
+                            color="default"
+                            className="h-5 min-w-5 px-1.5 text-[10px]"
+                          >
+                            {section.items.length}
+                          </Chip>
                         </div>
-
-                        <div className="w-full shrink-0 md:w-44">
-                          <ModelCardFooter
-                            layout="list"
-                            installedRecord={installedMatch}
-                            isLoaded={Boolean(installedMatch?.loaded || item.loaded)}
-                            downloadState={dl}
-                            downloadBusy={downloadBusyRepo === dlRepo}
-                            activating={activatingId === installedMatch?.id}
-                            loadingStage={installedMatch ? activeModelLoads[installedMatch.id]?.stage : undefined}
-                            onInstall={() => handleCatalogInstall(item, description)}
-                            onLoad={() =>
-                              installedMatch &&
-                              requestLoadModel(installedMatch, item.estimated_ram_bytes)
-                            }
-                            onUnload={() =>
-                              installedMatch && unloadModel.mutate(installedMatch.id)
-                            }
-                            onPause={() => void handlePauseDownload(dlRepo)}
-                            onResume={() => void handleResumeDownload(dlRepo)}
-                            onCancel={() => void handleCancelDownload(dlRepo)}
-                          />
+                      )}
+                      {viewMode === "grid" ? (
+                        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {section.items.map(renderCatalogGridCard)}
                         </div>
-                      </div>
-                    );
-                  })}
+                      ) : (
+                        <div className="flex flex-col gap-3">
+                          {section.items.map(renderCatalogListRow)}
+                        </div>
+                      )}
+                    </section>
+                  ))}
                 </div>
               )}
             </div>

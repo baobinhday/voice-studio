@@ -16,8 +16,9 @@ use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::hf::catalog::{
-    detect_native_runtime_hint, find_bundle, get_compatible_catalog, repo_id_variants,
-    resolve_feature_readiness, resolve_install_plan, summarize_hardware,
+    catalog_entry_supports_emotions, detect_native_runtime_hint, find_bundle,
+    get_compatible_catalog, repo_id_variants, resolve_feature_readiness, resolve_install_plan,
+    summarize_hardware,
 };
 use crate::hf::downloader::{
     ResumeSpec, check_installed_model_updates, install_bundle_job, install_hf_model_job,
@@ -386,7 +387,8 @@ fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String
         let rec_driver = obj
             .get("recommended_driver")
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_string();
         let tags: Vec<String> = obj
             .get("tags")
             .and_then(Value::as_array)
@@ -395,7 +397,7 @@ fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        let native_runtime = detect_native_runtime_hint(&repo_id, rec_driver, &tags);
+        let native_runtime = detect_native_runtime_hint(&repo_id, &rec_driver, &tags);
         let mut candidates: Vec<String> = repo_id_variants(&repo_id).into_iter().collect();
         if let Some(aliases) = obj.get("aliases").and_then(Value::as_array) {
             for a in aliases {
@@ -416,6 +418,16 @@ fn annotate_installed(mut items: Vec<Value>, installed: &HashMap<String, (String
         );
         obj.insert("native_supported".to_string(), json!(native_runtime.is_some()));
         obj.insert("native_runtime".to_string(), json!(native_runtime));
+        if !obj.contains_key("supports_emotions") {
+            let task_type = obj
+                .get("task_type")
+                .and_then(Value::as_str)
+                .unwrap_or("tts");
+            obj.insert(
+                "supports_emotions".to_string(),
+                json!(catalog_entry_supports_emotions(&repo_id, &rec_driver, task_type)),
+            );
+        }
     }
     items
 }
