@@ -1,6 +1,6 @@
 [package]
 name = "voice-studio-mcp"
-version = "1.0.10"
+version = "1.0.11"
 description = "Thin stdio-to-Streamable-HTTP MCP bridge for Voice Studio"
 edition = "2024"
 license = "Apache-2.0"
