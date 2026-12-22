@@ -25,6 +25,14 @@ import {
   installHfBundle,
   useDownloadStore,
 } from "../lib/api";
+import {
+  type BundleDiskSpaceInfo,
+  DISK_LOW_REMAINING_WARN_BYTES,
+  DISK_SAFETY_BUFFER_BYTES,
+  ESTIMATED_PYTHON_VENV_BYTES,
+  assessDiskSpace,
+  formatDiskGuardMessage,
+} from "../lib/diskGuard";
 
 interface BundleInstallModalProps {
   isOpen: boolean;
@@ -33,6 +41,7 @@ interface BundleInstallModalProps {
   repoIds?: string[] | null;
   title?: string;
   bundleReadiness?: Record<string, FeatureBundleReadiness>;
+  bundleDiskSpace?: BundleDiskSpaceInfo | null;
 }
 
 function taskTitleKey(task: string): DictKey {
@@ -82,17 +91,19 @@ export function BundleInstallModal({
   repoIds,
   title,
   bundleReadiness,
+  bundleDiskSpace,
 }: BundleInstallModalProps) {
   const { locale, t } = useT();
   const queryClient = useQueryClient();
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [approvedRemote, setApprovedRemote] = useState(false);
   const [needsRemoteApproval, setNeedsRemoteApproval] = useState(false);
+  const [approvedDiskRisk, setApprovedDiskRisk] = useState(false);
 
   const bundlesQuery = useQuery({
     queryKey: ["hf-bundles"],
     queryFn: fetchHfBundles,
-    enabled: isOpen && Boolean(featureId) && !bundleReadiness,
+    enabled: isOpen && ((Boolean(featureId) && !bundleReadiness) || !bundleDiskSpace),
   });
 
   const catalogQuery = useQuery({
@@ -102,6 +113,7 @@ export function BundleInstallModal({
   });
 
   const effectiveBundles = bundleReadiness ?? bundlesQuery.data?.bundles;
+  const effectiveDiskSpace = bundleDiskSpace ?? bundlesQuery.data?.disk_space ?? null;
   const activeBundle = featureId && effectiveBundles ? effectiveBundles[featureId] : undefined;
 
   useEffect(() => {
@@ -109,6 +121,7 @@ export function BundleInstallModal({
       setOverrides({});
       setApprovedRemote(false);
       setNeedsRemoteApproval(false);
+      setApprovedDiskRisk(false);
     }
   }, [isOpen, featureId, repoIds]);
 
@@ -133,6 +146,8 @@ export function BundleInstallModal({
                 estimated_ram_bytes: cat.estimated_ram_bytes,
                 capabilities: cat.capabilities,
                 tier: cat.compatibility.tier,
+                recommended_driver: cat.recommended_driver,
+                native_supported: cat.native_supported,
               },
             ]
           : [
@@ -149,8 +164,12 @@ export function BundleInstallModal({
     });
   }, [activeBundle, catalogQuery.data?.items, repoIds]);
 
-  const totalMissingBytes = useMemo(() => {
+  const { totalMissingBytes, extraVenvBytes } = useMemo(() => {
     const seen = new Set<string>();
+    const seenUnprovDrivers = new Set<string>();
+    const unprovSet = new Set(effectiveDiskSpace?.unprovisioned_python_drivers ?? []);
+    const perDriverVenvBytes =
+      effectiveDiskSpace?.estimated_venv_bytes ?? ESTIMATED_PYTHON_VENV_BYTES;
     let total = 0;
     for (const req of requirementRows) {
       const chosenRepo = overrides[req.task] || req.default_repo_id || "";
@@ -158,9 +177,35 @@ export function BundleInstallModal({
       seen.add(chosenRepo.toLowerCase());
       const match = req.candidates.find((c) => c.repo_id === chosenRepo) ?? req.candidates[0];
       total += match?.estimated_disk_bytes ?? 0;
+      if (
+        match &&
+        !match.native_supported &&
+        match.recommended_driver &&
+        unprovSet.has(match.recommended_driver)
+      ) {
+        seenUnprovDrivers.add(match.recommended_driver);
+      }
     }
-    return total;
-  }, [overrides, requirementRows]);
+    return {
+      totalMissingBytes: total,
+      extraVenvBytes: seenUnprovDrivers.size * perDriverVenvBytes,
+    };
+  }, [effectiveDiskSpace, overrides, requirementRows]);
+
+  const bundleDiskAssessment = useMemo(
+    () =>
+      totalMissingBytes + extraVenvBytes > 0
+        ? assessDiskSpace(
+            effectiveDiskSpace,
+            totalMissingBytes,
+            extraVenvBytes,
+            effectiveDiskSpace?.safety_buffer_bytes ?? DISK_SAFETY_BUFFER_BYTES,
+            effectiveDiskSpace?.low_warn_bytes ?? DISK_LOW_REMAINING_WARN_BYTES,
+          )
+        : null,
+    [effectiveDiskSpace, extraVenvBytes, totalMissingBytes],
+  );
+  const blockedByDisk = bundleDiskAssessment?.level === "danger" && !approvedDiskRisk;
 
   const installMut = useMutation({
     mutationFn: () =>
@@ -283,6 +328,7 @@ export function BundleInstallModal({
                               onChange={(val) => {
                                 if (val) {
                                   setOverrides((prev) => ({ ...prev, [req.task]: String(val) }));
+                                  setApprovedDiskRisk(false);
                                 }
                               }}
                             >
@@ -318,13 +364,79 @@ export function BundleInstallModal({
                   })}
                 </div>
 
-                {totalMissingBytes > 0 && (
-                  <div className="flex items-center justify-between rounded-xl border border-separator bg-surface px-3.5 py-2.5 text-xs">
-                    <span className="text-muted">{t("bundleTotalDiskLabel")}</span>
-                    <span className="font-semibold text-foreground tabular-nums">
-                      ~{formatBytes(totalMissingBytes)}
-                    </span>
+                {(totalMissingBytes > 0 || extraVenvBytes > 0) && (
+                  <div className="space-y-1 rounded-xl border border-separator bg-surface px-3.5 py-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted">{t("bundleTotalDiskLabel")}</span>
+                      <span className="font-semibold text-foreground tabular-nums">
+                        ~{formatBytes(totalMissingBytes + extraVenvBytes)}
+                      </span>
+                    </div>
+                    {(extraVenvBytes > 0 || bundleDiskAssessment) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted tabular-nums">
+                        <span>
+                          {extraVenvBytes > 0
+                            ? t("diskGuardVenvShort").replace(
+                                "{size}",
+                                formatBytes(extraVenvBytes),
+                              )
+                            : ""}
+                        </span>
+                        {bundleDiskAssessment && (
+                          <span>
+                            {t("diskGuardAvailableLabel")}:{" "}
+                            {formatBytes(bundleDiskAssessment.available_bytes)}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
+                )}
+
+                {bundleDiskAssessment?.level === "danger" && (
+                  <Alert status="danger">
+                    <Alert.Indicator />
+                    <Alert.Content className="space-y-2">
+                      <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                        <HardDrive className="h-4 w-4" />
+                        {t("diskGuardDangerTitle")}
+                      </Alert.Title>
+                      <Alert.Description className="text-xs">
+                        {formatDiskGuardMessage(
+                          t("diskGuardDangerBody"),
+                          bundleDiskAssessment,
+                          formatBytes,
+                        )}
+                      </Alert.Description>
+                      <Checkbox isSelected={approvedDiskRisk} onChange={setApprovedDiskRisk}>
+                        <Checkbox.Content className="text-xs">
+                          <Checkbox.Control>
+                            <Checkbox.Indicator />
+                          </Checkbox.Control>
+                          {t("diskGuardAckCheckbox")}
+                        </Checkbox.Content>
+                      </Checkbox>
+                    </Alert.Content>
+                  </Alert>
+                )}
+
+                {bundleDiskAssessment?.level === "warning" && (
+                  <Alert status="warning">
+                    <Alert.Indicator />
+                    <Alert.Content>
+                      <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                        <HardDrive className="h-4 w-4" />
+                        {t("diskGuardWarnTitle")}
+                      </Alert.Title>
+                      <Alert.Description className="text-xs">
+                        {formatDiskGuardMessage(
+                          t("diskGuardWarnBody"),
+                          bundleDiskAssessment,
+                          formatBytes,
+                        )}
+                      </Alert.Description>
+                    </Alert.Content>
+                  </Alert>
                 )}
 
                 {needsRemoteApproval && (
@@ -365,7 +477,11 @@ export function BundleInstallModal({
             ) : (
               <Button
                 variant="primary"
-                isDisabled={requirementRows.length === 0 || (needsRemoteApproval && !approvedRemote)}
+                isDisabled={
+                  requirementRows.length === 0 ||
+                  (needsRemoteApproval && !approvedRemote) ||
+                  blockedByDisk
+                }
                 isPending={installMut.isPending}
                 onPress={() => installMut.mutate()}
               >

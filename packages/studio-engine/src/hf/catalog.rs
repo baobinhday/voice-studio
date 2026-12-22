@@ -1900,6 +1900,8 @@ pub fn resolve_feature_readiness(
                         "estimated_ram_bytes": c["estimated_ram_bytes"],
                         "capabilities": c["capabilities"],
                         "tier": c["compatibility"]["tier"],
+                        "recommended_driver": c["recommended_driver"],
+                        "native_supported": c["native_supported"],
                     })
                 })
                 .collect();

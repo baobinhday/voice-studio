@@ -1,13 +1,20 @@
 //! Host hardware detection and live memory/CPU telemetry matching Python `app/core/hardware.py`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
 
 const SIXTEEN_GIB: u64 = 16 * 1024 * 1024 * 1024;
+/// Minimum OS disk headroom reserved after a model download/update completes (2 GiB).
+pub const DISK_SAFETY_BUFFER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Remaining free disk threshold below which a non-blocking warning is surfaced (5 GiB).
+pub const DISK_LOW_REMAINING_WARN_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// Estimated disk footprint for provisioning a fresh non-native Python driver venv (2 GiB).
+pub const ESTIMATED_PYTHON_VENV_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Detected hardware capabilities and recommended slot routing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +37,97 @@ pub struct MemorySnapshot {
     pub available_bytes: u64,
     pub used_bytes: u64,
     pub percent: f64,
+}
+
+/// Free/total disk capacity snapshot for the filesystem backing a target path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskSpaceSnapshot {
+    pub mount_point: String,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Pre-download disk headroom assessment returned by inspect endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskSpaceAssessment {
+    pub level: String,
+    pub mount_point: String,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub download_bytes: u64,
+    pub estimated_venv_bytes: u64,
+    pub required_bytes: u64,
+    pub safety_buffer_bytes: u64,
+    pub low_warn_bytes: u64,
+    pub remaining_after_bytes: i64,
+}
+
+/// Return disk free/total space for the volume backing `target` (or its nearest existing ancestor).
+#[must_use]
+pub fn disk_space_for_path(target: &Path) -> Option<DiskSpaceSnapshot> {
+    let mut probe = target;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let resolved = std::fs::canonicalize(probe).unwrap_or_else(|_| probe.to_path_buf());
+    let disks = Disks::new_with_refreshed_list();
+
+    let mut best: Option<(usize, &sysinfo::Disk)> = None;
+    for disk in &disks {
+        let mount = disk.mount_point();
+        let matched = if cfg!(windows) {
+            let res_lc = resolved.to_string_lossy().to_ascii_lowercase();
+            let mnt_lc = mount.to_string_lossy().to_ascii_lowercase();
+            !mnt_lc.is_empty() && res_lc.starts_with(&mnt_lc)
+        } else {
+            resolved.starts_with(mount)
+        };
+        if !matched {
+            continue;
+        }
+        let mount_len = mount.as_os_str().len();
+        if best.is_none_or(|(best_len, _)| mount_len > best_len) {
+            best = Some((mount_len, disk));
+        }
+    }
+
+    let (_, disk) = best?;
+    Some(DiskSpaceSnapshot {
+        mount_point: disk.mount_point().to_string_lossy().into_owned(),
+        available_bytes: disk.available_space(),
+        total_bytes: disk.total_space(),
+    })
+}
+
+/// Assess whether `snapshot` provides enough disk space for `download_bytes + estimated_venv_bytes`.
+#[must_use]
+pub fn assess_disk_space(
+    snapshot: &DiskSpaceSnapshot,
+    download_bytes: u64,
+    estimated_venv_bytes: u64,
+) -> DiskSpaceAssessment {
+    let required_bytes = download_bytes.saturating_add(estimated_venv_bytes);
+    let remaining_after_bytes = (snapshot.available_bytes as i128 - required_bytes as i128)
+        .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    let level = if snapshot.available_bytes < required_bytes.saturating_add(DISK_SAFETY_BUFFER_BYTES) {
+        "danger"
+    } else if snapshot.available_bytes.saturating_sub(required_bytes) < DISK_LOW_REMAINING_WARN_BYTES {
+        "warning"
+    } else {
+        "ok"
+    };
+    DiskSpaceAssessment {
+        level: level.to_string(),
+        mount_point: snapshot.mount_point.clone(),
+        available_bytes: snapshot.available_bytes,
+        total_bytes: snapshot.total_bytes,
+        download_bytes,
+        estimated_venv_bytes,
+        required_bytes,
+        safety_buffer_bytes: DISK_SAFETY_BUFFER_BYTES,
+        low_warn_bytes: DISK_LOW_REMAINING_WARN_BYTES,
+        remaining_after_bytes,
+    }
 }
 
 fn detect_nvidia_vram_bytes() -> Option<u64> {
@@ -331,7 +429,10 @@ pub fn pid_exists(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpu_usage_percent, memory_snapshot};
+    use super::{
+        DISK_LOW_REMAINING_WARN_BYTES, DISK_SAFETY_BUFFER_BYTES, DiskSpaceSnapshot,
+        assess_disk_space, cpu_usage_percent, disk_space_for_path, memory_snapshot,
+    };
 
     #[test]
     fn memory_snapshot_reports_sane_host_ram() {
@@ -352,5 +453,42 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         let pct = cpu_usage_percent();
         assert!((0.0..=100.0).contains(&pct), "unexpected CPU percent: {pct}");
+    }
+
+    #[test]
+    fn disk_space_for_temp_dir_reports_total_space() {
+        let snap = disk_space_for_path(&std::env::temp_dir())
+            .expect("temp dir should resolve to a mounted disk");
+        assert!(snap.total_bytes > 0);
+        assert!(snap.available_bytes <= snap.total_bytes);
+        assert!(!snap.mount_point.is_empty());
+    }
+
+    #[test]
+    fn assess_disk_space_classifies_ok_warning_and_danger() {
+        let gib = 1024 * 1024 * 1024;
+        let base = DiskSpaceSnapshot {
+            mount_point: "/".to_string(),
+            available_bytes: 10 * gib,
+            total_bytes: 100 * gib,
+        };
+
+        let ok = assess_disk_space(&base, 3 * gib, 0);
+        assert_eq!(ok.level, "ok");
+        assert_eq!(ok.remaining_after_bytes, (7 * gib) as i64);
+
+        let warn = assess_disk_space(&base, 4 * gib, 2 * gib);
+        assert_eq!(warn.level, "warning");
+        assert_eq!(warn.required_bytes, 6 * gib);
+        assert_eq!(warn.remaining_after_bytes, (4 * gib) as i64);
+        assert_eq!(warn.low_warn_bytes, DISK_LOW_REMAINING_WARN_BYTES);
+
+        let danger = assess_disk_space(&base, 7 * gib, 2 * gib);
+        assert_eq!(danger.level, "danger");
+        assert_eq!(danger.safety_buffer_bytes, DISK_SAFETY_BUFFER_BYTES);
+
+        let overflow = assess_disk_space(&base, 11 * gib, 0);
+        assert_eq!(overflow.level, "danger");
+        assert_eq!(overflow.remaining_after_bytes, -(gib as i64));
     }
 }

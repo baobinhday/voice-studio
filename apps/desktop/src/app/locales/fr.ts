@@ -961,6 +961,18 @@ export const frDict: LocaleDict = {
     "Poursuivre sans assez de RAM libre peut fortement ralentir votre ordinateur ou figer l'application.",
   memGuardContinueBtn: "Continuer quand même",
 
+  diskGuardAvailableLabel: "Espace libre",
+  diskGuardVenvShort: "+ ~{size} env. Python",
+  diskGuardDangerTitle: "Espace disque insuffisant — risque d'échec ou de gel",
+  diskGuardDangerBody:
+    "Environ {required} requis (+ {buffer} de marge système), mais seulement {available} disponibles (restant estimé : {remaining}). Libérez de l'espace avant de télécharger.",
+  diskGuardWarnTitle: "Faible espace disque restant après téléchargement",
+  diskGuardWarnBody:
+    "Environ {required} requis sur {available} libres (restant estimé : {remaining}). Pensez à libérer de l'espace prochainement.",
+  diskGuardAckCheckbox: "Je comprends le risque de disque plein et souhaite continuer",
+  diskGuardUpdateConfirmTitle: "Espace disque insuffisant pour la mise à jour",
+  diskGuardUpdateConfirmBtn: "Mettre à jour quand même",
+
   musicDurationAutoOption: "Auto (~{duration})",
   musicDurationCapHint: "Max {max} sur cet appareil ({ram} RAM)",
   musicDurationAutoCappedHint:

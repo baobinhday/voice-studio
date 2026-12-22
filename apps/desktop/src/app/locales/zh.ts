@@ -951,6 +951,18 @@ export const zhDict: LocaleDict = {
     "在空闲内存严重不足时强行运行可能会导致系统明显卡顿或无响应。",
   memGuardContinueBtn: "仍然继续",
 
+  diskGuardAvailableLabel: "可用磁盘",
+  diskGuardVenvShort: "+ ~{size} Python 环境",
+  diskGuardDangerTitle: "磁盘空间不足 — 可能导致下载失败或系统卡顿",
+  diskGuardDangerBody:
+    "需要约 {required}（另加 {buffer} 系统安全预留），但当前仅剩 {available}（预计剩余：{remaining}）。建议先清理空间。",
+  diskGuardWarnTitle: "下载后剩余磁盘空间偏低",
+  diskGuardWarnBody:
+    "需要约 {required}，当前可用 {available}（预计剩余：{remaining}）。建议近期清理空间。",
+  diskGuardAckCheckbox: "我了解磁盘空间不足的风险，仍要继续",
+  diskGuardUpdateConfirmTitle: "更新模型时磁盘空间不足",
+  diskGuardUpdateConfirmBtn: "仍然更新",
+
   musicDurationAutoOption: "自动（约 {duration}）",
   musicDurationCapHint: "当前设备上限 {max}（{ram} 内存）",
   musicDurationAutoCappedHint: "歌词预估约 {est}，已自动限制为 {max} 以防内存溢出。",

@@ -170,6 +170,7 @@ async fn storage_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
         let outputs = dir_stats(&cfg.outputs_dir());
         let voices = dir_stats(&cfg.voices_dir());
         let data_dir = dir_stats(&cfg.data_dir);
+        let disk = crate::hardware::disk_space_for_path(&cfg.hf_home);
         let total_bytes = hf_home["bytes"].as_u64().unwrap_or(0)
             + envs["bytes"].as_u64().unwrap_or(0)
             + outputs["bytes"].as_u64().unwrap_or(0)
@@ -182,6 +183,7 @@ async fn storage_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
             "data_dir": data_dir,
             "total_bytes": total_bytes,
             "ffmpeg_available": has_ffmpeg(),
+            "disk": disk,
         })
     })
     .await

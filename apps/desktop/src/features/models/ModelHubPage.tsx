@@ -79,6 +79,11 @@ import {
   useModelLoadStore,
 } from "../../lib/api";
 import { type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
+import {
+  type DiskSpaceAssessment,
+  assessDiskSpace,
+  formatDiskGuardMessage,
+} from "../../lib/diskGuard";
 
 interface CatalogResponse {
   hardware: HardwareSummary;
@@ -654,6 +659,7 @@ export function ModelHubPage() {
   const [inspected, setInspected] = useState<HFInspectResult | null>(null);
   const [driverChoice, setDriverChoice] = useState("");
   const [remoteApproved, setRemoteApproved] = useState(false);
+  const [diskRiskApproved, setDiskRiskApproved] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [activatingId, setActivatingId] = useState<string | null>(null);
@@ -661,6 +667,11 @@ export function ModelHubPage() {
     modelId: string;
     assessment: MemoryRiskAssessment;
   } | null>(null);
+  const [pendingDiskUpdateConfirm, setPendingDiskUpdateConfirm] = useState<{
+    items: Array<{ model_id: string; repo_id: string; total_bytes?: number }>;
+    assessment: DiskSpaceAssessment;
+  } | null>(null);
+  const [updateDiskRiskApproved, setUpdateDiskRiskApproved] = useState(false);
   const [adapterSourceDir, setAdapterSourceDir] = useState("");
   const [adapterApproved, setAdapterApproved] = useState(false);
 
@@ -735,6 +746,7 @@ export function ModelHubPage() {
       setInspected(res);
       setDriverChoice(res.recommended_driver);
       setRemoteApproved(false);
+      setDiskRiskApproved(false);
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
@@ -1036,6 +1048,7 @@ export function ModelHubPage() {
     setInspected(null);
     setDriverChoice("");
     setRemoteApproved(false);
+    setDiskRiskApproved(false);
     setAdvancedOpen(false);
     inspectMutation.mutate(target.repoId);
   }
@@ -1044,6 +1057,7 @@ export function ModelHubPage() {
     setModalTarget(null);
     setInspected(null);
     setRemoteApproved(false);
+    setDiskRiskApproved(false);
     setAdvancedOpen(false);
   }
 
@@ -1140,15 +1154,38 @@ export function ModelHubPage() {
   const updatableItems = (updatesQuery.data?.items ?? []).filter((item) => item.has_update);
   const updatesAvailableCount = updatableItems.length;
 
+  function requestUpdateModels(
+    items: Array<{ model_id: string; repo_id: string; total_bytes?: number }>,
+  ) {
+    if (items.length === 0) return;
+    const totalBytes = items.reduce((sum, item) => sum + Math.max(0, item.total_bytes ?? 0), 0);
+    const assessment = assessDiskSpace(updatesQuery.data?.disk_space, totalBytes, 0);
+    if (assessment?.level === "danger") {
+      setUpdateDiskRiskApproved(false);
+      setPendingDiskUpdateConfirm({ items, assessment });
+      return;
+    }
+    if (assessment?.level === "warning") {
+      toast.warning(t("diskGuardWarnTitle"), {
+        description: formatDiskGuardMessage(t("diskGuardWarnBody"), assessment, formatBytes),
+        timeout: 6500,
+      });
+    }
+    for (const item of items) {
+      updateModelMut.mutate(item);
+    }
+  }
+
   function handleUpdateAll() {
     let skippedForApproval = 0;
+    const queued: Array<{ model_id: string; repo_id: string; total_bytes?: number }> = [];
     for (const item of updatableItems) {
       if (item.requires_new_trust_approval) {
         skippedForApproval += 1;
         continue;
       }
       if (findDownloadState(item.repo_id)) continue;
-      updateModelMut.mutate({
+      queued.push({
         model_id: item.model_id,
         repo_id: item.repo_id,
         total_bytes: item.delta_download_bytes,
@@ -1159,6 +1196,7 @@ export function ModelHubPage() {
         t("modelsUpdateApprovalNeededToast").replace("{count}", String(skippedForApproval)),
       );
     }
+    requestUpdateModels(queued);
   }
 
   function findInstalledModel(
@@ -1464,9 +1502,25 @@ export function ModelHubPage() {
     );
   }
 
+  const selectedDriverVenvBytes = inspected
+    ? (inspected.driver_venv_bytes_map?.[driverChoice] ??
+      inspected.disk_space?.estimated_venv_bytes ??
+      0)
+    : 0;
+  const installDiskAssessment = inspected?.disk_space
+    ? assessDiskSpace(
+        inspected.disk_space,
+        inspected.estimated_disk_bytes,
+        selectedDriverVenvBytes,
+        inspected.disk_space.safety_buffer_bytes,
+        inspected.disk_space.low_warn_bytes,
+      )
+    : null;
   const installBlockedBySecurity =
     Boolean(inspected?.security.requires_trust_remote_code) && !remoteApproved;
   const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
+  const installBlockedByDisk =
+    installDiskAssessment?.level === "danger" && !diskRiskApproved;
 
   return (
     <div className="mx-auto max-w-6xl pb-6">
@@ -2331,11 +2385,13 @@ export function ModelHubPage() {
                                   displayName,
                                 });
                               } else {
-                                updateModelMut.mutate({
-                                  model_id: m.id,
-                                  repo_id: m.hf_repo_id,
-                                  total_bytes: updateInfo.delta_download_bytes,
-                                });
+                                requestUpdateModels([
+                                  {
+                                    model_id: m.id,
+                                    repo_id: m.hf_repo_id,
+                                    total_bytes: updateInfo.delta_download_bytes,
+                                  },
+                                ]);
                               }
                             }}
                           >
@@ -2552,6 +2608,24 @@ export function ModelHubPage() {
                       <div className="mt-1 text-sm font-semibold text-foreground">
                         {formatBytes(inspected.estimated_disk_bytes)}
                       </div>
+                      {(selectedDriverVenvBytes > 0 || installDiskAssessment) && (
+                        <div className="mt-0.5 space-y-0.5 text-[10px] text-muted tabular-nums">
+                          {selectedDriverVenvBytes > 0 && (
+                            <div>
+                              {t("diskGuardVenvShort").replace(
+                                "{size}",
+                                formatBytes(selectedDriverVenvBytes),
+                              )}
+                            </div>
+                          )}
+                          {installDiskAssessment && (
+                            <div>
+                              {t("diskGuardAvailableLabel")}:{" "}
+                              {formatBytes(installDiskAssessment.available_bytes)}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="rounded-xl border border-separator bg-surface-secondary/50 p-3">
                       <div className="text-[11px] text-muted">{t("installModalRamLabel")}</div>
@@ -2599,6 +2673,52 @@ export function ModelHubPage() {
                           {compatReasonKey(inspected.compatibility.reason_code)
                             ? t(compatReasonKey(inspected.compatibility.reason_code)!)
                             : t("compatIncompatible")}
+                        </Alert.Description>
+                      </Alert.Content>
+                    </Alert>
+                  )}
+
+                  {installDiskAssessment?.level === "danger" && (
+                    <Alert status="danger">
+                      <Alert.Indicator />
+                      <Alert.Content className="space-y-2">
+                        <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                          <HardDrive className="h-4 w-4" />
+                          {t("diskGuardDangerTitle")}
+                        </Alert.Title>
+                        <Alert.Description className="text-xs">
+                          {formatDiskGuardMessage(
+                            t("diskGuardDangerBody"),
+                            installDiskAssessment,
+                            formatBytes,
+                          )}
+                        </Alert.Description>
+                        <Checkbox isSelected={diskRiskApproved} onChange={setDiskRiskApproved}>
+                          <Checkbox.Content className="text-xs">
+                            <Checkbox.Control>
+                              <Checkbox.Indicator />
+                            </Checkbox.Control>
+                            {t("diskGuardAckCheckbox")}
+                          </Checkbox.Content>
+                        </Checkbox>
+                      </Alert.Content>
+                    </Alert>
+                  )}
+
+                  {installDiskAssessment?.level === "warning" && (
+                    <Alert status="warning">
+                      <Alert.Indicator />
+                      <Alert.Content>
+                        <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                          <HardDrive className="h-4 w-4" />
+                          {t("diskGuardWarnTitle")}
+                        </Alert.Title>
+                        <Alert.Description className="text-xs">
+                          {formatDiskGuardMessage(
+                            t("diskGuardWarnBody"),
+                            installDiskAssessment,
+                            formatBytes,
+                          )}
                         </Alert.Description>
                       </Alert.Content>
                     </Alert>
@@ -2678,7 +2798,10 @@ export function ModelHubPage() {
                             variant="secondary"
                             aria-label={t("installModalDriverLabel")}
                             value={driverChoice || null}
-                            onChange={(val) => setDriverChoice(val ? String(val) : "")}
+                            onChange={(val) => {
+                              setDriverChoice(val ? String(val) : "");
+                              setDiskRiskApproved(false);
+                            }}
                           >
                             <Select.Trigger>
                               <Select.Value />
@@ -2713,7 +2836,8 @@ export function ModelHubPage() {
                   !inspected ||
                   inspectMutation.isPending ||
                   installBlockedBySecurity ||
-                  installBlockedByCompat
+                  installBlockedByCompat ||
+                  installBlockedByDisk
                 }
                 isPending={installMutation.isPending}
                 onPress={() => installMutation.mutate()}
@@ -2733,6 +2857,7 @@ export function ModelHubPage() {
         repoIds={bundlePromptRepos?.repoIds ?? null}
         title={bundlePromptRepos?.title}
         bundleReadiness={bundlesQuery.data?.bundles}
+        bundleDiskSpace={bundlesQuery.data?.disk_space}
       />
 
       {/* Model Delete Confirmation Modal */}
@@ -2859,6 +2984,85 @@ export function ModelHubPage() {
           if (id) loadModel.mutate(id);
         }}
       />
+      <Modal.Backdrop
+        variant="blur"
+        isOpen={pendingDiskUpdateConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingDiskUpdateConfirm(null);
+            setUpdateDiskRiskApproved(false);
+          }
+        }}
+      >
+        <Modal.Container placement="center" size="sm">
+          <Modal.Dialog className="sm:max-w-md">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Icon className="bg-danger-soft text-danger">
+                <HardDrive className="size-5" />
+              </Modal.Icon>
+              <Modal.Heading>{t("diskGuardUpdateConfirmTitle")}</Modal.Heading>
+              {pendingDiskUpdateConfirm && (
+                <p className="mt-0.5 text-xs text-muted">
+                  {pendingDiskUpdateConfirm.items
+                    .map((item) => shortRepoName(item.repo_id))
+                    .join(", ")}
+                </p>
+              )}
+            </Modal.Header>
+            <Modal.Body className="space-y-3 text-xs">
+              {pendingDiskUpdateConfirm && (
+                <Alert status="danger">
+                  <Alert.Indicator />
+                  <Alert.Content className="space-y-2">
+                    <Alert.Title className="text-xs font-semibold">
+                      {t("diskGuardDangerTitle")}
+                    </Alert.Title>
+                    <Alert.Description className="text-xs">
+                      {formatDiskGuardMessage(
+                        t("diskGuardDangerBody"),
+                        pendingDiskUpdateConfirm.assessment,
+                        formatBytes,
+                      )}
+                    </Alert.Description>
+                    <Checkbox
+                      isSelected={updateDiskRiskApproved}
+                      onChange={setUpdateDiskRiskApproved}
+                    >
+                      <Checkbox.Content className="text-xs">
+                        <Checkbox.Control>
+                          <Checkbox.Indicator />
+                        </Checkbox.Control>
+                        {t("diskGuardAckCheckbox")}
+                      </Checkbox.Content>
+                    </Checkbox>
+                  </Alert.Content>
+                </Alert>
+              )}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button slot="close" variant="secondary">
+                {t("installModalCancelBtn")}
+              </Button>
+              <Button
+                variant="danger"
+                isDisabled={!updateDiskRiskApproved}
+                onPress={() => {
+                  const items = pendingDiskUpdateConfirm?.items ?? [];
+                  setPendingDiskUpdateConfirm(null);
+                  setUpdateDiskRiskApproved(false);
+                  for (const item of items) {
+                    updateModelMut.mutate(item);
+                  }
+                }}
+              >
+                <ArrowUpCircle className="h-4 w-4" />
+                {t("diskGuardUpdateConfirmBtn")}
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
     </div>
   );
 }

@@ -961,6 +961,18 @@ export const esDict: LocaleDict = {
     "Continuar sin suficiente RAM libre puede ralentizar gravemente tu equipo o colgar la aplicación.",
   memGuardContinueBtn: "Continuar de todos modos",
 
+  diskGuardAvailableLabel: "Espacio libre",
+  diskGuardVenvShort: "+ ~{size} entorno Python",
+  diskGuardDangerTitle: "Espacio en disco insuficiente — riesgo de fallo o bloqueo",
+  diskGuardDangerBody:
+    "Se requieren ~{required} (+ {buffer} de margen del sistema), pero solo hay {available} libres (restante estimado: {remaining}). Libera espacio antes de descargar.",
+  diskGuardWarnTitle: "Poco espacio libre tras la descarga",
+  diskGuardWarnBody:
+    "Se requieren ~{required} de {available} libres (restante estimado: {remaining}). Conviene liberar espacio pronto.",
+  diskGuardAckCheckbox: "Entiendo el riesgo de poco espacio en disco y quiero continuar",
+  diskGuardUpdateConfirmTitle: "Poco espacio para actualizar el modelo",
+  diskGuardUpdateConfirmBtn: "Actualizar de todos modos",
+
   musicDurationAutoOption: "Auto (~{duration})",
   musicDurationCapHint: "Máx. {max} en este equipo ({ram} RAM)",
   musicDurationAutoCappedHint:

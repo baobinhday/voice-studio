@@ -978,6 +978,18 @@ export const viDict: LocaleDict = {
     "Tiếp tục khi thiếu RAM nghiêm trọng có thể khiến máy bị chậm đột ngột hoặc treo ứng dụng.",
   memGuardContinueBtn: "Vẫn tiếp tục",
 
+  diskGuardAvailableLabel: "Ổ cứng trống",
+  diskGuardVenvShort: "+ ~{size} môi trường Python",
+  diskGuardDangerTitle: "Không đủ dung lượng ổ cứng — dễ lỗi hoặc treo máy",
+  diskGuardDangerBody:
+    "Cần ~{required} (+ {buffer} dự phòng hệ thống), nhưng ổ chỉ còn trống {available} (ước tính sau tải: {remaining}). Nên giải phóng dung lượng trước khi tải.",
+  diskGuardWarnTitle: "Dung lượng ổ cứng còn lại thấp sau khi tải",
+  diskGuardWarnBody:
+    "Cần ~{required} trên tổng {available} còn trống (ước tính sau tải: {remaining}). Nên dọn bớt dung lượng sớm.",
+  diskGuardAckCheckbox: "Tôi hiểu rủi ro đầy ổ cứng và vẫn muốn tiếp tục",
+  diskGuardUpdateConfirmTitle: "Dung lượng ổ cứng thấp khi cập nhật",
+  diskGuardUpdateConfirmBtn: "Vẫn cập nhật",
+
   musicDurationAutoOption: "Tự động (~{duration})",
   musicDurationCapHint: "Tối đa {max} cho máy này ({ram} RAM)",
   musicDurationAutoCappedHint:

@@ -14,7 +14,12 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, Semaphore};
 use tokio::task::JoinSet;
 
+use crate::config::Settings;
 use crate::error::AppError;
+use crate::hardware::{
+    DISK_LOW_REMAINING_WARN_BYTES, DISK_SAFETY_BUFFER_BYTES, ESTIMATED_PYTHON_VENV_BYTES,
+    assess_disk_space, disk_space_for_path,
+};
 use crate::hf::catalog::{
     catalog_entry_supports_emotions, detect_native_runtime_hint, find_bundle,
     get_compatible_catalog, repo_id_variants, resolve_feature_readiness, resolve_install_plan,
@@ -458,14 +463,65 @@ async fn hf_catalog(
     })))
 }
 
+fn is_driver_provisioned(cfg: &Settings, spec: &crate::workers::DriverSpec) -> bool {
+    let env_dir = cfg.envs_dir().join(&spec.manifest.id);
+    [".provisioned", ".installed-version"].iter().any(|marker| {
+        std::fs::read_to_string(env_dir.join(marker))
+            .is_ok_and(|content| content.trim() == spec.manifest.version)
+    })
+}
+
+fn estimate_driver_venv_bytes(
+    cfg: &Settings,
+    registry: &HashMap<String, crate::workers::DriverSpec>,
+    driver_id: &str,
+    repo_id: &str,
+    tags: &[String],
+) -> u64 {
+    if detect_native_runtime_hint(repo_id, driver_id, tags).is_some() {
+        return 0;
+    }
+    let Some(spec) = registry.get(driver_id) else {
+        return 0;
+    };
+    if spec.manifest.runtime == "native" || is_driver_provisioned(cfg, spec) {
+        0
+    } else {
+        ESTIMATED_PYTHON_VENV_BYTES
+    }
+}
+
 async fn hf_bundles(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
     let cfg = state.settings.read().await.clone();
     let registry = load_driver_registry(&cfg);
     let installed = state.db.list_models().await?;
     let readiness = resolve_feature_readiness(&state.hardware, &installed, &registry);
+    let mut unprovisioned_python_drivers: Vec<String> = registry
+        .values()
+        .filter(|spec| spec.manifest.runtime != "native" && !is_driver_provisioned(&cfg, spec))
+        .map(|spec| spec.manifest.id.clone())
+        .collect();
+    unprovisioned_python_drivers.sort();
+    let hf_home = cfg.hf_home.clone();
+    let disk_snap = tokio::task::spawn_blocking(move || disk_space_for_path(&hf_home))
+        .await
+        .ok()
+        .flatten();
+    let disk_space = disk_snap.map(|snap| {
+        json!({
+            "mount_point": snap.mount_point,
+            "available_bytes": snap.available_bytes,
+            "total_bytes": snap.total_bytes,
+            "safety_buffer_bytes": DISK_SAFETY_BUFFER_BYTES,
+            "low_warn_bytes": DISK_LOW_REMAINING_WARN_BYTES,
+            "estimated_venv_bytes": ESTIMATED_PYTHON_VENV_BYTES,
+            "unprovisioned_python_drivers": unprovisioned_python_drivers,
+        })
+    });
     Ok(Json(json!({
         "hardware": summarize_hardware(&state.hardware),
         "bundles": readiness,
+        "disk_space": disk_space,
     })))
 }
 
@@ -519,7 +575,61 @@ async fn hf_inspect(
         token,
     )
     .await?;
-    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+    let mut val = serde_json::to_value(res).unwrap_or_else(|_| json!({}));
+    let registry = load_driver_registry(&cfg);
+    let recommended_driver = val
+        .get("recommended_driver")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let estimated_disk_bytes = val
+        .get("estimated_disk_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let repo_id = val
+        .get("repo_id")
+        .and_then(Value::as_str)
+        .unwrap_or(&payload.repo_id)
+        .to_string();
+    let tags: Vec<String> = val
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut driver_venv_bytes_map: HashMap<String, u64> = HashMap::new();
+    if let Some(drivers) = val.get("supported_drivers").and_then(Value::as_array) {
+        for drv in drivers.iter().filter_map(Value::as_str) {
+            driver_venv_bytes_map.insert(
+                drv.to_string(),
+                estimate_driver_venv_bytes(&cfg, &registry, drv, &repo_id, &tags),
+            );
+        }
+    }
+    if !recommended_driver.is_empty() && !driver_venv_bytes_map.contains_key(&recommended_driver) {
+        driver_venv_bytes_map.insert(
+            recommended_driver.clone(),
+            estimate_driver_venv_bytes(&cfg, &registry, &recommended_driver, &repo_id, &tags),
+        );
+    }
+    let default_venv_bytes = driver_venv_bytes_map
+        .get(&recommended_driver)
+        .copied()
+        .unwrap_or(0);
+    let hf_home = cfg.hf_home.clone();
+    let disk_snap = tokio::task::spawn_blocking(move || disk_space_for_path(&hf_home))
+        .await
+        .ok()
+        .flatten();
+    let disk_space = disk_snap
+        .map(|snap| assess_disk_space(&snap, estimated_disk_bytes, default_venv_bytes));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("driver_venv_bytes_map".to_string(), json!(driver_venv_bytes_map));
+        obj.insert("disk_space".to_string(), json!(disk_space));
+    }
+    Ok(Json(val))
 }
 
 async fn hf_install(
@@ -757,13 +867,19 @@ async fn hf_check_updates(
     Query(query): Query<UpdatesQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
+    let hf_home = state.settings.read().await.hf_home.clone();
     if !query.force
         && let Some((ts, cached_val)) = updates_cache().read().await.clone()
         && ts.elapsed() < UPDATE_CACHE_TTL
     {
+        let disk_space = tokio::task::spawn_blocking(move || disk_space_for_path(&hf_home))
+            .await
+            .ok()
+            .flatten();
         let mut val = cached_val;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("cached".to_string(), json!(true));
+            obj.insert("disk_space".to_string(), json!(disk_space));
         }
         return Ok(Json(val));
     }
@@ -772,8 +888,13 @@ async fn hf_check_updates(
     let mut fresh =
         check_installed_model_updates(&cfg, &state.db, &state.hardware, &state.http_client).await?;
     *updates_cache().write().await = Some((Instant::now(), fresh.clone()));
+    let disk_space = tokio::task::spawn_blocking(move || disk_space_for_path(&hf_home))
+        .await
+        .ok()
+        .flatten();
     if let Some(obj) = fresh.as_object_mut() {
         obj.insert("cached".to_string(), json!(false));
+        obj.insert("disk_space".to_string(), json!(disk_space));
     }
     Ok(Json(fresh))
 }

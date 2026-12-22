@@ -965,6 +965,18 @@ export const enDict = {
     "Running without enough free RAM can slow down your computer sharply or cause the app to stop responding.",
   memGuardContinueBtn: "Continue anyway",
 
+  diskGuardAvailableLabel: "Free disk",
+  diskGuardVenvShort: "+ ~{size} Python env",
+  diskGuardDangerTitle: "Insufficient disk space — risk of failure or system freeze",
+  diskGuardDangerBody:
+    "Needs ~{required} (+ {buffer} safety buffer), but only {available} is free (estimated remaining: {remaining}). Free up space first to avoid failed downloads or OS instability.",
+  diskGuardWarnTitle: "Low remaining disk space after download",
+  diskGuardWarnBody:
+    "Needs ~{required} out of {available} free (estimated remaining: {remaining}). Consider freeing up space soon.",
+  diskGuardAckCheckbox: "I understand the low disk space risk and want to continue anyway",
+  diskGuardUpdateConfirmTitle: "Low disk space for model update",
+  diskGuardUpdateConfirmBtn: "Update anyway",
+
   musicDurationAutoOption: "Auto (~{duration})",
   musicDurationCapHint: "Max {max} for this device ({ram} RAM)",
   musicDurationAutoCappedHint: "Lyrics estimate (~{est}) capped to {max} to keep RAM safe.",

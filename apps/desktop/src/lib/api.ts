@@ -5,6 +5,11 @@ import { create } from "zustand";
 
 import { translate } from "../app/i18n";
 import { recordClientError } from "./bugReport";
+import type {
+  BundleDiskSpaceInfo,
+  DiskSpaceAssessment,
+  DiskSpaceSnapshot,
+} from "./diskGuard";
 
 export const DEFAULT_ENGINE_URL = "http://127.0.0.1:6868";
 
@@ -134,6 +139,8 @@ export interface BundleCandidateItem {
   estimated_ram_bytes: number;
   capabilities: string[];
   tier: CompatibilityTier;
+  recommended_driver?: string;
+  native_supported?: boolean;
 }
 
 export interface BundleMissingRequirement {
@@ -155,6 +162,7 @@ export interface FeatureBundleReadiness {
 export interface BundlesResponse {
   hardware: HardwareSummary;
   bundles: Record<string, FeatureBundleReadiness>;
+  disk_space?: BundleDiskSpaceInfo | null;
 }
 
 export interface MusicStemEntry {
@@ -206,6 +214,8 @@ export interface HFInspectResult {
     summary: string;
   };
   compatibility?: ModelCompatibility;
+  disk_space?: DiskSpaceAssessment | null;
+  driver_venv_bytes_map?: Record<string, number>;
   tags: string[];
 }
 
@@ -1164,6 +1174,7 @@ export interface ModelUpdatesResponse {
   checked_at: string;
   updates_available: number;
   cached?: boolean;
+  disk_space?: DiskSpaceSnapshot | null;
   items: ModelUpdateItem[];
 }
 

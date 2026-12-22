@@ -952,6 +952,18 @@ export const jaDict: LocaleDict = {
     "空きメモリが著しく不足した状態で続行すると、システムが応答しなくなる可能性があります。",
   memGuardContinueBtn: "このまま続行",
 
+  diskGuardAvailableLabel: "空き容量",
+  diskGuardVenvShort: "+ ~{size} Python 環境",
+  diskGuardDangerTitle: "ディスク容量が不足 — 失敗やフリーズの恐れ",
+  diskGuardDangerBody:
+    "約 {required}（+ 安全バッファ {buffer}）必要ですが、空き容量は {available} のみです（ダウンロード後の予測残り: {remaining}）。事前に空き容量を確保してください。",
+  diskGuardWarnTitle: "ダウンロード後の残り容量が少なくなります",
+  diskGuardWarnBody:
+    "空き容量 {available} のうち約 {required} を使用します（残り予測: {remaining}）。早めの容量整理をおすすめします。",
+  diskGuardAckCheckbox: "容量不足のリスクを理解した上で続行します",
+  diskGuardUpdateConfirmTitle: "モデル更新のディスク容量が不足",
+  diskGuardUpdateConfirmBtn: "このまま更新",
+
   musicDurationAutoOption: "自動（約 {duration}）",
   musicDurationCapHint: "この端末の上限: {max}（RAM {ram}）",
   musicDurationAutoCappedHint:

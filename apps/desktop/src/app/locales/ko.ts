@@ -952,6 +952,18 @@ export const koDict: LocaleDict = {
     "여유 RAM이 부족한 상태에서 계속 실행하면 컴퓨터가 급격히 느려지거나 응답하지 않을 수 있습니다.",
   memGuardContinueBtn: "그래도 계속",
 
+  diskGuardAvailableLabel: "남은 디스크",
+  diskGuardVenvShort: "+ ~{size} Python 환경",
+  diskGuardDangerTitle: "디스크 공간 부족 — 오류 또는 시스템 멈춤 위험",
+  diskGuardDangerBody:
+    "약 {required}(+ 안전 여유 {buffer})가 필요하지만 현재 남은 공간은 {available}뿐입니다(완료 후 예상 잔여: {remaining}). 먼저 공간을 확보해 주세요.",
+  diskGuardWarnTitle: "다운로드 후 남은 디스크 공간 부족 경고",
+  diskGuardWarnBody:
+    "사용 가능 공간 {available} 중 약 {required}가 필요합니다(완료 후 예상 잔여: {remaining}). 곧 공간을 정리하는 것이 좋습니다.",
+  diskGuardAckCheckbox: "디스크 공간 부족 위험을 이해했으며 계속 진행합니다",
+  diskGuardUpdateConfirmTitle: "모델 업데이트 시 디스크 공간 부족",
+  diskGuardUpdateConfirmBtn: "그래도 업데이트",
+
   musicDurationAutoOption: "자동 (약 {duration})",
   musicDurationCapHint: "이 기기 최대 {max} ({ram} RAM)",
   musicDurationAutoCappedHint:
