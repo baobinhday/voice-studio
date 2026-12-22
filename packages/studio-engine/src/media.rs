@@ -399,6 +399,13 @@ pub fn supports_delivery_instruct(repo_id: &str, driver_id: &str) -> bool {
     is_qwen3_instruct || is_cosyvoice
 }
 
+fn is_fish_s2_pro(repo_id: &str, driver_id: &str) -> bool {
+    let repo = repo_id.to_ascii_lowercase();
+    let driver = driver_id.to_ascii_lowercase();
+    (driver == "fish-speech" || driver == "mlx-audio")
+        && (repo.contains("s2-pro") || repo.contains("s2_pro"))
+}
+
 /// Resolve the exact native inline tag strings accepted by the model's tokenizer/text processor.
 #[must_use]
 pub fn resolve_model_native_inline_tags(
@@ -414,6 +421,11 @@ pub fn resolve_model_native_inline_tags(
         } else {
             Vec::new()
         };
+    }
+    if is_fish_s2_pro(repo_id, driver_id) {
+        let mut tags = vec_strings(FISH_SOUND_CANONICAL);
+        tags.extend(vec_strings(FISH_DELIVERY_CANONICAL));
+        return tags;
     }
     if driver == "fish-speech" {
         return vec_strings(FISH_NATIVE_TAGS);
@@ -472,6 +484,14 @@ pub fn resolve_model_supported_tags(
                 pause,
                 syntax: "pause_only".to_string(),
             }
+        };
+    }
+    if is_fish_s2_pro(repo_id, driver_id) {
+        return ModelSupportedTags {
+            sounds: vec_strings(FISH_SOUND_CANONICAL),
+            delivery: vec_strings(FISH_DELIVERY_CANONICAL),
+            pause,
+            syntax: "brackets".to_string(),
         };
     }
     if driver == "fish-speech" {
@@ -1779,6 +1799,39 @@ mod tests {
         let fish = resolve_model_supported_tags("fishaudio/openaudio-s1-mini", "fish-speech", "tts", &[]);
         assert_eq!(fish.sounds.len(), 6);
         assert_eq!(fish.delivery.len(), 8);
+        assert_eq!(fish.syntax, "parentheses");
+        let fish_s1_native =
+            resolve_model_native_inline_tags("fishaudio/openaudio-s1-mini", "fish-speech", &[]);
+        assert!(fish_s1_native.iter().any(|t| t == "(laughing)"));
+
+        let fish_s2 = resolve_model_supported_tags("fishaudio/s2-pro", "fish-speech", "tts", &[]);
+        assert_eq!(fish_s2.sounds.len(), 6);
+        assert_eq!(fish_s2.delivery.len(), 8);
+        assert_eq!(fish_s2.syntax, "brackets");
+        let fish_s2_native =
+            resolve_model_native_inline_tags("fishaudio/s2-pro", "fish-speech", &[]);
+        assert!(fish_s2_native.iter().any(|t| t == "[laugh]"));
+
+        let fish_s2_mlx = resolve_model_supported_tags(
+            "mlx-community/fish-audio-s2-pro-8bit",
+            "mlx-audio",
+            "tts",
+            &[],
+        );
+        assert_eq!(fish_s2_mlx.syntax, "brackets");
+        let fish_s2_mlx_native = resolve_model_native_inline_tags(
+            "mlx-community/fish-audio-s2-pro-8bit",
+            "mlx-audio",
+            &[],
+        );
+        assert!(fish_s2_mlx_native.iter().any(|t| t == "[laugh]"));
+
+        let supertonic =
+            resolve_model_supported_tags("Supertone/supertonic-3", "supertonic", "tts", &[]);
+        assert_eq!(supertonic.syntax, "angle");
+        let supertonic_native =
+            resolve_model_native_inline_tags("Supertone/supertonic-3", "supertonic", &[]);
+        assert!(supertonic_native.iter().any(|t| t == "<laugh>"));
 
         let cosy = resolve_model_supported_tags("FunAudioLLM/CosyVoice2-0.5B", "cosyvoice", "tts", &[]);
         assert_eq!(cosy.sounds.len(), 4);

@@ -1,6 +1,6 @@
 id: fish-speech
 name: Fish Speech / OpenAudio
-version: "1.0.2"
+version: "1.1.0"
 task: tts
 python: "3.12"
 capabilities:
@@ -21,4 +21,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["fishaudio/openaudio*", "fishaudio/fish-speech*", "*fish-speech*", "*openaudio*"]
+  repo_patterns: ["fishaudio/s2-pro*", "fishaudio/openaudio*", "fishaudio/fish-speech*", "*fish-speech*", "*openaudio*", "*fish-audio-s2*"]

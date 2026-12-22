@@ -107,8 +107,12 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "ggml-org/whisper.cpp" => Some(("stt", "faster-whisper", false)),
         "swivid/f5-tts" | "hynt/f5-tts-vietnamese-vivoice" => Some(("tts", "f5-tts", true)),
         "mlx-community/f5-tts-mlx" => Some(("tts", "mlx-audio", true)),
-        "fishaudio/openaudio-s1-mini" | "fishaudio/fish-speech-1.5" => {
+        "edge0/audio8-tts-realistic-air" => Some(("tts", "audio8-tts", true)),
+        "fishaudio/s2-pro" | "fishaudio/openaudio-s1-mini" | "fishaudio/fish-speech-1.5" => {
             Some(("tts", "fish-speech", true))
+        }
+        "mlx-community/fish-audio-s2-pro-8bit" | "mlx-community/fish-audio-s2-pro-bf16" => {
+            Some(("tts", "mlx-audio", true))
         }
         "funaudiollm/cosyvoice2-0.5b" => Some(("tts", "cosyvoice", true)),
         "coqui/xtts-v2" | "capleaf/vixtts" => Some(("tts", "coqui-tts", true)),
@@ -305,7 +309,7 @@ pub fn classify_task(
     if model_arch == "xtts"
         || [
             "bark", "vits", "speecht5", "kokoro", "qwen3_tts", "tts", "xtts", "voxcpm",
-            "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice",
+            "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice", "arktts",
         ]
         .iter()
         .any(|k| model_type.contains(k))
@@ -314,7 +318,7 @@ pub fn classify_task(
     }
     if [
         "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
-        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic",
+        "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8", "s2-pro",
     ]
     .iter()
     .any(|k| lowered_repo.contains(k))
@@ -422,7 +426,14 @@ pub fn select_driver(
         push_front(&mut candidates, "kokoro");
     } else if lowered_repo.contains("f5-tts") && !is_mlx {
         push_front(&mut candidates, "f5-tts");
-    } else if (lowered_repo.contains("fish-speech") || lowered_repo.contains("openaudio")) && !is_mlx
+    } else if (lowered_repo.contains("audio8") || model_type == "arktts") && !is_mlx {
+        push_front(&mut candidates, "audio8-tts");
+    } else if (lowered_repo.contains("fish-speech")
+        || lowered_repo.contains("openaudio")
+        || lowered_repo.contains("s2-pro")
+        || lowered_repo.contains("fish-audio-s2")
+        || model_type == "fish_qwen3_omni")
+        && !is_mlx
     {
         push_front(&mut candidates, "fish-speech");
     } else if (lowered_repo.contains("cosyvoice") || model_type.contains("cosyvoice")) && !is_mlx {
