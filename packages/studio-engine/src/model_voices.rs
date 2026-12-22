@@ -580,7 +580,8 @@ pub async fn discover_model_voices(
         let is_orpheus = driver.contains("orpheus") || repo.contains("orpheus");
         let is_vibevoice = driver == "vibevoice-tts" || repo.contains("vibevoice-realtime");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
-        let is_kokoro = driver.contains("kokoro") || repo.contains("kokoro");
+        let is_kokoro =
+            driver.contains("kokoro") || repo.contains("kokoro") || repo.contains("paradee");
         let is_qwen3_custom = (driver.contains("qwen3") || repo.contains("qwen3-tts"))
             && (repo.contains("customvoice") || repo.contains("custom-voice"));
 
@@ -1058,7 +1059,9 @@ fn normalize_model_voice(raw: &Value, model: &ModelRow) -> Option<DiscoveredVoic
 
     let repo_lower = model.hf_repo_id.to_ascii_lowercase();
     let driver_lower = model.driver_id.to_ascii_lowercase();
-    let is_kokoro = driver_lower.contains("kokoro") || repo_lower.contains("kokoro");
+    let is_kokoro = driver_lower.contains("kokoro")
+        || repo_lower.contains("kokoro")
+        || repo_lower.contains("paradee");
     let is_coqui_xtts = repo_lower.contains("xtts-v2")
         || (driver_lower.contains("coqui") && !repo_lower.contains("vixtts"));
 
@@ -1590,6 +1593,47 @@ fn find_kokoro_voices(model: &ModelRow) -> Vec<Value> {
                 .collect();
         }
     }
+    let config_path = Path::new(&model.local_path).join("config.json");
+    if let Ok(raw) = fs::read_to_string(config_path)
+        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+        && let Some(voice_arr) = parsed.get("voices").and_then(Value::as_array)
+    {
+        let model_type = parsed
+            .get("model_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let desc_prefix = if model_type.eq_ignore_ascii_case("paradee") {
+            "Paradee speaker"
+        } else {
+            "Kokoro speaker"
+        };
+        let voice_ids: Vec<String> = voice_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !voice_ids.is_empty() {
+            let has_heart = voice_ids.iter().any(|v| v == "af_heart");
+            return voice_ids
+                .into_iter()
+                .enumerate()
+                .map(|(idx, vid)| {
+                    let lang = parse_kokoro_prefix(&vid)
+                        .map(|(lc, _, _)| kokoro_lang_accent(lc).0)
+                        .unwrap_or("en");
+                    json!({
+                        "id": vid,
+                        "name": vid,
+                        "description": format!("{desc_prefix} ({vid})"),
+                        "language": lang,
+                        "is_default": if has_heart { vid == "af_heart" } else { idx == 0 },
+                    })
+                })
+                .collect();
+        }
+    }
     KOKORO_FALLBACK_PRESETS
         .iter()
         .map(|(id, name, desc, is_def)| {
@@ -1825,4 +1869,62 @@ fn find_coqui_xtts_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         return xtts_v2_speaker_entries();
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn extracts_paradee_voices_from_config_json_without_voices_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vs_paradee_voices_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{
+                "model_type": "paradee",
+                "voices": ["af_heart", "bf_isabella", "am_puck", "bm_fable", "hf_alpha", "hm_omega", "ff_siwis", "em_alex"]
+            }"#,
+        )
+        .unwrap();
+
+        let model = ModelRow {
+            id: "m-paradee".to_string(),
+            hf_repo_id: "sahilmahendrakar/Paradee-8M-v1.3".to_string(),
+            revision_sha: "rev1".to_string(),
+            task_type: "tts".to_string(),
+            driver_id: "kokoro".to_string(),
+            local_path: dir.to_string_lossy().into_owned(),
+            size_bytes: 8_500_000,
+            trust_remote_code_approved: false,
+            status: "ready".to_string(),
+            metadata_json: "{}".to_string(),
+            created_at: String::new(),
+        };
+
+        let voices = find_kokoro_voices(&model);
+        assert_eq!(voices.len(), 8);
+        assert_eq!(voices[0]["id"], "af_heart");
+        assert_eq!(voices[0]["is_default"], true);
+        assert_eq!(voices[0]["language"], "en");
+        assert_eq!(voices[4]["id"], "hf_alpha");
+        assert_eq!(voices[4]["language"], "hi");
+        assert_eq!(voices[6]["id"], "ff_siwis");
+        assert_eq!(voices[6]["language"], "fr");
+        assert_eq!(voices[7]["id"], "em_alex");
+        assert_eq!(voices[7]["language"], "es");
+        assert!(
+            voices[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Paradee speaker")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

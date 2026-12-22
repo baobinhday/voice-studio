@@ -21,4 +21,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["onnx-community/Kokoro*", "hexgrad/Kokoro-82M*", "*kokoro*"]
+  repo_patterns: ["onnx-community/Kokoro*", "hexgrad/Kokoro-82M*", "*kokoro*", "sahilmahendrakar/Paradee*", "*paradee*"]

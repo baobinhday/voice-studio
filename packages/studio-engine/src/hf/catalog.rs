@@ -401,6 +401,27 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         github_url: Some("https://github.com/hexgrad/kokoro"),
     },
     CatalogModelEntry {
+        repo_id: "sahilmahendrakar/Paradee-8M-v1.3",
+        name: "Paradee 8M v1.3 · ONNX",
+        task_type: "tts",
+        recommended_driver: "kokoro",
+        summary_vi: "Siêu nhẹ (~8.5 MB) chưng cất từ Kokoro, chạy thuần Rust ONNX ~62x tốc độ thực trên CPU với 8 giọng (EN, HI, FR, ES).",
+        summary_en: "Ultra-tiny (~8.5 MB) Kokoro distillation running natively via Rust ONNX at ~62x real-time on CPU with 8 voices (EN, HI, FR, ES).",
+        languages: &["EN", "HI", "FR", "ES"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 8_500_000,
+        estimated_ram_bytes: 96 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["config.json", "onnx/paradee_int8.onnx", "README.md", "LICENSE"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx", "paradee"],
+        aliases: &[],
+        github_url: Some("https://github.com/sahilmahendrakar/paradee"),
+    },
+    CatalogModelEntry {
         repo_id: "mlx-community/Kokoro-82M-bf16",
         name: "Kokoro 82M · MLX",
         task_type: "tts",
@@ -1701,7 +1722,7 @@ pub fn detect_native_runtime_hint(
     let repo = repo_id.to_ascii_lowercase();
     let driver = driver_id.to_ascii_lowercase();
     let has_tag = |needle: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(needle));
-    if driver == "kokoro" && (repo.contains("onnx") || has_tag("onnx")) {
+    if driver == "kokoro" && (repo.contains("onnx") || repo.contains("paradee") || has_tag("onnx")) {
         Some("onnx")
     } else if driver == "zerotts" || driver == "supertonic" {
         Some("onnx")
@@ -1734,7 +1755,7 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
         ("supertonic", "Supertonic")
     } else if repo.contains("zerotts") || driver.contains("zerotts") {
         ("zerotts", "ZeroTTS")
-    } else if repo.contains("kokoro") || driver.contains("kokoro") {
+    } else if repo.contains("kokoro") || repo.contains("paradee") || driver.contains("kokoro") {
         ("kokoro", "Kokoro")
     } else if repo.contains("chatterbox") || driver.contains("chatterbox") {
         ("chatterbox", "Chatterbox")
@@ -2279,7 +2300,7 @@ pub fn compute_model_dependents(
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_native_runtime_hint, get_compatible_catalog};
+    use super::{detect_native_runtime_hint, get_compatible_catalog, resolve_model_family};
     use crate::hardware::HardwareProfile;
 
     #[test]
@@ -2291,6 +2312,14 @@ mod tests {
         assert_eq!(
             detect_native_runtime_hint("onnx-community/Kokoro-82M-v1.0-ONNX", "kokoro", &onnx_tags),
             Some("onnx")
+        );
+        assert_eq!(
+            detect_native_runtime_hint("sahilmahendrakar/Paradee-8M-v1.3", "kokoro", &[]),
+            Some("onnx")
+        );
+        assert_eq!(
+            resolve_model_family("sahilmahendrakar/Paradee-8M-v1.3", "kokoro"),
+            ("kokoro", "Kokoro")
         );
         assert_eq!(
             detect_native_runtime_hint("zeroweight-ai/ZeroTTS", "zerotts", &onnx_tags),

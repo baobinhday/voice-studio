@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use native_worker_g2p::{ipa_to_kokoro_ids, kokoro_default_vocab, split_text_chunks, text_to_ipa};
+use native_worker_g2p::{
+    espeak_ipa_to_kokoro, ipa_to_kokoro_ids, kokoro_default_vocab, split_text_chunks, text_to_ipa,
+};
 use native_worker_rpc::audio::write_wav_mono_pcm16;
 use native_worker_rpc::{
     NotificationSender, ProgressNotification, SynthesisRequest, SynthesisResult, VoiceInfo,
@@ -26,12 +28,14 @@ const CHUNK_PAUSE_SAMPLES: usize = (KOKORO_SAMPLE_RATE as usize * 60) / 1000; //
 #[derive(Debug, Deserialize)]
 struct KokoroConfigFile {
     #[serde(default)]
+    model_type: Option<String>,
+    #[serde(default)]
     vocab: Option<HashMap<String, i64>>,
     #[serde(default)]
     istftnet: Option<Value>,
 }
 
-/// Return `true` when `model_dir` appears to contain a Kokoro ONNX model (and not ZeroTTS).
+/// Return `true` when `model_dir` appears to contain a Kokoro ONNX model (and not ZeroTTS or Paradee).
 #[must_use]
 pub fn is_kokoro_model_dir(model_dir: &Path) -> bool {
     if model_dir.join("onnx").join("text_encoder.onnx").is_file() {
@@ -40,16 +44,21 @@ pub fn is_kokoro_model_dir(model_dir: &Path) -> bool {
     if find_kokoro_onnx_file(model_dir).is_none() {
         return false;
     }
+    let config_path = model_dir.join("config.json");
+    let parsed_cfg = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<KokoroConfigFile>(&raw).ok());
+    if parsed_cfg
+        .as_ref()
+        .and_then(|cfg| cfg.model_type.as_deref())
+        .is_some_and(|t| t.eq_ignore_ascii_case("paradee"))
+    {
+        return false;
+    }
     if model_dir.join("voices").is_dir() {
         return true;
     }
-    let config_path = model_dir.join("config.json");
-    if let Ok(raw) = fs::read_to_string(config_path)
-        && let Ok(parsed) = serde_json::from_str::<KokoroConfigFile>(&raw)
-    {
-        return parsed.vocab.is_some() || parsed.istftnet.is_some();
-    }
-    false
+    parsed_cfg.is_some_and(|parsed| parsed.vocab.is_some() || parsed.istftnet.is_some())
 }
 
 /// Locate the preferred Kokoro ONNX graph file inside `model_dir`.
@@ -323,8 +332,9 @@ impl KokoroEngine {
             let ipa = if pre_phonemized.is_some() {
                 chunk.clone()
             } else {
-                text_to_ipa(chunk, espeak_voice)
-                    .map_err(|e| WorkerError::Runtime(format!("G2P failed for Kokoro: {e}")))?
+                let raw_ipa = text_to_ipa(chunk, espeak_voice)
+                    .map_err(|e| WorkerError::Runtime(format!("G2P failed for Kokoro: {e}")))?;
+                espeak_ipa_to_kokoro(&raw_ipa, espeak_voice)
             };
 
             let ids = ipa_to_kokoro_ids(&ipa, &self.vocab, KOKORO_MAX_TOKENS);

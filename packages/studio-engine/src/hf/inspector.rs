@@ -88,9 +88,12 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "pnnbao-ump/vieneu-tts-0.3b" => Some(("tts", "vieneu-tts", true)),
         "zeroweight-ai/zerotts" => Some(("tts", "zerotts", false)),
         "supertone/supertonic-3" | "supertone/supertonic-2" => Some(("tts", "supertonic", false)),
-        "onnx-community/kokoro-82m-v1.0-onnx" | "hexgrad/kokoro-82m" => {
-            Some(("tts", "kokoro", false))
-        }
+        "onnx-community/kokoro-82m-v1.0-onnx"
+        | "hexgrad/kokoro-82m"
+        | "sahilmahendrakar/paradee-8m-v1.3"
+        | "sahilmahendrakar/paradee-8m-v1.2"
+        | "sahilmahendrakar/paradee-8m-v1.1"
+        | "sahilmahendrakar/paradee-8m-v1.0" => Some(("tts", "kokoro", false)),
         "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
             Some(("tts", "chatterbox", true))
         }
@@ -336,8 +339,8 @@ pub fn classify_task(
     }
     if model_arch == "xtts"
         || [
-            "bark", "vits", "speecht5", "kokoro", "qwen3_tts", "tts", "xtts", "voxcpm",
-            "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice", "arktts",
+            "bark", "vits", "speecht5", "kokoro", "paradee", "qwen3_tts", "tts", "xtts",
+            "voxcpm", "omnivoice", "f5-tts", "fish-speech", "openaudio", "cosyvoice", "arktts",
         ]
         .iter()
         .any(|k| model_type.contains(k))
@@ -345,7 +348,7 @@ pub fn classify_task(
         return "tts".to_string();
     }
     if [
-        "tts", "xtts", "voice", "kokoro", "chatterbox", "speech", "voxcpm", "omnivoice",
+        "tts", "xtts", "voice", "kokoro", "paradee", "chatterbox", "speech", "voxcpm", "omnivoice",
         "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
         "s2-pro", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
     ]
@@ -451,7 +454,11 @@ pub fn select_driver(
         push_front(&mut candidates, "voxcpm");
     } else if (lowered_repo.contains("omnivoice") || model_type == "omnivoice") && !is_mlx {
         push_front(&mut candidates, "omnivoice");
-    } else if lowered_repo.contains("kokoro") && !is_mlx {
+    } else if (lowered_repo.contains("kokoro")
+        || lowered_repo.contains("paradee")
+        || model_type == "paradee")
+        && !is_mlx
+    {
         push_front(&mut candidates, "kokoro");
     } else if lowered_repo.contains("f5-tts") && !is_mlx {
         push_front(&mut candidates, "f5-tts");

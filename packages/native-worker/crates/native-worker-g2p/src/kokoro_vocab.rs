@@ -144,6 +144,100 @@ pub fn ipa_to_kokoro_ids(ipa: &str, vocab: &HashMap<String, i64>, max_tokens: us
     ids
 }
 
+/// Normalize raw `libespeak-ng` IPA phonemes into Kokoro/Paradee's Misaki-style token alphabet.
+#[must_use]
+pub fn espeak_ipa_to_kokoro(ipa: &str, espeak_voice: &str) -> String {
+    let cleaned = ipa.replace(['^', '\u{0361}'], "");
+    let voice_lower = espeak_voice.trim().to_ascii_lowercase();
+
+    if voice_lower.starts_with("en") {
+        let is_british = voice_lower == "en-gb";
+        let mut out = cleaned;
+        for (old, new) in [
+            ("ʔˌn\u{0329}", "ʔn"),
+            ("ʔn\u{0329}", "ʔn"),
+            ("aɪ", "I"),
+            ("aʊ", "W"),
+            ("dʒ", "ʤ"),
+            ("eɪ", "A"),
+            ("tʃ", "ʧ"),
+            ("ɔɪ", "Y"),
+            ("ʲo", "jo"),
+            ("ʲə", "jə"),
+            ("ʲ", ""),
+            ("ɚ", "əɹ"),
+            ("r", "ɹ"),
+            ("x", "k"),
+            ("ç", "k"),
+            ("ɐ", "ə"),
+            ("ɬ", "l"),
+            ("\u{0303}", ""),
+        ] {
+            out = out.replace(old, new);
+        }
+
+        // Convert syllabic consonant diacritic (`c` + U+0329) to `ᵊ` + `c`.
+        let chars: Vec<char> = out.chars().collect();
+        let mut syllabic = String::with_capacity(out.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch == '\u{0329}' {
+                i += 1;
+                continue;
+            }
+            if !ch.is_whitespace() && chars.get(i + 1) == Some(&'\u{0329}') {
+                syllabic.push('ᵊ');
+                syllabic.push(ch);
+                i += 2;
+                continue;
+            }
+            syllabic.push(ch);
+            i += 1;
+        }
+        out = syllabic;
+
+        if is_british {
+            for (old, new) in [("eə", "ɛː"), ("iə", "ɪə"), ("əʊ", "Q")] {
+                out = out.replace(old, new);
+            }
+        } else {
+            for (old, new) in [
+                ("oʊ", "O"),
+                ("ɜːɹ", "ɜɹ"),
+                ("ɜː", "ɜɹ"),
+                ("ɪə", "iə"),
+                ("ː", ""),
+            ] {
+                out = out.replace(old, new);
+            }
+        }
+
+        for (old, new) in [("o", "ɔ"), ("ɾ", "T"), ("ʔ", "t")] {
+            out = out.replace(old, new);
+        }
+        out
+    } else {
+        let mut out = cleaned.replace('-', "");
+        for (old, new) in [
+            ("aɪ", "I"),
+            ("aʊ", "W"),
+            ("dz", "ʣ"),
+            ("dʒ", "ʤ"),
+            ("eɪ", "A"),
+            ("oʊ", "O"),
+            ("əʊ", "Q"),
+            ("ss", "S"),
+            ("ts", "ʦ"),
+            ("tʃ", "ʧ"),
+            ("ɔɪ", "Y"),
+        ] {
+            out = out.replace(old, new);
+        }
+        out
+    }
+}
+
 const MIN_ORPHAN_WORDS: usize = 4;
 const MIN_ORPHAN_CHARS: usize = 24;
 
@@ -550,5 +644,22 @@ mod tests {
         assert!(chunks[0].split_whitespace().count() >= 4);
         assert!(chunks[1].split_whitespace().count() >= 4);
         assert!(chunks.iter().all(|c| c.chars().count() <= 100));
+    }
+
+    #[test]
+    fn espeak_ipa_to_kokoro_maps_english_and_multilingual_diphthongs() {
+        assert_eq!(espeak_ipa_to_kokoro("hɛloʊ", "en-us"), "hɛlO");
+        assert_eq!(espeak_ipa_to_kokoro("haɪ", "en-us"), "hI");
+        assert_eq!(espeak_ipa_to_kokoro("tʃaɪld", "en-us"), "ʧIld");
+        assert_eq!(espeak_ipa_to_kokoro("dʒɔɪ", "en-us"), "ʤY");
+        assert_eq!(espeak_ipa_to_kokoro("na\u{0361}ʊ", "en-us"), "nW");
+        assert_eq!(espeak_ipa_to_kokoro("bɜːɹd", "en-us"), "bɜɹd");
+        assert_eq!(espeak_ipa_to_kokoro("ɡəʊ", "en-gb"), "ɡQ");
+        assert_eq!(espeak_ipa_to_kokoro("keə", "en-gb"), "kɛː");
+        assert_eq!(espeak_ipa_to_kokoro("bʌtn\u{0329}", "en-us"), "bʌtᵊn");
+        assert_eq!(espeak_ipa_to_kokoro("ʔˌn\u{0329}", "en-us"), "tn");
+        assert_eq!(espeak_ipa_to_kokoro("bɔ̃ʒuʁ", "fr-fr"), "bɔ̃ʒuʁ");
+        assert_eq!(espeak_ipa_to_kokoro("tʃa-o", "es"), "ʧao");
+        assert_eq!(espeak_ipa_to_kokoro("nəməsteː", "hi"), "nəməsteː");
     }
 }
