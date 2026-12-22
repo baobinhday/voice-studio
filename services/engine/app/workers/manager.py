@@ -78,6 +78,8 @@ def build_sanitized_env(settings: Settings) -> dict[str, str]:
     if espeak_data is not None:
         env["ESPEAK_NG_DATA_PATH"] = str(espeak_data)
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env["TOKENIZERS_PARALLELISM"] = "false"
     env["OMP_NUM_THREADS"] = "4"
     if sys.platform == "darwin":

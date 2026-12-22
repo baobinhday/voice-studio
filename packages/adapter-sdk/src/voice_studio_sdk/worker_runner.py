@@ -70,6 +70,34 @@ def _load_adapter_instance(adapter_path: Path) -> Any:
     return adapter_cls()
 
 
+def _configure_utf8_stdio() -> None:
+    """Force UTF-8 on worker stdio streams so non-ASCII text never hits Windows cp1252."""
+    for stream in (sys.stdin, sys.__stdout__, sys.stdout):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            with contextlib.suppress(Exception):
+                stream.reconfigure(encoding="utf-8")
+    if sys.stderr is not None and hasattr(sys.stderr, "reconfigure"):
+        with contextlib.suppress(Exception):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _sanitize_surrogates(value: Any) -> Any:
+    """Replace lone UTF-16 surrogates so JSON-RPC stdout encoding never fails."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+            return value
+        except UnicodeEncodeError:
+            return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_sanitize_surrogates(k): _sanitize_surrogates(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_surrogates(item) for item in value]
+    return value
+
+
 def _write_response(
     req_id: Any,
     result: Any = None,
@@ -80,7 +108,8 @@ def _write_response(
         payload["error"] = error
     else:
         payload["result"] = result
-    sys.__stdout__.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    clean = _sanitize_surrogates(payload)
+    sys.__stdout__.write(json.dumps(clean, ensure_ascii=False) + "\n")
     sys.__stdout__.flush()
 
 
@@ -215,6 +244,7 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
 
 def run_worker_loop(adapter_path: Path) -> int:
     """Run the blocking stdin/stdout JSON-RPC 2.0 worker loop."""
+    _configure_utf8_stdio()
     with contextlib.redirect_stdout(sys.stderr):
         adapter = _load_adapter_instance(adapter_path)
 
