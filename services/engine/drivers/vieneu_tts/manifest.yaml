@@ -1,6 +1,6 @@
 id: vieneu-tts
 name: VieNeu-TTS (Vietnamese 3-Region & Cloning)
-version: "1.0.4"
+version: "1.0.5"
 task: tts
 runtime: hybrid
 native_binary: vs-worker-gguf
@@ -20,11 +20,11 @@ dependencies:
     - "vieneu"
     - "soundfile"
     - "numpy"
+    - "tokenizers>=0.20.0,<1"
     - "onnxruntime"
   cuda:
     - "torch"
     - "transformers"
-    - "tokenizers>=0.20.0,<1"
     - "onnxruntime-gpu"
 hf_match:
   repo_patterns: ["pnnbao-ump/VieNeu-TTS*", "*VieNeu-TTS*"]

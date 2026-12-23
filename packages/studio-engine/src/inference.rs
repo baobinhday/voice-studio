@@ -970,6 +970,14 @@ pub async fn synthesize_to_wav_unlocked(
     })
 }
 
+fn map_queue_err(err: String) -> AppError {
+    if err.eq_ignore_ascii_case("cancelled") || err.to_ascii_lowercase().contains("cancelled") {
+        AppError::ClientClosed(err)
+    } else {
+        AppError::Internal(err)
+    }
+}
+
 /// Queue and execute a TTS synthesis pipeline through the PriorityJobQueue.
 pub async fn run_tts_pipeline(
     state: Arc<AppState>,
@@ -1045,7 +1053,7 @@ pub async fn run_tts_pipeline(
     let mut result = rx
         .await
         .map_err(|_| AppError::Internal("TTS job channel dropped".into()))?
-        .map_err(AppError::Internal)?;
+        .map_err(map_queue_err)?;
     if let Some(obj) = result.as_object_mut() {
         obj.insert("job_id".to_string(), json!(job_state.id));
     }
@@ -1210,7 +1218,7 @@ pub async fn run_stt_pipeline(
     let mut result = rx
         .await
         .map_err(|_| AppError::Internal("STT job channel dropped".into()))?
-        .map_err(AppError::Internal)?;
+        .map_err(map_queue_err)?;
     if let Some(obj) = result.as_object_mut() {
         obj.insert("job_id".to_string(), json!(job_state.id));
     }

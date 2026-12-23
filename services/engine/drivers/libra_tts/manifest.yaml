@@ -1,6 +1,6 @@
 id: libra-tts
 name: Libra-TTS 0.3B Multilingual
-version: "1.0.0"
+version: "1.0.1"
 task: tts
 runtime: python
 python: "3.12"
@@ -26,7 +26,7 @@ dependencies:
   common:
     - "libra-tts @ git+https://github.com/ekambrar100/Libra-TTS.git"
     - "numpy>=1.24"
-    - "tokenizers>=0.20"
+    - "tokenizers>=0.20,<1"
     - "soundfile>=0.12"
     - "huggingface_hub>=0.24"
   mlx:

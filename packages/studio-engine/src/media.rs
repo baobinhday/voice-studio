@@ -112,7 +112,12 @@ pub fn write_pcm16_wav(
     channels: u16,
 ) -> Result<f64, AppError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|e| {
+            AppError::Internal(format!(
+                "failed to create output directory for WAV '{}': {e}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("output.wav")
+            ))
+        })?;
     }
     let ch = channels.max(1);
     let byte_rate = sample_rate.saturating_mul(u32::from(ch) * 2);
@@ -135,7 +140,12 @@ pub fn write_pcm16_wav(
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&data_len.to_le_bytes());
     buf.extend_from_slice(pcm_bytes);
-    fs::write(path, &buf)?;
+    fs::write(path, &buf).map_err(|e| {
+        AppError::Internal(format!(
+            "failed to write WAV '{}': {e}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("output.wav")
+        ))
+    })?;
 
     let frames = pcm_bytes.len() / (usize::from(ch) * 2);
     Ok(frames as f64 / f64::from(sample_rate.max(1)))
@@ -152,7 +162,14 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
     let mut prev_pause_sec = f64::NAN;
 
     for (idx, (seg_path, pause_sec)) in segments.iter().enumerate() {
-        let bytes = fs::read(seg_path)?;
+        let bytes = fs::read(seg_path).map_err(|e| {
+            AppError::Internal(format!(
+                "failed to read synthesized WAV chunk '{}' ({}/{}): {e}",
+                seg_path.file_name().and_then(|n| n.to_str()).unwrap_or("chunk.wav"),
+                idx + 1,
+                segments.len()
+            ))
+        })?;
         let hdr = parse_wav_header(&bytes)?;
         if idx == 0 {
             sample_rate = hdr.sample_rate;

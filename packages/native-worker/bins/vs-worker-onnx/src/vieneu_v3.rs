@@ -794,6 +794,11 @@ impl VieNeuV3Engine {
     }
 
     fn resolve_preset_ref(&self, requested: Option<&str>) -> Result<PresetVoiceRef, WorkerError> {
+        if self.voice_refs.is_empty() {
+            return Err(WorkerError::Runtime(
+                "No VieNeu-TTS v3 Turbo preset voice files found under gguf/voices/ in local model snapshot. Please click Update or re-download 'pnnbao-ump/VieNeu-TTS-v3-Turbo' in Model Hub.".into(),
+            ));
+        }
         let key = requested
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "__default__" && !s.eq_ignore_ascii_case("default"))
@@ -1592,72 +1597,81 @@ fn discover_v3_voices(
     HashMap<String, String>,
     Option<String>,
 ) {
-    let voices_root = model_dir.join("gguf").join("voices");
-    let manifest_path = voices_root.join("manifest.json");
-    let Ok(raw) = fs::read_to_string(&manifest_path) else {
-        return (Vec::new(), HashMap::new(), HashMap::new(), None);
-    };
-    let Ok(manifest) = serde_json::from_str::<VoiceManifestFile>(&raw) else {
-        return (Vec::new(), HashMap::new(), HashMap::new(), None);
-    };
-
-    let mut infos = Vec::new();
-    let mut refs = HashMap::new();
-    let mut aliases = HashMap::new();
-    let def_id = manifest.default.clone();
-
-    for (idx, entry) in manifest.voices.into_iter().enumerate() {
-        let dir = voices_root.join(&entry.id);
-        let codes_path = dir.join("ref_codes.txt");
-        let emb_path = dir.join("speaker.emb.txt");
-        let (Ok(codes_raw), Ok(emb_raw)) =
-            (fs::read_to_string(&codes_path), fs::read_to_string(&emb_path))
-        else {
+    let candidates = [
+        model_dir.join("gguf").join("voices"),
+        model_dir.join("voices"),
+        model_dir.join("onnx").join("voices"),
+    ];
+    for voices_root in candidates {
+        let manifest_path = voices_root.join("manifest.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
             continue;
         };
-        let (Ok((frames, ref_codes)), Ok(speaker_emb)) = (
-            parse_ref_codes_txt(&codes_raw, n_vq),
-            parse_speaker_emb_txt(&emb_raw),
-        ) else {
+        let Ok(manifest) = serde_json::from_str::<VoiceManifestFile>(&raw) else {
             continue;
         };
-        let name = if entry.name.trim().is_empty() {
-            entry.id.clone()
-        } else {
-            entry.name.trim().to_string()
-        };
-        let is_default = def_id
-            .as_deref()
-            .map_or(idx == 0, |d| d == entry.id);
 
-        aliases.insert(slugify_key(&entry.id), entry.id.clone());
-        aliases.insert(slugify_key(&name), entry.id.clone());
-        if entry.id == "minh_quan_pro" {
-            aliases.insert("minh_quan".to_string(), entry.id.clone());
+        let mut infos = Vec::new();
+        let mut refs = HashMap::new();
+        let mut aliases = HashMap::new();
+        let def_id = manifest.default.clone();
+
+        for (idx, entry) in manifest.voices.into_iter().enumerate() {
+            let dir = voices_root.join(&entry.id);
+            let codes_path = dir.join("ref_codes.txt");
+            let emb_path = dir.join("speaker.emb.txt");
+            let (Ok(codes_raw), Ok(emb_raw)) =
+                (fs::read_to_string(&codes_path), fs::read_to_string(&emb_path))
+            else {
+                continue;
+            };
+            let (Ok((frames, ref_codes)), Ok(speaker_emb)) = (
+                parse_ref_codes_txt(&codes_raw, n_vq),
+                parse_speaker_emb_txt(&emb_raw),
+            ) else {
+                continue;
+            };
+            let name = if entry.name.trim().is_empty() {
+                entry.id.clone()
+            } else {
+                entry.name.trim().to_string()
+            };
+            let is_default = def_id
+                .as_deref()
+                .map_or(idx == 0, |d| d == entry.id);
+
+            aliases.insert(slugify_key(&entry.id), entry.id.clone());
+            aliases.insert(slugify_key(&name), entry.id.clone());
+            if entry.id == "minh_quan_pro" {
+                aliases.insert("minh_quan".to_string(), entry.id.clone());
+            }
+            infos.push(VoiceInfo {
+                id: entry.id.clone(),
+                name: name.clone(),
+                description: clean_voice_desc(&entry.label, &name),
+                language: "vi".to_string(),
+                is_default,
+            });
+            refs.insert(
+                entry.id,
+                PresetVoiceRef {
+                    speaker_emb,
+                    ref_codes,
+                    frames,
+                },
+            );
         }
-        infos.push(VoiceInfo {
-            id: entry.id.clone(),
-            name: name.clone(),
-            description: clean_voice_desc(&entry.label, &name),
-            language: "vi".to_string(),
-            is_default,
-        });
-        refs.insert(
-            entry.id,
-            PresetVoiceRef {
-                speaker_emb,
-                ref_codes,
-                frames,
-            },
-        );
-    }
 
-    let resolved_default = infos
-        .iter()
-        .find(|v| v.is_default)
-        .or_else(|| infos.first())
-        .map(|v| v.id.clone());
-    (infos, refs, aliases, resolved_default)
+        if !infos.is_empty() {
+            let resolved_default = infos
+                .iter()
+                .find(|v| v.is_default)
+                .or_else(|| infos.first())
+                .map(|v| v.id.clone());
+            return (infos, refs, aliases, resolved_default);
+        }
+    }
+    (Vec::new(), HashMap::new(), HashMap::new(), None)
 }
 
 #[cfg(test)]
@@ -1725,5 +1739,58 @@ mod tests {
         fs::write(tmp.join("onnx_update/vieneu_prefill.onnx"), b"onnx").unwrap();
         assert!(is_vieneu_v3_model_dir(&tmp));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discover_v3_voices_checks_fallback_roots_and_reports_empty_snapshot() {
+        let tmp = env::temp_dir().join(format!("vs_v3_voices_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        // Missing everywhere -> empty
+        let (infos, refs, _, def_id) = discover_v3_voices(&tmp, 2);
+        assert!(infos.is_empty() && refs.is_empty() && def_id.is_none());
+
+        // Populate fallback `voices/` root
+        let vdir = tmp.join("voices").join("duc_tri");
+        fs::create_dir_all(&vdir).unwrap();
+        fs::write(
+            tmp.join("voices").join("manifest.json"),
+            r#"{"default":"duc_tri","voices":[{"id":"duc_tri","name":"Đức Trí","label":"Nam"}]}"#,
+        )
+        .unwrap();
+        fs::write(vdir.join("ref_codes.txt"), "1 2\n3 4\n").unwrap();
+        fs::write(vdir.join("speaker.emb.txt"), "0.1,0.2").unwrap();
+
+        let (infos, refs, aliases, def_id) = discover_v3_voices(&tmp, 2);
+        assert_eq!(infos.len(), 1);
+        assert!(refs.contains_key("duc_tri"));
+        assert_eq!(aliases.get("duc_tri").map(String::as_str), Some("duc_tri"));
+        assert_eq!(def_id.as_deref(), Some("duc_tri"));
+
+        // Primary `gguf/voices/` overrides fallback when present and valid
+        let pdir = tmp.join("gguf").join("voices").join("mai_anh");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            tmp.join("gguf").join("voices").join("manifest.json"),
+            r#"{"default":"mai_anh","voices":[{"id":"mai_anh","name":"Mai Anh","label":"Nữ"}]}"#,
+        )
+        .unwrap();
+        fs::write(pdir.join("ref_codes.txt"), "5 6\n").unwrap();
+        fs::write(pdir.join("speaker.emb.txt"), "0.3,0.4").unwrap();
+
+        let (infos2, refs2, _, def_id2) = discover_v3_voices(&tmp, 2);
+        assert_eq!(infos2.len(), 1);
+        assert!(refs2.contains_key("mai_anh"));
+        assert_eq!(def_id2.as_deref(), Some("mai_anh"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_preset_ref_empty_error_mentions_update() {
+        let voice_refs: HashMap<String, PresetVoiceRef> = HashMap::new();
+        assert!(voice_refs.is_empty());
+        let msg = "No VieNeu-TTS v3 Turbo preset voice files found under gguf/voices/ in local model snapshot. Please click Update or re-download 'pnnbao-ump/VieNeu-TTS-v3-Turbo' in Model Hub.";
+        assert!(msg.contains("gguf/voices/") && msg.contains("Update"));
     }
 }

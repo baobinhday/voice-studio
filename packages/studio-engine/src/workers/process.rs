@@ -25,6 +25,32 @@ struct RpcTransport {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn format_exit_status(status: Option<std::process::ExitStatus>) -> String {
+    let Some(st) = status else {
+        return "exit status unknown".to_string();
+    };
+    #[cfg(windows)]
+    if let Some(code) = st.code() {
+        let raw = code as u32;
+        if raw >= 0x8000_0000 {
+            return format!("exit 0x{raw:08X}");
+        }
+        return format!("exit {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = st.signal() {
+            return format!("signal {sig}");
+        }
+    }
+    match st.code() {
+        Some(code) => format!("exit {code}"),
+        None => "terminated".to_string(),
+    }
 }
 
 /// Manages one isolated native Rust or Python worker subprocess.
@@ -76,6 +102,23 @@ impl WorkerProcess {
         self.runtime_kind
     }
 
+    fn worker_label(&self) -> String {
+        if let Some(ref bin) = self.native_binary
+            && let Some(name) = bin.file_name().and_then(|n| n.to_str())
+        {
+            return format!("native:{name}");
+        }
+        if let Some(ref adapter) = self.adapter_path
+            && let Some(parent) = adapter
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+        {
+            return format!("python:{parent}");
+        }
+        self.runtime_kind.to_string()
+    }
+
     /// Spawn the subprocess and confirm readiness with a JSON-RPC `ping`.
     pub async fn start(&self) -> Result<(), AppError> {
         let mut cmd = if let Some(ref bin) = self.native_binary {
@@ -109,7 +152,7 @@ impl WorkerProcess {
             .take()
             .ok_or_else(|| AppError::Internal("worker stdout unavailable".into()))?;
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
-        if let Some(mut stderr) = child.stderr.take() {
+        let stderr_task = child.stderr.take().map(|mut stderr| {
             let tail_buf = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
                 let mut chunk = [0_u8; 1024];
@@ -124,17 +167,23 @@ impl WorkerProcess {
                         guard.drain(..excess);
                     }
                 }
-            });
-        }
+            })
+        });
 
         *self.transport.lock().await = Some(RpcTransport {
             child,
             stdin,
             stdout: BufReader::new(stdout),
             stderr_tail,
+            stderr_task,
         });
 
-        let _ = self.call("ping", json!({}), Duration::from_secs(30), None).await?;
+        let ping_timeout = if self.runtime_kind == "python" {
+            Duration::from_secs(120)
+        } else {
+            Duration::from_secs(30)
+        };
+        let _ = self.call("ping", json!({}), ping_timeout, None).await?;
         Ok(())
     }
 
@@ -212,14 +261,23 @@ impl WorkerProcess {
                 .map_err(|_| AppError::Internal(format!("worker RPC call '{method}' timed out")))?
                 .map_err(|e| AppError::Internal(format!("worker stdout read failed: {e}")))?;
             if read_len == 0 {
-                // Allow the stderr reader task a brief moment to flush final lines on crash.
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                let exit_status = tokio::time::timeout(Duration::from_millis(500), tr.child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                if let Some(handle) = tr.stderr_task.take() {
+                    let _ = tokio::time::timeout(Duration::from_millis(300), handle).await;
+                }
+                let exit_desc = format_exit_status(exit_status);
+                let label = self.worker_label();
                 let tail_bytes = tr.stderr_tail.lock().await.clone();
                 let tail_text = String::from_utf8_lossy(&tail_bytes).trim().to_string();
                 let msg = if tail_text.is_empty() {
-                    format!("worker exited unexpectedly during '{method}'")
+                    format!("worker ({label}) exited unexpectedly during '{method}' ({exit_desc})")
                 } else {
-                    format!("worker exited unexpectedly during '{method}': {tail_text}")
+                    format!(
+                        "worker ({label}) exited unexpectedly during '{method}' ({exit_desc}): {tail_text}"
+                    )
                 };
                 return Err(AppError::Internal(msg));
             }

@@ -1053,14 +1053,26 @@ async function parseErrorAndThrow(res: Response, endpoint?: string): Promise<nev
   } catch (err) {
     if (err instanceof MissingModelsError) throw err;
   }
-  recordClientError({
-    source: "api",
-    title: `HTTP ${res.status}`,
-    message: detail,
-    endpoint,
-    status: res.status,
-  });
+  if (!isUserCancelledError(res.status, detail)) {
+    recordClientError({
+      source: "api",
+      title: `HTTP ${res.status}`,
+      message: detail,
+      endpoint,
+      status: res.status,
+    });
+  }
   throw new Error(detail);
+}
+
+function isUserCancelledError(status: number, message: string): boolean {
+  const low = message.trim().toLowerCase();
+  return (
+    status === 499 ||
+    low === "cancelled" ||
+    low.includes("generation cancelled") ||
+    low.includes("transcription cancelled")
+  );
 }
 
 function sleepMs(ms: number): Promise<void> {

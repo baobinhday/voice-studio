@@ -91,9 +91,28 @@ impl NativeWorker for OnnxWorker {
 }
 
 fn main() {
-    let mut worker = OnnxWorker::new();
-    if let Err(err) = run_stdio_worker(&mut worker) {
-        eprintln!("vs-worker-onnx fatal error: {err}");
-        std::process::exit(1);
+    // Windows MSVC defaults to a 1 MiB main-thread stack, which can silently overflow
+    // during ORT Level3 graph optimization; run the worker on an explicit 8 MiB stack.
+    let handle = std::thread::Builder::new()
+        .name("vs-worker-onnx".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let mut worker = OnnxWorker::new();
+            if let Err(err) = run_stdio_worker(&mut worker) {
+                eprintln!("vs-worker-onnx fatal error: {err}");
+                std::process::exit(1);
+            }
+        });
+    match handle {
+        Ok(join) => {
+            if join.join().is_err() {
+                eprintln!("vs-worker-onnx fatal error: worker thread panicked");
+                std::process::exit(1);
+            }
+        }
+        Err(err) => {
+            eprintln!("vs-worker-onnx fatal error: failed to spawn worker thread: {err}");
+            std::process::exit(1);
+        }
     }
 }

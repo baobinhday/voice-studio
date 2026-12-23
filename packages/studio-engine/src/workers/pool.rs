@@ -264,11 +264,21 @@ impl ModelPool {
             .await;
 
         if let Err(err) = load_res {
+            tracing::error!(
+                "Worker load failed for {} (driver={}, runtime={}): {}",
+                req.hf_repo_id,
+                req.driver_id,
+                effective_runtime,
+                err
+            );
             worker.terminate().await;
             if evicted_any {
                 self.publish_status().await;
             }
-            return Err(err);
+            return Err(AppError::Internal(format!(
+                "Failed to load '{}' ({}): {}",
+                req.hf_repo_id, req.driver_id, err
+            )));
         }
 
         let now = Instant::now();

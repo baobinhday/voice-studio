@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import faulthandler
 import gc
 import importlib.util
 import json
@@ -68,7 +69,6 @@ def _configure_hub_kernels_env() -> None:
 
 def _load_adapter_instance(adapter_path: Path) -> Any:
     _configure_hub_kernels_env()
-    _patch_torch_jit_compat()
     spec = importlib.util.spec_from_file_location("voice_studio_user_adapter", adapter_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load adapter module from {adapter_path}")
@@ -255,6 +255,8 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
 def run_worker_loop(adapter_path: Path) -> int:
     """Run the blocking stdin/stdout JSON-RPC 2.0 worker loop."""
     _configure_utf8_stdio()
+    with contextlib.suppress(Exception):
+        faulthandler.enable(file=sys.stderr, all_threads=False)
     _configure_hub_kernels_env()
     with contextlib.redirect_stdout(sys.stderr):
         adapter = _load_adapter_instance(adapter_path)
@@ -275,6 +277,15 @@ def run_worker_loop(adapter_path: Path) -> int:
             _write_response(req_id, result=result)
             if should_exit:
                 return 0
+        except SystemExit as exc:
+            _write_response(
+                req_id,
+                error={
+                    "code": -32000,
+                    "message": f"Worker adapter called sys.exit({exc.code})",
+                    "traceback": traceback.format_exc(),
+                },
+            )
         except Exception as exc:
             _write_response(
                 req_id,
