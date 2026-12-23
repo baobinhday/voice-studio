@@ -16,6 +16,8 @@
     "check:rust": "cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml && node scripts/optimize-target.mjs --mode=dev",
     "check:mcp-bridge": "cargo test --manifest-path packages/mcp-bridge/Cargo.toml && node scripts/optimize-target.mjs --mode=dev",
     "optimize:target": "node scripts/optimize-target.mjs --mode=dev",
+    "optimize:target:release": "node scripts/optimize-target.mjs --mode=release",
+    "optimize:target:slim": "node scripts/optimize-target.mjs --mode=slim",
     "clean:target": "node scripts/optimize-target.mjs --mode=full"
   }
 }

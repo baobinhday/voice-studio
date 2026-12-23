@@ -55,6 +55,7 @@ function parseArgs(argv) {
     skipMcpBuild: false,
     skipStudioEngine: false,
     skipNativeWorkers: false,
+    skipOptimize: false,
     uvBin: null,
     ffmpegBin: null,
     ffprobeBin: null,
@@ -72,6 +73,8 @@ function parseArgs(argv) {
       opts.skipStudioEngine = true;
     } else if (arg === "--skip-native-workers") {
       opts.skipNativeWorkers = true;
+    } else if (arg === "--skip-optimize") {
+      opts.skipOptimize = true;
     } else if (arg === "--uv-bin" && argv[i + 1]) {
       opts.uvBin = argv[i + 1];
       i += 1;
@@ -505,6 +508,17 @@ async function main() {
   await stageUv(opts);
   await stageFfmpegAndFfprobe(opts);
   verifyStagedOutputs(opts.target, opts);
+  if (!opts.skipOptimize) {
+    runOrThrow(
+      process.execPath,
+      [
+        path.join(REPO_ROOT, "scripts/optimize-target.mjs"),
+        "--mode=release",
+        "--only=studio-engine,native-worker",
+      ],
+      REPO_ROOT,
+    );
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

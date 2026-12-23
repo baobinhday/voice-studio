@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 /**
- * Cross-platform Rust target/ disk optimizer.
+ * Cross-platform Rust target/ disk optimizer across all Cargo workspaces.
  * Modes:
  *   --mode=dev     Keep active incremental caches while pruning stale hashed deps/build/incremental.
  *   --mode=release Remove release intermediates (deps, build, incremental, .fingerprint) while keeping bundles & final binaries.
- *   --mode=full    Remove target/ and legacy nested target/ directories completely.
+ *   --mode=slim    Remove all debug/ profiles and release intermediates while keeping final release binaries & bundles.
+ *   --mode=full    Remove selected target/ and legacy nested target/ directories completely.
+ *
+ * Options:
+ *   --only=root,studio-engine,native-worker  Limit optimization to specific Cargo workspaces.
  *
  * Optionally wrap a command:
  *   node scripts/optimize-target.mjs --mode=dev -- npx tauri dev
@@ -17,13 +21,17 @@ import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), "..");
-const ROOT_TARGET = path.join(REPO_ROOT, "target");
+const WORKSPACE_TARGETS = {
+  root: path.join(REPO_ROOT, "target"),
+  "studio-engine": path.join(REPO_ROOT, "packages/studio-engine/target"),
+  "native-worker": path.join(REPO_ROOT, "packages/native-worker/target"),
+};
 const LEGACY_TARGETS = [
   path.join(REPO_ROOT, "apps/desktop/src-tauri/target"),
   path.join(REPO_ROOT, "packages/mcp-bridge/target"),
 ];
 
-const HASHED_NAME_RE = /^(.+)-([0-9a-f]{16})(\.[^.]+)?$/;
+const HASHED_NAME_RE = /^(.+)-([0-9a-f]{16})(?:\..+)?$/;
 
 function getSizeBytes(targetPath) {
   if (!fs.existsSync(targetPath)) return 0;
@@ -103,7 +111,7 @@ function pruneStaleHashedDirs(parentDir, keepCount = 1) {
 }
 
 function pruneIncrementalSessions(incrementalDir) {
-  pruneStaleHashedDirs(incrementalDir, 2);
+  pruneStaleHashedDirs(incrementalDir, 1);
   if (!fs.existsSync(incrementalDir)) return;
   for (const crateDir of fs.readdirSync(incrementalDir, { withFileTypes: true })) {
     if (!crateDir.isDirectory()) continue;
@@ -125,14 +133,16 @@ function pruneIncrementalSessions(incrementalDir) {
   }
 }
 
-function pruneStaleHashedFiles(depsDir, keepCount = 3) {
+function pruneStaleHashedFiles(depsDir, keepHashes = 2) {
   if (!fs.existsSync(depsDir)) return;
   const groups = new Map();
   for (const entry of fs.readdirSync(depsDir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+    const isDsymDir = entry.isDirectory() && entry.name.endsWith(".dSYM");
+    if (!entry.isFile() && !isDsymDir) continue;
     const match = entry.name.match(HASHED_NAME_RE);
     if (!match) continue;
-    const key = `${match[1]}${match[3] ?? ""}`;
+    const prefix = match[1];
+    const hash = match[2];
     const fullPath = path.join(depsDir, entry.name);
     let mtimeMs = 0;
     try {
@@ -140,14 +150,20 @@ function pruneStaleHashedFiles(depsDir, keepCount = 3) {
     } catch {
       continue;
     }
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ fullPath, mtimeMs });
+    if (!groups.has(prefix)) groups.set(prefix, new Map());
+    const buckets = groups.get(prefix);
+    if (!buckets.has(hash)) buckets.set(hash, { newestMtimeMs: mtimeMs, paths: [] });
+    const bucket = buckets.get(hash);
+    if (mtimeMs > bucket.newestMtimeMs) bucket.newestMtimeMs = mtimeMs;
+    bucket.paths.push(fullPath);
   }
 
-  for (const list of groups.values()) {
-    list.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (let i = keepCount; i < list.length; i += 1) {
-      removePathSafe(list[i].fullPath);
+  for (const buckets of groups.values()) {
+    const sorted = [...buckets.values()].sort((a, b) => b.newestMtimeMs - a.newestMtimeMs);
+    for (let i = keepHashes; i < sorted.length; i += 1) {
+      for (const p of sorted[i].paths) {
+        removePathSafe(p);
+      }
     }
   }
 }
@@ -176,8 +192,8 @@ function optimizeDev(rootTarget) {
       }
     }
     pruneIncrementalSessions(path.join(debugDir, "incremental"));
-    pruneStaleHashedFiles(path.join(debugDir, "deps"), 6);
-    pruneStaleHashedDirs(path.join(debugDir, "build"), 6);
+    pruneStaleHashedFiles(path.join(debugDir, "deps"), 2);
+    pruneStaleHashedDirs(path.join(debugDir, "build"), 2);
   }
 }
 
@@ -195,27 +211,43 @@ function optimizeRelease(rootTarget) {
   }
 }
 
-function runOptimize(mode) {
+function optimizeSlim(rootTarget) {
+  for (const debugDir of findProfileDirs(rootTarget, "debug")) {
+    removePathSafe(debugDir);
+  }
+  optimizeRelease(rootTarget);
+}
+
+function runOptimize(mode, onlyTargets) {
+  const selectedNames =
+    onlyTargets && onlyTargets.length > 0 ? onlyTargets : Object.keys(WORKSPACE_TARGETS);
+  const selectedPaths = selectedNames.map((name) => WORKSPACE_TARGETS[name]);
+
   const beforeBytes =
-    getSizeBytes(ROOT_TARGET) +
+    selectedPaths.reduce((sum, p) => sum + getSizeBytes(p), 0) +
     LEGACY_TARGETS.reduce((sum, p) => sum + getSizeBytes(p), 0);
 
   for (const legacy of LEGACY_TARGETS) {
     removePathSafe(legacy);
   }
 
-  if (mode === "full") {
-    removePathSafe(ROOT_TARGET);
-  } else if (mode === "release") {
-    optimizeRelease(ROOT_TARGET);
-  } else {
-    optimizeDev(ROOT_TARGET);
+  for (const targetDir of selectedPaths) {
+    if (!fs.existsSync(targetDir)) continue;
+    if (mode === "full") {
+      removePathSafe(targetDir);
+    } else if (mode === "slim") {
+      optimizeSlim(targetDir);
+    } else if (mode === "release") {
+      optimizeRelease(targetDir);
+    } else {
+      optimizeDev(targetDir);
+    }
   }
 
-  const afterBytes = getSizeBytes(ROOT_TARGET);
+  const afterBytes = selectedPaths.reduce((sum, p) => sum + getSizeBytes(p), 0);
   const freedBytes = Math.max(0, beforeBytes - afterBytes);
   console.log(
-    `[target-opt] mode=${mode} | freed ${formatBytes(freedBytes)} | target size: ${formatBytes(afterBytes)}`,
+    `[target-opt] mode=${mode} targets=${selectedNames.join(",")} | before: ${formatBytes(beforeBytes)} -> after: ${formatBytes(afterBytes)} (freed ${formatBytes(freedBytes)})`,
   );
 }
 
@@ -225,24 +257,40 @@ function parseCli(argv) {
   const cmdArgs = sepIndex === -1 ? [] : argv.slice(sepIndex + 1);
 
   let mode = "dev";
+  let only = null;
   for (const arg of optArgs) {
     if (arg.startsWith("--mode=")) {
       const val = arg.slice("--mode=".length);
-      if (val === "dev" || val === "release" || val === "full") {
+      if (val === "dev" || val === "release" || val === "slim" || val === "full") {
         mode = val;
       } else {
-        console.error(`Unsupported mode: ${val}. Expected dev, release, or full.`);
+        console.error(`Unsupported mode: ${val}. Expected dev, release, slim, or full.`);
         process.exit(2);
       }
+    } else if (arg.startsWith("--only=")) {
+      const raw = arg.slice("--only=".length);
+      const list = raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const name of list) {
+        if (!Object.hasOwn(WORKSPACE_TARGETS, name)) {
+          console.error(
+            `Unknown target '${name}'. Expected one of: ${Object.keys(WORKSPACE_TARGETS).join(", ")}.`,
+          );
+          process.exit(2);
+        }
+      }
+      only = list;
     }
   }
-  return { mode, cmdArgs };
+  return { mode, only, cmdArgs };
 }
 
-const { mode, cmdArgs } = parseCli(process.argv.slice(2));
+const { mode, only, cmdArgs } = parseCli(process.argv.slice(2));
 
 if (cmdArgs.length === 0) {
-  runOptimize(mode);
+  runOptimize(mode, only);
 } else {
   const [cmd, ...rest] = cmdArgs;
   const child = spawn(cmd, rest, {
@@ -257,7 +305,7 @@ if (cmdArgs.length === 0) {
   process.on("SIGTERM", () => forwardSignal("SIGTERM"));
 
   child.on("exit", (code, signal) => {
-    runOptimize(mode);
+    runOptimize(mode, only);
     if (signal) {
       process.exit(1);
     }
