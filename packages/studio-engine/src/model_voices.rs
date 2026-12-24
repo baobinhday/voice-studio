@@ -472,6 +472,7 @@ pub fn is_vietnamese_model_hint(model: &ModelRow) -> bool {
         || driver.contains("supertonic")
         || repo.contains("vixtts")
         || repo.contains("gwen-tts")
+        || repo.contains("g-omnivoice")
         || repo.contains("viet")
 }
 

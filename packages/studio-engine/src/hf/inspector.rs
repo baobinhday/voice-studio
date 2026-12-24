@@ -104,8 +104,13 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "kittenml/kitten-tts-mini-0.8" => Some(("tts", "kokoro", false)),
         "kyutai/pocket-tts-without-voice-cloning" => Some(("tts", "pocket-tts", false)),
         "kyutai/pocket-tts" => Some(("tts", "pocket-tts", true)),
+        "mlx-community/pocket-tts"
+        | "mlx-community/pocket-tts-8bit"
+        | "mlx-community/pocket-tts-4bit" => Some(("tts", "mlx-audio", true)),
         "g-group-ai-lab/gwen-tts-0.6b" => Some(("tts", "qwen3-tts", true)),
-        "splendor1811/omnivoice-vietnamese" => Some(("tts", "omnivoice", true)),
+        "splendor1811/omnivoice-vietnamese" | "g-group-ai-lab/g-omnivoice" => {
+            Some(("tts", "omnivoice", true))
+        }
         "ekam/libra-tts" => Some(("tts", "libra-tts", false)),
         "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
             Some(("tts", "chatterbox", true))
@@ -1333,5 +1338,34 @@ mod tests {
             &hw,
         );
         assert_eq!(d_pocket, "pocket-tts");
+
+        let (d_g_omni, _) = super::select_driver(
+            "g-group-ai-lab/g-omnivoice",
+            &["config.json".to_string(), "model.safetensors".to_string()],
+            &["safetensors".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(d_g_omni, "omnivoice");
+
+        let mac_hw = crate::hardware::HardwareProfile {
+            os: "macos".to_string(),
+            arch: "arm64".to_string(),
+            accelerators: vec!["mps".to_string(), "mlx".to_string(), "cpu".to_string()],
+            preferred_device: "mps".to_string(),
+            preferred_drivers: vec!["mlx-audio".to_string()],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 12 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let (d_pocket_mlx, _) = super::select_driver(
+            "mlx-community/pocket-tts",
+            &["config.json".to_string(), "model.safetensors".to_string()],
+            &["mlx".to_string(), "safetensors".to_string()],
+            &empty_cfg,
+            &mac_hw,
+        );
+        assert_eq!(d_pocket_mlx, "mlx-audio");
     }
 }
