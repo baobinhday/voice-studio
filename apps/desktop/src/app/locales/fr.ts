@@ -1015,4 +1015,38 @@ export const frDict: LocaleDict = {
   errorBoundaryDesc:
     "Cliquez ci-dessous pour envoyer le rapport de diagnostic sur GitHub Issues afin de corriger le problème rapidement.",
   errorBoundaryReload: "Recharger l'app",
+
+  desktopCardTitle: "Bureau et barre de menus",
+  desktopCardSubtitle:
+    "Garde le moteur local, API/MCP et la dictée globale actifs en arrière-plan.",
+  desktopCloseToTrayLabel: "Réduire dans la barre de menus à la fermeture",
+  desktopCloseToTrayDesc:
+    "Fermer la fenêtre détruit la WebView pour libérer ~150–400 Mo de RAM tout en gardant le moteur actif.",
+  desktopStartMinimizedLabel: "Démarrer réduit dans la barre de menus",
+  desktopStartMinimizedDesc:
+    "Lance l'application directement dans la barre de menus sans ouvrir la fenêtre principale.",
+  desktopLaunchAtLoginLabel: "Lancer à l'ouverture de session",
+  desktopLaunchAtLoginDesc:
+    "Démarre automatiquement Voice Studio Pro Max à la connexion.",
+
+  traySectionResources: "Ressources",
+  trayEngineRamLabel: "RAM moteur",
+  trayIdleLabel: "Déchargement",
+  traySectionModels: "Modèles chargés",
+  trayNoModelsLoaded: "Aucun modèle chargé en mémoire.",
+  traySectionStats: "File et statistiques",
+  trayStatModels: "Modèles",
+  trayStatGenerations: "Générations",
+  trayStatJobs: "En cours",
+  traySectionStorage: "Stockage",
+  trayOpenOutputs: "Sorties",
+  trayDiskFreeLabel: "Disque libre",
+  trayDictationLabel: "Dictée",
+  trayDictationIdle: "Prêt",
+  trayDictationRecording: "Enregistrement...",
+  trayDictationTranscribing: "Transcription...",
+  trayDictationStart: "Démarrer",
+  trayDictationStop: "Arrêter",
+  trayOpenStudio: "Ouvrir Studio",
+  trayQuit: "Quitter",
 };

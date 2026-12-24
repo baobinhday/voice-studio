@@ -1032,4 +1032,38 @@ export const viDict: LocaleDict = {
   errorBoundaryDesc:
     "Bấm nút bên dưới để gửi báo cáo lỗi kèm thông tin máy lên GitHub Issues giúp khắc phục nhanh nhất.",
   errorBoundaryReload: "Tải lại ứng dụng",
+
+  desktopCardTitle: "Desktop & Thanh menu",
+  desktopCardSubtitle:
+    "Giữ Engine, API/MCP và Đọc chính tả toàn cục hoạt động gọn nhẹ trong nền.",
+  desktopCloseToTrayLabel: "Thu xuống Menubar khi đóng cửa sổ",
+  desktopCloseToTrayDesc:
+    "Đóng cửa sổ sẽ hủy giao diện WebView để giải phóng ~150–400 MB RAM nhưng vẫn giữ Engine chạy nền.",
+  desktopStartMinimizedLabel: "Khởi động ẩn ở Menubar",
+  desktopStartMinimizedDesc:
+    "Mở ứng dụng trực tiếp trên thanh menu mà không bật cửa sổ Studio chính.",
+  desktopLaunchAtLoginLabel: "Tự khởi động cùng hệ thống",
+  desktopLaunchAtLoginDesc:
+    "Tự động chạy Voice Studio Pro Max khi bạn đăng nhập máy tính.",
+
+  traySectionResources: "Tài nguyên",
+  trayEngineRamLabel: "RAM Engine",
+  trayIdleLabel: "Tự gỡ sau",
+  traySectionModels: "Model đang nạp",
+  trayNoModelsLoaded: "Chưa có model nào nạp trong RAM.",
+  traySectionStats: "Hàng đợi & Thống kê",
+  trayStatModels: "Model đã cài",
+  trayStatGenerations: "Lượt tạo",
+  trayStatJobs: "Đang chạy",
+  traySectionStorage: "Dung lượng",
+  trayOpenOutputs: "Mở Outputs",
+  trayDiskFreeLabel: "Ổ trống",
+  trayDictationLabel: "Đọc chính tả",
+  trayDictationIdle: "Sẵn sàng",
+  trayDictationRecording: "Đang ghi âm...",
+  trayDictationTranscribing: "Đang chuyển chữ...",
+  trayDictationStart: "Bật",
+  trayDictationStop: "Dừng",
+  trayOpenStudio: "Mở Studio",
+  trayQuit: "Thoát",
 };

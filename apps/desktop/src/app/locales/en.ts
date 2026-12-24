@@ -1017,6 +1017,40 @@ export const enDict = {
   errorBoundaryDesc:
     "Click below to send the diagnostic report directly to GitHub Issues so we can fix it quickly.",
   errorBoundaryReload: "Reload app",
+
+  desktopCardTitle: "Desktop & Menubar",
+  desktopCardSubtitle:
+    "Keep the local engine, API/MCP, and global dictation running cleanly in the background.",
+  desktopCloseToTrayLabel: "Minimize to Menubar on close",
+  desktopCloseToTrayDesc:
+    "Closing the window destroys the UI WebView to free ~150–400 MB RAM while keeping the engine running in the background.",
+  desktopStartMinimizedLabel: "Start minimized to Menubar",
+  desktopStartMinimizedDesc:
+    "Launch directly into the Menubar icon without opening the main Studio window.",
+  desktopLaunchAtLoginLabel: "Launch at login",
+  desktopLaunchAtLoginDesc:
+    "Automatically start Voice Studio Pro Max when you sign in to your computer.",
+
+  traySectionResources: "Resources",
+  trayEngineRamLabel: "Engine RAM",
+  trayIdleLabel: "Idle unload",
+  traySectionModels: "Loaded Models",
+  trayNoModelsLoaded: "No models currently loaded in memory.",
+  traySectionStats: "Queue & Activity",
+  trayStatModels: "Models",
+  trayStatGenerations: "Generations",
+  trayStatJobs: "Active jobs",
+  traySectionStorage: "Storage",
+  trayOpenOutputs: "Outputs",
+  trayDiskFreeLabel: "Free disk",
+  trayDictationLabel: "Dictation",
+  trayDictationIdle: "Ready",
+  trayDictationRecording: "Recording...",
+  trayDictationTranscribing: "Transcribing...",
+  trayDictationStart: "Start",
+  trayDictationStop: "Stop",
+  trayOpenStudio: "Open Studio",
+  trayQuit: "Quit",
 } as const;
 
 export type DictKey = keyof typeof enDict;

@@ -8,10 +8,12 @@ import {
   Label,
   ListBox,
   Select,
+  Switch,
   Tabs,
   toast,
 } from "@heroui/react";
 import {
+  AppWindow,
   Cpu,
   FolderOpen,
   HardDrive,
@@ -32,11 +34,14 @@ import { type ThemeMode, useThemeStore } from "../../app/theme";
 import { LocaleFlag } from "../../components/LocaleFlag";
 import {
   apiFetch,
+  type DesktopPrefs,
   formatBytes,
+  getDesktopPrefs,
   isTauriRuntime,
   restartDesktopEngine,
   type SystemStatus,
   tauriInvoke,
+  updateDesktopPrefs,
   useEngineUrlStore,
 } from "../../lib/api";
 
@@ -95,6 +100,31 @@ export function SettingsPage() {
     queryKey: ["system-status"],
     queryFn: () => apiFetch<SystemStatus>("/api/v1/system/status"),
   });
+  const desktopPrefsQuery = useQuery({
+    queryKey: ["desktop-prefs"],
+    queryFn: getDesktopPrefs,
+    enabled: isTauriRuntime(),
+  });
+
+  const updateDesktopPrefsMut = useMutation({
+    mutationFn: (next: DesktopPrefs) => updateDesktopPrefs(next),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["desktop-prefs"], saved);
+      toast.success(t("toastSettingsSaved"));
+    },
+    onError: (err: Error) => {
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const handleToggleDesktopPref = (key: keyof DesktopPrefs, value: boolean) => {
+    const current: DesktopPrefs = desktopPrefsQuery.data ?? {
+      close_to_tray: true,
+      start_minimized: false,
+      launch_at_login: false,
+    };
+    updateDesktopPrefsMut.mutate({ ...current, [key]: value });
+  };
 
   useEffect(() => {
     if (settingsQuery.data) {
@@ -454,6 +484,69 @@ export function SettingsPage() {
               </div>
             </Card.Content>
           </Card>
+
+          {isTauriRuntime() && (
+            <Card>
+              <Card.Header className="flex-row items-start gap-2.5">
+                <AppWindow className="mt-0.5 h-5 w-5 text-accent" />
+                <div>
+                  <Card.Title>{t("desktopCardTitle")}</Card.Title>
+                  <Card.Description>{t("desktopCardSubtitle")}</Card.Description>
+                </div>
+              </Card.Header>
+
+              <Card.Content className="space-y-4">
+                <Switch
+                  isSelected={desktopPrefsQuery.data?.close_to_tray ?? true}
+                  isDisabled={updateDesktopPrefsMut.isPending}
+                  onChange={(checked) => handleToggleDesktopPref("close_to_tray", checked)}
+                  className="flex w-full items-start justify-between gap-4"
+                >
+                  <Switch.Content className="min-w-0">
+                    <Label>{t("desktopCloseToTrayLabel")}</Label>
+                    <p className="text-xs text-muted">{t("desktopCloseToTrayDesc")}</p>
+                  </Switch.Content>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                </Switch>
+
+                <div className="border-t border-separator pt-4">
+                  <Switch
+                    isSelected={desktopPrefsQuery.data?.start_minimized ?? false}
+                    isDisabled={updateDesktopPrefsMut.isPending}
+                    onChange={(checked) => handleToggleDesktopPref("start_minimized", checked)}
+                    className="flex w-full items-start justify-between gap-4"
+                  >
+                    <Switch.Content className="min-w-0">
+                      <Label>{t("desktopStartMinimizedLabel")}</Label>
+                      <p className="text-xs text-muted">{t("desktopStartMinimizedDesc")}</p>
+                    </Switch.Content>
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch>
+                </div>
+
+                <div className="border-t border-separator pt-4">
+                  <Switch
+                    isSelected={desktopPrefsQuery.data?.launch_at_login ?? false}
+                    isDisabled={updateDesktopPrefsMut.isPending}
+                    onChange={(checked) => handleToggleDesktopPref("launch_at_login", checked)}
+                    className="flex w-full items-start justify-between gap-4"
+                  >
+                    <Switch.Content className="min-w-0">
+                      <Label>{t("desktopLaunchAtLoginLabel")}</Label>
+                      <p className="text-xs text-muted">{t("desktopLaunchAtLoginDesc")}</p>
+                    </Switch.Content>
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch>
+                </div>
+              </Card.Content>
+            </Card>
+          )}
         </Tabs.Panel>
 
         {/* Tab 2: Storage (Disk Usage, Cleanup, HF_HOME & Token) */}

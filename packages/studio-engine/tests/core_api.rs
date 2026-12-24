@@ -118,6 +118,8 @@ async fn health_system_status_and_storage_routes_match_contract() {
     assert!(s_json["memory"]["app_rss_bytes"].as_u64().unwrap() > 0);
     assert!(s_json["pool"]["slots"].is_object());
     assert!(s_json["hardware"]["accelerators"].is_array());
+    assert!(s_json["stats"]["installed_models_count"].is_i64());
+    assert!(s_json["stats"]["total_generations"].is_i64());
 
     let storage = app
         .oneshot(
