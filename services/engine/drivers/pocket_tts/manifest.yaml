@@ -1,6 +1,6 @@
 id: pocket-tts
 name: Kyutai Pocket TTS (100M CPU Fast)
-version: "1.0.0"
+version: "1.0.1"
 task: tts
 runtime: python
 python: "3.12"
@@ -17,6 +17,7 @@ hardware:
 dependencies:
   common:
     - "pocket-tts"
+    - "tokenizers>=0.21,<1"
     - "soundfile"
     - "numpy"
 hf_match:
