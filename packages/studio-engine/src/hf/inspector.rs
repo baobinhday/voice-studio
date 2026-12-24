@@ -97,7 +97,15 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
         | "sahilmahendrakar/paradee-8m-v1.3"
         | "sahilmahendrakar/paradee-8m-v1.2"
         | "sahilmahendrakar/paradee-8m-v1.1"
-        | "sahilmahendrakar/paradee-8m-v1.0" => Some(("tts", "kokoro", false)),
+        | "sahilmahendrakar/paradee-8m-v1.0"
+        | "kittenml/kitten-tts-nano-0.8-int8"
+        | "kittenml/kitten-tts-nano-0.8-fp32"
+        | "kittenml/kitten-tts-micro-0.8"
+        | "kittenml/kitten-tts-mini-0.8" => Some(("tts", "kokoro", false)),
+        "kyutai/pocket-tts-without-voice-cloning" => Some(("tts", "pocket-tts", false)),
+        "kyutai/pocket-tts" => Some(("tts", "pocket-tts", true)),
+        "g-group-ai-lab/gwen-tts-0.6b" => Some(("tts", "qwen3-tts", true)),
+        "splendor1811/omnivoice-vietnamese" => Some(("tts", "omnivoice", true)),
         "ekam/libra-tts" => Some(("tts", "libra-tts", false)),
         "resembleai/chatterbox" | "resembleai/chatterbox-turbo" => {
             Some(("tts", "chatterbox", true))
@@ -357,7 +365,8 @@ pub fn classify_task(
         return "tts".to_string();
     }
     if [
-        "tts", "xtts", "voice", "kokoro", "paradee", "libra-tts", "chatterbox", "speech", "voxcpm", "omnivoice",
+        "tts", "xtts", "voice", "kokoro", "paradee", "kitten-tts", "kittentts", "pocket-tts",
+        "gwen-tts", "libra-tts", "chatterbox", "speech", "voxcpm", "omnivoice",
         "f5-tts", "fish-speech", "openaudio", "cosyvoice", "luxtts", "supertonic", "audio8",
         "s2-pro", "drama-3", "orpheus", "dia-1.6b", "dia2-", "moss-tts", "vibevoice-realtime",
     ]
@@ -473,7 +482,9 @@ pub fn select_driver(
         || has_ggml_whisper
     {
         push_front(&mut candidates, "faster-whisper");
-    } else if (lowered_repo.contains("qwen3-tts") || model_type == "qwen3_tts")
+    } else if (lowered_repo.contains("qwen3-tts")
+        || lowered_repo.contains("gwen-tts")
+        || model_type == "qwen3_tts")
         && !is_mlx
         && !is_gguf_only
         && !is_onnx_only
@@ -507,11 +518,15 @@ pub fn select_driver(
         push_front(&mut candidates, "libra-tts");
     } else if (lowered_repo.contains("kokoro")
         || lowered_repo.contains("paradee")
+        || lowered_repo.contains("kitten-tts")
+        || lowered_repo.contains("kittentts")
         || model_type == "paradee")
         && !is_mlx
         && !is_gguf_only
     {
         push_front(&mut candidates, "kokoro");
+    } else if lowered_repo.contains("pocket-tts") && !is_mlx && !is_gguf_only && !is_onnx_only {
+        push_front(&mut candidates, "pocket-tts");
     } else if lowered_repo.contains("f5-tts") && !is_mlx && !is_gguf_only && !is_onnx_only {
         push_front(&mut candidates, "f5-tts");
     } else if (lowered_repo.contains("audio8") || model_type == "arktts")
@@ -1266,5 +1281,57 @@ mod tests {
             reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
         );
         assert_eq!(super::parse_retry_after_secs(&headers), None);
+    }
+
+    #[test]
+    fn select_driver_routes_new_tts_families_accurately() {
+        let hw = crate::hardware::HardwareProfile {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cpu".to_string()],
+            preferred_device: "cpu".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 12 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let empty_cfg = serde_json::json!({});
+
+        let (d_kitten, _) = super::select_driver(
+            "KittenML/kitten-tts-nano-0.8-int8",
+            &["kitten_tts_nano_v0_8.onnx".to_string(), "voices.npz".to_string()],
+            &["onnx".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(d_kitten, "kokoro");
+
+        let (d_gwen, _) = super::select_driver(
+            "g-group-ai-lab/gwen-tts-0.6B",
+            &["config.json".to_string(), "model.safetensors".to_string()],
+            &["safetensors".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(d_gwen, "qwen3-tts");
+
+        let (d_omni_vi, _) = super::select_driver(
+            "splendor1811/omnivoice-vietnamese",
+            &["config.json".to_string(), "model.safetensors".to_string()],
+            &["safetensors".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(d_omni_vi, "omnivoice");
+
+        let (d_pocket, _) = super::select_driver(
+            "kyutai/pocket-tts-without-voice-cloning",
+            &["languages/english/model.safetensors".to_string()],
+            &["safetensors".to_string()],
+            &empty_cfg,
+            &hw,
+        );
+        assert_eq!(d_pocket, "pocket-tts");
     }
 }

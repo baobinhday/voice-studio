@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
+use flate2::read::DeflateDecoder;
 use native_worker_rpc::WorkerError;
 
 const NPY_MAGIC: &[u8; 6] = b"\x93NUMPY";
@@ -245,6 +247,15 @@ fn read_u32_le(bytes: &[u8], off: usize) -> Result<u32, WorkerError> {
 
 /// Read all uncompressed (`STORED`, method 0) entries from a `.npz` ZIP archive.
 pub fn read_npz_stored(path: &Path) -> Result<HashMap<String, Vec<u8>>, WorkerError> {
+    read_npz_inner(path, false)
+}
+
+/// Read both `STORED` (method 0) and `DEFLATE` (method 8) entries from a `.npz` ZIP archive.
+pub fn read_npz(path: &Path) -> Result<HashMap<String, Vec<u8>>, WorkerError> {
+    read_npz_inner(path, true)
+}
+
+fn read_npz_inner(path: &Path, allow_deflate: bool) -> Result<HashMap<String, Vec<u8>>, WorkerError> {
     let bytes = fs::read(path).map_err(|e| {
         WorkerError::Runtime(format!("failed to read npz {}: {e}", path.display()))
     })?;
@@ -294,12 +305,6 @@ pub fn read_npz_stored(path: &Path) -> Result<HashMap<String, Vec<u8>>, WorkerEr
         .to_string();
         cursor = name_end + extra_len + comment_len;
 
-        if method != 0 {
-            return Err(WorkerError::Runtime(format!(
-                "compressed npz entry '{name}' (method {method}) is not supported in {}",
-                path.display()
-            )));
-        }
         if read_u32_le(&bytes, lfh_offset)? != ZIP_LFH_SIG {
             return Err(WorkerError::Runtime(format!(
                 "invalid zip local file header for '{name}' in {}",
@@ -309,13 +314,50 @@ pub fn read_npz_stored(path: &Path) -> Result<HashMap<String, Vec<u8>>, WorkerEr
         let lfh_name_len = usize::from(read_u16_le(&bytes, lfh_offset + 26)?);
         let lfh_extra_len = usize::from(read_u16_le(&bytes, lfh_offset + 28)?);
         let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
-        let data_end = data_start
-            .checked_add(uncomp_size.max(comp_size))
-            .ok_or_else(|| WorkerError::Runtime("zip entry overflows usize".into()))?;
-        let data = bytes.get(data_start..data_end).ok_or_else(|| {
-            WorkerError::Runtime(format!("truncated zip entry '{name}' in {}", path.display()))
-        })?;
-        entries.insert(name, data.to_vec());
+
+        let payload = match method {
+            0 => {
+                let data_end = data_start
+                    .checked_add(uncomp_size.max(comp_size))
+                    .ok_or_else(|| WorkerError::Runtime("zip entry overflows usize".into()))?;
+                bytes
+                    .get(data_start..data_end)
+                    .ok_or_else(|| {
+                        WorkerError::Runtime(format!(
+                            "truncated zip entry '{name}' in {}",
+                            path.display()
+                        ))
+                    })?
+                    .to_vec()
+            }
+            8 if allow_deflate => {
+                let data_end = data_start
+                    .checked_add(comp_size)
+                    .ok_or_else(|| WorkerError::Runtime("zip entry overflows usize".into()))?;
+                let compressed = bytes.get(data_start..data_end).ok_or_else(|| {
+                    WorkerError::Runtime(format!(
+                        "truncated deflated zip entry '{name}' in {}",
+                        path.display()
+                    ))
+                })?;
+                let mut decoder = DeflateDecoder::new(compressed);
+                let mut out = Vec::with_capacity(uncomp_size);
+                decoder.read_to_end(&mut out).map_err(|e| {
+                    WorkerError::Runtime(format!(
+                        "failed to deflate npz entry '{name}' in {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                out
+            }
+            other => {
+                return Err(WorkerError::Runtime(format!(
+                    "compressed npz entry '{name}' (method {other}) is not supported in {}",
+                    path.display()
+                )));
+            }
+        };
+        entries.insert(name, payload);
     }
     Ok(entries)
 }
@@ -495,5 +537,68 @@ mod tests {
         let entries = read_npz_stored(&tmp).unwrap();
         let _ = fs::remove_file(&tmp);
         assert_eq!(entries.get("a.npy").map(Vec::as_slice), Some(b"hello".as_slice()));
+    }
+
+    #[test]
+    fn reads_deflate_compressed_npz_archive() {
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+        use std::io::Write;
+
+        let name = b"expr.npy";
+        let payload = b"kitten-tts-deflate-payload-1234567890-1234567890";
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut zip = Vec::new();
+        let lfh_off = zip.len() as u32;
+        zip.extend_from_slice(&ZIP_LFH_SIG.to_le_bytes());
+        zip.extend_from_slice(&20_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&8_u16.to_le_bytes()); // deflate
+        zip.extend_from_slice(&0_u32.to_le_bytes());
+        zip.extend_from_slice(&0_u32.to_le_bytes());
+        zip.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(name);
+        zip.extend_from_slice(&compressed);
+
+        let cd_off = zip.len() as u32;
+        zip.extend_from_slice(&ZIP_CDH_SIG.to_le_bytes());
+        zip.extend_from_slice(&20_u16.to_le_bytes());
+        zip.extend_from_slice(&20_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&8_u16.to_le_bytes()); // deflate
+        zip.extend_from_slice(&0_u32.to_le_bytes());
+        zip.extend_from_slice(&0_u32.to_le_bytes());
+        zip.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u32.to_le_bytes());
+        zip.extend_from_slice(&lfh_off.to_le_bytes());
+        zip.extend_from_slice(name);
+        let cd_size = (zip.len() as u32) - cd_off;
+
+        zip.extend_from_slice(&ZIP_EOCD_SIG.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(&1_u16.to_le_bytes());
+        zip.extend_from_slice(&1_u16.to_le_bytes());
+        zip.extend_from_slice(&cd_size.to_le_bytes());
+        zip.extend_from_slice(&cd_off.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+
+        let tmp = std::env::temp_dir().join(format!("vs_npz_deflate_{}.npz", std::process::id()));
+        fs::write(&tmp, &zip).unwrap();
+        let entries = read_npz(&tmp).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(entries.get("expr.npy").map(Vec::as_slice), Some(payload.as_slice()));
     }
 }

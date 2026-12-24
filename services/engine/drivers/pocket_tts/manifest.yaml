@@ -1,0 +1,23 @@
+id: pocket-tts
+name: Kyutai Pocket TTS (100M CPU Fast)
+version: "1.0.0"
+task: tts
+runtime: python
+python: "3.12"
+capabilities:
+  voice_cloning: true
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cpu"]
+  linux: ["cpu"]
+dependencies:
+  common:
+    - "pocket-tts"
+    - "soundfile"
+    - "numpy"
+hf_match:
+  repo_patterns: ["kyutai/pocket-tts*", "*pocket-tts*"]

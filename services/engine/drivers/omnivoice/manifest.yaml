@@ -22,4 +22,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["k2-fsa/OmniVoice*", "*OmniVoice*"]
+  repo_patterns: ["k2-fsa/OmniVoice*", "*OmniVoice*", "splendor1811/omnivoice*"]

@@ -38,6 +38,7 @@ const AUTO_ANCHOR_EXCLUDED_DRIVERS: &[&str] = &[
     "coqui-tts",
     "chatterbox",
     "libra-tts",
+    "pocket-tts",
 ];
 
 fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {

@@ -340,6 +340,27 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         github_url: Some("https://github.com/k2-fsa/OmniVoice"),
     },
     CatalogModelEntry {
+        repo_id: "splendor1811/omnivoice-vietnamese",
+        name: "OmniVoice 0.6B · Vietnamese",
+        task_type: "tts",
+        recommended_driver: "omnivoice",
+        summary_vi: "Bản fine-tune tiếng Việt đa vùng miền (~1.000 giờ audio) từ OmniVoice, hỗ trợ nhân bản giọng zero-shot & thiết kế giọng nói (Apache-2.0).",
+        summary_en: "Vietnamese multi-region fine-tune (~1,000h audio) of OmniVoice with zero-shot cloning and voice design (Apache-2.0).",
+        languages: &["VI"],
+        capabilities: &["voice_cloning", "voice_design"],
+        estimated_disk_bytes: 3_116 * MIB,
+        estimated_ram_bytes: 2_662 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "vietnamese"],
+        aliases: &[],
+        github_url: Some("https://huggingface.co/splendor1811/omnivoice-vietnamese"),
+    },
+    CatalogModelEntry {
         repo_id: "mlx-community/VoxCPM2-4bit",
         name: "VoxCPM2 2B · MLX 4-bit",
         task_type: "tts",
@@ -422,6 +443,69 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         tags: &["text-to-speech", "onnx", "paradee"],
         aliases: &[],
         github_url: Some("https://github.com/sahilmahendrakar/paradee"),
+    },
+    CatalogModelEntry {
+        repo_id: "KittenML/kitten-tts-nano-0.8-int8",
+        name: "KittenTTS Nano 15M · ONNX",
+        task_type: "tts",
+        recommended_driver: "kokoro",
+        summary_vi: "Siêu nhẹ 15M (~25 MB, Apache-2.0) chạy thuần Rust ONNX cực nhanh trên CPU với 8 giọng tiếng Anh biểu cảm (Bella..Leo).",
+        summary_en: "Ultra-tiny 15M (~25 MB, Apache-2.0) model running natively via Rust ONNX on CPU with 8 expressive English voices (Bella..Leo).",
+        languages: &["EN"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 25 * MIB,
+        estimated_ram_bytes: 180 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["config.json", "kitten_tts_nano_v0_8.onnx", "voices.npz", "README.md", "LICENSE"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx", "kittentts"],
+        aliases: &[],
+        github_url: Some("https://github.com/KittenML/KittenTTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "KittenML/kitten-tts-mini-0.8",
+        name: "KittenTTS Mini 80M · ONNX",
+        task_type: "tts",
+        recommended_driver: "kokoro",
+        summary_vi: "Bản 80M (~80 MB, Apache-2.0) chất lượng cao hơn Nano, chạy thuần Rust ONNX mượt trên CPU với 8 giọng tiếng Anh (Bella..Leo).",
+        summary_en: "Higher-fidelity 80M (~80 MB, Apache-2.0) variant running natively via Rust ONNX on CPU with 8 English voices (Bella..Leo).",
+        languages: &["EN"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 80 * MIB,
+        estimated_ram_bytes: 320 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["config.json", "kitten_tts_mini_v0_8.onnx", "voices.npz", "README.md", "LICENSE"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "onnx", "kittentts"],
+        aliases: &[],
+        github_url: Some("https://github.com/KittenML/KittenTTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "kyutai/pocket-tts-without-voice-cloning",
+        name: "Kyutai Pocket TTS 100M",
+        task_type: "tts",
+        recommended_driver: "pocket-tts",
+        summary_vi: "Siêu nhẹ ~100M chạy nhanh hơn thời gian thực ngay trên CPU (CC-BY-4.0), không cần GPU hay token, gồm 8 giọng tiếng Anh & 6 giọng EU.",
+        summary_en: "Lightweight ~100M CPU-fast TTS (CC-BY-4.0) running faster than real-time without GPU or token, with 8 English & 6 EU preset voices.",
+        languages: &["EN", "FR", "DE", "ES", "IT", "PT", "NL"],
+        capabilities: &["preset_voices", "fast"],
+        estimated_disk_bytes: 235 * MIB,
+        estimated_ram_bytes: 550 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &["languages/english/*", "README.md", "LICENSE"],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "cpu-fast"],
+        aliases: &[],
+        github_url: Some("https://github.com/kyutai-labs/pocket-tts"),
     },
     CatalogModelEntry {
         repo_id: "Ekam/Libra-TTS",
@@ -692,6 +776,27 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         tags: &["text-to-speech"],
         aliases: &[],
         github_url: Some("https://github.com/QwenLM/Qwen3-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: "g-group-ai-lab/gwen-tts-0.6B",
+        name: "Gwen-TTS 0.6B · Vietnamese",
+        task_type: "tts",
+        recommended_driver: "qwen3-tts",
+        summary_vi: "Fine-tune tiếng Việt (~1.000 giờ audio, MIT) từ Qwen3-TTS 0.6B, nhân bản giọng zero-shot cực tự nhiên. Cần giọng mẫu (.wav).",
+        summary_en: "Vietnamese fine-tune (~1,000h audio, MIT) of Qwen3-TTS 0.6B with natural zero-shot voice cloning. Requires a reference voice clip.",
+        languages: &["VI"],
+        capabilities: &["voice_cloning"],
+        estimated_disk_bytes: 1_800 * MIB,
+        estimated_ram_bytes: 2_600 * MIB,
+        featured: true,
+        requires_tasks: &[],
+        allow_patterns: &[],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "vietnamese", "qwen3-tts"],
+        aliases: &[],
+        github_url: Some("https://huggingface.co/g-group-ai-lab/gwen-tts-0.6B"),
     },
     CatalogModelEntry {
         repo_id: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
@@ -1831,7 +1936,13 @@ pub fn detect_native_runtime_hint(
     let repo = repo_id.to_ascii_lowercase();
     let driver = driver_id.to_ascii_lowercase();
     let has_tag = |needle: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(needle));
-    if driver == "kokoro" && (repo.contains("onnx") || repo.contains("paradee") || has_tag("onnx")) {
+    if driver == "kokoro"
+        && (repo.contains("onnx")
+            || repo.contains("paradee")
+            || repo.contains("kitten-tts")
+            || repo.contains("kittentts")
+            || has_tag("onnx"))
+    {
         Some("onnx")
     } else if driver == "zerotts" || driver == "supertonic" {
         Some("onnx")
@@ -1864,11 +1975,19 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
         ("supertonic", "Supertonic")
     } else if repo.contains("zerotts") || driver.contains("zerotts") {
         ("zerotts", "ZeroTTS")
+    } else if repo.contains("kitten-tts") || repo.contains("kittentts") {
+        ("kittentts", "KittenTTS")
+    } else if repo.contains("pocket-tts") || driver == "pocket-tts" {
+        ("pocket-tts", "Pocket TTS")
     } else if repo.contains("kokoro") || repo.contains("paradee") || driver.contains("kokoro") {
         ("kokoro", "Kokoro")
     } else if repo.contains("chatterbox") || driver.contains("chatterbox") {
         ("chatterbox", "Chatterbox")
-    } else if repo.contains("qwen3-tts") || repo.contains("qwen3_tts") || driver.contains("qwen3") {
+    } else if repo.contains("qwen3-tts")
+        || repo.contains("qwen3_tts")
+        || repo.contains("gwen-tts")
+        || driver.contains("qwen3")
+    {
         ("qwen3-tts", "Qwen3-TTS")
     } else if driver == "dia"
         || driver == "dia2"

@@ -9,6 +9,7 @@ name = "vs-worker-onnx"
 path = "src/main.rs"
 
 [dependencies]
+flate2 = "1.1.11"
 native-worker-g2p = { path = "../../crates/native-worker-g2p" }
 native-worker-rpc = { path = "../../crates/native-worker-rpc" }
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }

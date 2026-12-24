@@ -120,10 +120,11 @@ fn model_requires_reference_audio(
     {
         return true;
     }
-    if repo_low.contains("qwen3-tts")
+    if (repo_low.contains("qwen3-tts")
         && repo_low.contains("-base")
         && !repo_low.contains("customvoice")
-        && !repo_low.contains("voicedesign")
+        && !repo_low.contains("voicedesign"))
+        || repo_low.contains("gwen-tts")
     {
         return true;
     }
@@ -1087,6 +1088,11 @@ mod tests {
         assert!(model_requires_reference_audio("YatharthS/LuxTTS", "luxtts", true));
         assert!(model_requires_reference_audio(
             "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            "qwen3-tts",
+            false
+        ));
+        assert!(model_requires_reference_audio(
+            "g-group-ai-lab/gwen-tts-0.6B",
             "qwen3-tts",
             false
         ));

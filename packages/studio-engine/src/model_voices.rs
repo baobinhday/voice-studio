@@ -471,6 +471,7 @@ pub fn is_vietnamese_model_hint(model: &ModelRow) -> bool {
         || repo.contains("supertonic")
         || driver.contains("supertonic")
         || repo.contains("vixtts")
+        || repo.contains("gwen-tts")
         || repo.contains("viet")
 }
 
@@ -591,6 +592,8 @@ pub async fn discover_model_voices(
         let is_orpheus = driver.contains("orpheus") || repo.contains("orpheus");
         let is_vibevoice = driver == "vibevoice-tts" || repo.contains("vibevoice-realtime");
         let is_libra = driver == "libra-tts" || repo.contains("libra-tts");
+        let is_pocket = driver == "pocket-tts" || repo.contains("pocket-tts");
+        let is_kittentts = repo.contains("kitten-tts") || repo.contains("kittentts");
         let is_coqui = driver.contains("coqui") || repo.contains("xtts");
         let is_kokoro =
             driver.contains("kokoro") || repo.contains("kokoro") || repo.contains("paradee");
@@ -615,6 +618,12 @@ pub async fn discover_model_voices(
         } else if is_libra {
             source = "builtin";
             raw_voices = find_libra_voices(model);
+        } else if is_pocket {
+            source = "builtin";
+            raw_voices = find_pocket_tts_voices();
+        } else if is_kittentts {
+            source = "builtin";
+            raw_voices = find_kittentts_voices(model);
         } else if is_coqui && let Some(v) = non_empty(find_coqui_xtts_voices(model, settings)) {
             source = "builtin";
             raw_voices = v;
@@ -1637,6 +1646,101 @@ fn find_supertonic_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         .collect()
 }
 
+fn find_kittentts_voices(model: &ModelRow) -> Vec<Value> {
+    const DEFAULTS: &[(&str, &str, &str)] = &[
+        ("Bella", "female", "Warm, expressive US English female voice."),
+        ("Jasper", "male", "Casual, confident US English male voice."),
+        ("Luna", "female", "Clear, bright US English female voice."),
+        ("Bruno", "male", "Deep, steady US English male voice."),
+        ("Rosie", "female", "Gentle, friendly US English female voice."),
+        ("Hugo", "male", "Balanced, articulate US English male voice."),
+        ("Kiki", "female", "Lively, youthful US English female voice."),
+        ("Leo", "male", "Natural, conversational US English male voice."),
+    ];
+    let config_path = Path::new(&model.local_path).join("config.json");
+    if let Ok(raw) = fs::read_to_string(config_path)
+        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+        && let Some(aliases) = parsed.get("voice_aliases").and_then(Value::as_object)
+        && !aliases.is_empty()
+    {
+        let mut names: Vec<String> = Vec::new();
+        for &(def_name, _, _) in DEFAULTS {
+            if aliases.contains_key(def_name) {
+                names.push(def_name.to_string());
+            }
+        }
+        for k in aliases.keys() {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(k)) {
+                names.push(k.clone());
+            }
+        }
+        let has_bella = names.iter().any(|n| n == "Bella");
+        return names
+            .into_iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let meta = DEFAULTS
+                    .iter()
+                    .find(|(d, _, _)| d.eq_ignore_ascii_case(&name));
+                json!({
+                    "id": name,
+                    "name": name,
+                    "gender": meta.map_or("", |m| m.1),
+                    "language": "en",
+                    "description": meta.map_or("KittenTTS English voice.", |m| m.2),
+                    "is_default": if has_bella { name == "Bella" } else { idx == 0 },
+                })
+            })
+            .collect();
+    }
+    DEFAULTS
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, gender, desc))| {
+            json!({
+                "id": name,
+                "name": name,
+                "gender": gender,
+                "language": "en",
+                "description": desc,
+                "is_default": idx == 0,
+            })
+        })
+        .collect()
+}
+
+fn find_pocket_tts_voices() -> Vec<Value> {
+    const PRESETS: &[(&str, &str, &str, &str, &str, bool)] = &[
+        ("alba", "Alba", "female", "en", "Casual, natural English female voice.", true),
+        ("marius", "Marius", "male", "en", "Expressive English male voice.", false),
+        ("javert", "Javert", "male", "en", "Rich, articulate English male voice.", false),
+        ("jean", "Jean", "male", "en", "Relaxed English male voice.", false),
+        ("fantine", "Fantine", "female", "en", "Gentle English female voice.", false),
+        ("cosette", "Cosette", "female", "en", "Warm, expressive English female voice.", false),
+        ("eponine", "Eponine", "female", "en", "Clear English female voice.", false),
+        ("azelma", "Azelma", "female", "en", "Bright English female voice.", false),
+        ("estelle", "Estelle", "female", "fr", "Natural French female voice.", false),
+        ("juergen", "Juergen", "male", "de", "Natural German male voice.", false),
+        ("lola", "Lola", "female", "es", "Natural Spanish female voice.", false),
+        ("giovanni", "Giovanni", "male", "it", "Natural Italian male voice.", false),
+        ("rafael", "Rafael", "male", "pt", "Natural Portuguese male voice.", false),
+        ("daan", "Daan", "male", "nl", "Natural Dutch male voice.", false),
+    ];
+    PRESETS
+        .iter()
+        .map(|(id, name, gender, lang, desc, is_def)| {
+            json!({
+                "id": id,
+                "name": name,
+                "gender": gender,
+                "language": lang,
+                "description": desc,
+                "is_default": is_def,
+            })
+        })
+        .collect()
+}
+
 fn find_kokoro_voices(model: &ModelRow) -> Vec<Value> {
     let voices_dir = Path::new(&model.local_path).join("voices");
     if voices_dir.is_dir()
@@ -2054,5 +2158,40 @@ mod tests {
         assert_eq!(fallback.len(), 8);
         assert_eq!(fallback[0]["id"], "nina");
         assert_eq!(fallback[0]["is_default"], true);
+    }
+
+    #[test]
+    fn discovers_kittentts_and_pocket_tts_preset_voices() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.json"),
+            r#"{"type":"ONNX2","voice_aliases":{"Jasper":"expr-voice-2-m","Bella":"expr-voice-2-f"}}"#,
+        )
+        .unwrap();
+        let kitten_model = ModelRow {
+            id: "m-kitten".to_string(),
+            hf_repo_id: "KittenML/kitten-tts-nano-0.8-int8".to_string(),
+            revision_sha: "rev1".to_string(),
+            task_type: "tts".to_string(),
+            driver_id: "kokoro".to_string(),
+            local_path: dir.path().to_string_lossy().into_owned(),
+            size_bytes: 25_000_000,
+            trust_remote_code_approved: false,
+            status: "ready".to_string(),
+            metadata_json: "{}".to_string(),
+            created_at: String::new(),
+        };
+        let kitten_voices = find_kittentts_voices(&kitten_model);
+        assert_eq!(kitten_voices.len(), 2);
+        assert_eq!(kitten_voices[0]["id"], "Bella");
+        assert_eq!(kitten_voices[0]["is_default"], true);
+        assert_eq!(kitten_voices[1]["id"], "Jasper");
+        assert_eq!(kitten_voices[1]["gender"], "male");
+
+        let pocket_voices = find_pocket_tts_voices();
+        assert_eq!(pocket_voices.len(), 14);
+        assert_eq!(pocket_voices[0]["id"], "alba");
+        assert_eq!(pocket_voices[0]["is_default"], true);
+        assert!(pocket_voices.iter().any(|v| v["id"] == "estelle" && v["language"] == "fr"));
     }
 }

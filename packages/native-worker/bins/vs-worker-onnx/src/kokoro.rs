@@ -35,10 +35,13 @@ struct KokoroConfigFile {
     istftnet: Option<Value>,
 }
 
-/// Return `true` when `model_dir` appears to contain a Kokoro ONNX model (and not ZeroTTS or Paradee).
+/// Return `true` when `model_dir` appears to contain a Kokoro ONNX model (and not ZeroTTS, KittenTTS, or Paradee).
 #[must_use]
 pub fn is_kokoro_model_dir(model_dir: &Path) -> bool {
     if model_dir.join("onnx").join("text_encoder.onnx").is_file() {
+        return false;
+    }
+    if crate::kittentts::is_kittentts_model_dir(model_dir) {
         return false;
     }
     if find_kokoro_onnx_file(model_dir).is_none() {

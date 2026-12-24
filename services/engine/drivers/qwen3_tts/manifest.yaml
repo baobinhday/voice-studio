@@ -20,4 +20,4 @@ dependencies:
     - "soundfile"
     - "numpy"
 hf_match:
-  repo_patterns: ["Qwen/Qwen3-TTS*", "*Qwen3-TTS*"]
+  repo_patterns: ["Qwen/Qwen3-TTS*", "*Qwen3-TTS*", "g-group-ai-lab/gwen-tts*", "*gwen-tts*"]

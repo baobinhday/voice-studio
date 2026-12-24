@@ -101,6 +101,7 @@ _LANG_MAP: dict[str, str] = {
     "pt": "Portuguese",
     "es": "Spanish",
     "it": "Italian",
+    "vi": "Vietnamese",
     "auto": "Auto",
 }
 
@@ -132,7 +133,8 @@ def _detect_variant(repo_id: str, model_dir: str) -> str:
     if "voicedesign" in hint or "voice-design" in hint:
         return "voicedesign"
     if (
-        "-base" in hint
+        "gwen-tts" in hint
+        or "-base" in hint
         or "/base" in hint
         or "_base" in hint
         or hint.rstrip("/\\").endswith("base")
@@ -182,13 +184,16 @@ class Adapter(BaseTTSAdapter):
         self._model: Any = None
         self._variant: str = "customvoice"
         self._is_06b: bool = False
+        self._is_gwen_vi: bool = False
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
         repo_id = str((config or {}).get("hf_repo_id") or "")
+        hint = f"{repo_id} {model_dir}".lower()
         self._variant = _detect_variant(repo_id, model_dir)
-        self._is_06b = "0.6b" in f"{repo_id} {model_dir}".lower()
+        self._is_06b = "0.6b" in hint
+        self._is_gwen_vi = "gwen-tts" in hint
 
         dtype = None
         with contextlib.suppress(ImportError, RuntimeError):
@@ -248,6 +253,8 @@ class Adapter(BaseTTSAdapter):
 
         extra = req.extra_params or {}
         lang = _normalize_language(req.language)
+        if self._is_gwen_vi and lang == "Auto":
+            lang = "Vietnamese"
         design_prompt = str(extra.get("voice_design_prompt") or "").strip()
         if (
             not design_prompt
