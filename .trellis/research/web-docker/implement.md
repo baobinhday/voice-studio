@@ -24,10 +24,10 @@
   - [x] Chuỗi mới ở 7 file locale; cập nhật `apiDocsData.ts`
   - *Kiểm chứng:* `npm run build:desktop`, `npm run build:web`; mở các trang ở 390px và 1280px, sáng và tối
 
-- [ ] **Phase 3: Docker**
-  - [ ] `.dockerignore`, `packages/studio-engine/Dockerfile` và entrypoint
-  - [ ] `apps/web/Dockerfile`, cấu hình nginx và entrypoint
-  - [ ] `docker-compose.yml`, `docker-compose.gpu.yml`, `.env.example`
+- [x] **Phase 3: Docker**
+  - [x] `.dockerignore`, `packages/studio-engine/Dockerfile` và entrypoint
+  - [x] `apps/web/Dockerfile`, cấu hình nginx và entrypoint
+  - [x] `docker-compose.yml`, `docker-compose.gpu.yml`, `.env.example`
   - *Kiểm chứng:* `docker compose config`, build cả hai image, chạy AC-1 đến AC-11
 
 - [ ] **Phase 4: Phát hành tự động**
@@ -58,7 +58,9 @@ docker compose build
 ## 3. Risk Watchlist
 
 - Test `runtime_provisioner_downloads_and_verifies_ort_and_espeak` đã fail sẵn trên máy này; không tính là lỗi mới.
-- Native worker chưa từng build trong container; `whisper-rs` và `llama-cpp-2` cần CMake, Clang và có thể build lâu trên runner.
+- Đã chạy thật trong image (2026-12-24): Kokoro ONNX, Whisper GGML, faster-whisper (driver Python), lồng tiếng ra MP4. Chưa chạy được model GGUF nào: worker trả lời `ping`, còn VieNeu cần codec phải xin quyền trên Hugging Face.
+- Image build cho CPU có AVX2; Whisper và GGUF sẽ lỗi trên CPU không có AVX2 (một số NAS). README cần ghi rõ.
+- Orpheus tự biên dịch `llama-cpp-python` ở lần cài đầu, mất khoảng 4 phút; vì vậy image có `g++` và `make`.
 - Binary phải build và chạy trên cùng dòng Debian để tránh lệch glibc.
 - Một số driver Python có thể cần thêm gói hệ thống; thử ít nhất một driver ONNX, một GGUF, một Whisper và một driver Python.
 - `sysinfo` đọc RAM của host, nên đặt giới hạn RAM cho container có thể khiến engine chọn sai single/dual slot. Compose mẫu không đặt giới hạn.

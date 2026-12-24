@@ -1,0 +1,24 @@
+# Allow only what the images need, so secrets such as .env can never enter a build.
+*
+!LICENSE
+!NOTICE
+!package.json
+!apps/web
+!apps/desktop
+!packages/studio-engine
+!packages/native-worker
+!packages/adapter-sdk
+!services/engine/drivers
+
+apps/desktop/src-tauri
+packages/adapter-sdk/examples
+**/tests
+**/node_modules
+**/dist
+**/target
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+**/.env*
+**/Dockerfile

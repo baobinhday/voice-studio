@@ -86,24 +86,27 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 
 ### 2.5. nginx
 
-- Basic Auth cho `/` và `/api/v1/`. `/v1/` và `/mcp` không dùng Basic Auth vì cùng cần header `Authorization`.
+- Basic Auth cho `/`, `/health` và `/api/v1/`. `/v1/` và `/mcp` không dùng Basic Auth vì cùng cần header `Authorization`.
+- `/api/v1/` cũng nhận `Authorization: Bearer <key>`: nginx bỏ qua Basic Auth, chuyển nguyên header và engine kiểm tra key. Không có Bearer thì bắt buộc mật khẩu web, nginx mới gắn key nội bộ. Hai `map` phải dùng cùng một biểu thức, nếu lệch thì key nội bộ có thể gắn cho request chưa đăng nhập.
 - Proxy đặt lại `Host`, xoá `Origin`. Vì thế nginx phải tự kiểm tra: có `Origin` mà host khác `$http_host` thì trả 403, áp dụng cho mọi location có proxy.
 - `proxy_buffering off` và `proxy_request_buffering off`; `proxy_read_timeout` 6 giờ vì endpoint suy luận chờ xong job mới trả lời.
 - `client_max_body_size` nhỉnh hơn 2 GiB một chút để phần bao multipart không bị chặn; engine giữ giới hạn chính xác.
 - `/healthz` không cần đăng nhập, chỉ trả trạng thái nginx.
+- Upstream dùng `resolve`, nên tạo lại container engine (đổi IP) không cần khởi động lại web.
 - Entrypoint tạo file mật khẩu và cấu hình từ biến môi trường, không ghi secret ra log.
 
 ### 2.6. Image và compose
 
-**`voice-studio-engine`:** nhiều stage: Rust build engine và 3 native worker, rồi runtime Debian slim có `ffmpeg`, `git`, `uv`, `espeak-ng`, `libsndfile1`, `libgomp1`. Chạy bằng user thường.
+**`voice-studio-engine`:** nhiều stage: Rust build engine và 3 native worker, rồi runtime Debian slim có `ffmpeg`, `git`, `uv`, `espeak-ng`, `libsndfile1`, `libgomp1`, và `g++`, `make` cho driver Python phải biên dịch. Chạy bằng user thường.
 
 - Copy `services/engine/drivers` và `packages/adapter-sdk`; đặt `VOICE_STUDIO_DRIVERS_DIR`, `VOICE_STUDIO_SDK_DIR`, `VOICE_STUDIO_NATIVE_WORKERS_DIR`.
 - `HOME=/data`, `VOICE_STUDIO_DATA_DIR=/data/studio`, `HF_HOME=/data/huggingface`. Python do `uv` tải phải nằm trong volume, nếu không venv sẽ trỏ tới đường dẫn đã mất khi tạo lại container.
-- Entrypoint băm `ENGINE_API_KEY` bằng SHA-256, `unset` bản rõ rồi `exec` engine. Cần thiết vì worker thừa hưởng môi trường của engine.
+- Entrypoint băm `ENGINE_API_KEY` bằng SHA-256, `unset` bản rõ rồi `exec tini` chạy engine. Cần thiết vì worker thừa hưởng môi trường của engine. Không dùng `init: true` của Docker: tiến trình đó giữ key bản rõ và worker cùng user đọc được qua `/proc/1/environ`.
+- `whisper.cpp` mặc định biên dịch theo CPU máy build, nên image có thể chết trên CPU khác. Dockerfile đặt `GGML_NATIVE=OFF` và cố định AVX2/FMA/F16C/BMI2: Whisper và GGUF cần CPU từ Intel Haswell hoặc AMD Zen trở lên.
 
-**`voice-studio-web`:** stage Node build `apps/web`, stage nginx phục vụ.
+**`voice-studio-web`:** stage Node build `apps/web`, stage nginx phục vụ ở cổng 8080 bằng user `nginx`. Đặt `STOPSIGNAL SIGTERM`, vì `SIGQUIT` mặc định chờ SSE của trang đang mở và bị Docker kill sau 10 giây.
 
-**Compose:** tên image `ghcr.io/baobinhday/voice-studio-{web,engine}`, phiên bản lấy từ `VOICE_STUDIO_VERSION`. Engine chỉ `expose`, có `init: true`, healthcheck, volume `voice-studio-data`. Web mở `${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}`. Biến bắt buộc dùng cú pháp `${VAR:?thông báo}`.
+**Compose:** tên image `ghcr.io/baobinhday/voice-studio-{web,engine}`, phiên bản lấy từ `VOICE_STUDIO_VERSION`. Engine chỉ `expose`, có volume `voice-studio-data`; healthcheck nằm trong image. Web mở `${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}`. Biến bắt buộc dùng cú pháp `${VAR:?thông báo}`.
 
 ### 2.7. Workflow
 

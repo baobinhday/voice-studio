@@ -1,0 +1,42 @@
+# Voice Studio in the browser. Copy .env.example to .env, fill it in, then: docker compose up -d
+name: voice-studio
+
+services:
+  engine:
+    image: ghcr.io/baobinhday/voice-studio-engine:${VOICE_STUDIO_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: packages/studio-engine/Dockerfile
+    restart: unless-stopped
+    environment:
+      ENGINE_API_KEY: ${ENGINE_API_KEY:?set ENGINE_API_KEY in .env}
+    # Reachable only from the web container; do not publish this port.
+    expose:
+      - "6868"
+    volumes:
+      - voice-studio-data:/data
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    image: ghcr.io/baobinhday/voice-studio-web:${VOICE_STUDIO_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      engine:
+        condition: service_healthy
+    environment:
+      ENGINE_API_KEY: ${ENGINE_API_KEY:?set ENGINE_API_KEY in .env}
+      WEB_USERNAME: ${WEB_USERNAME:-admin}
+      WEB_PASSWORD: ${WEB_PASSWORD:?set WEB_PASSWORD in .env}
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  # Models, voices, outputs, settings and Python environments.
+  voice-studio-data:
+    name: voice-studio-data
