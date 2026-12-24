@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::config::Settings;
 use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
 use crate::events::EventBus;
@@ -269,6 +270,168 @@ impl Drop for ModelLoadingGuard {
     }
 }
 
+fn is_legacy_vieneu_model(driver_id: &str, hf_repo_id: &str, model_dir: &Path) -> bool {
+    if !driver_id.eq_ignore_ascii_case("vieneu-tts") {
+        return false;
+    }
+    if is_vieneu_v3_onnx_dir(model_dir) {
+        return false;
+    }
+    let repo_low = hf_repo_id.to_ascii_lowercase();
+    !(repo_low.contains("v3-turbo")
+        || repo_low.contains("v3turbo")
+        || repo_low.contains("v3-nano")
+        || repo_low.contains("v3nano"))
+}
+
+fn find_neucodec_in_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    for rel in [
+        "model.onnx",
+        "neucodec_decoder.onnx",
+        "neucodec.onnx",
+        "decoder.onnx",
+        "onnx/model.onnx",
+        "onnx/neucodec_decoder.onnx",
+        "onnx/neucodec.onnx",
+        "onnx/decoder.onnx",
+    ] {
+        let p = dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_cached_neucodec_onnx(model_dir: &Path, cfg: &Settings) -> Option<PathBuf> {
+    if let Some(found) = find_neucodec_in_dir(model_dir) {
+        return Some(found);
+    }
+    if let Some(found) = find_neucodec_in_dir(&cfg.runtimes_dir().join("neucodec")) {
+        return Some(found);
+    }
+    let hub_dir = cfg.hf_home.join("hub");
+    for repo_dir in [
+        "models--neuphonic--neucodec-onnx-decoder-int8",
+        "models--neuphonic--neucodec-onnx-decoder",
+    ] {
+        let snaps = hub_dir.join(repo_dir).join("snapshots");
+        if let Ok(entries) = fs::read_dir(snaps) {
+            for entry in entries.flatten() {
+                if let Some(found) = find_neucodec_in_dir(&entry.path()) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_hf_token(cfg: &Settings) -> Option<String> {
+    if let Some(tok) = cfg.hf_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(tok.to_string());
+    }
+    for key in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn ensure_legacy_vieneu_neucodec(
+    client: &reqwest::Client,
+    model_dir: &Path,
+    cfg: &Settings,
+    repo_id: &str,
+) -> Result<(), AppError> {
+    if find_cached_neucodec_onnx(model_dir, cfg).is_some() {
+        return Ok(());
+    }
+
+    let Some(token) = resolve_hf_token(cfg) else {
+        return Err(AppError::BadRequest(format!(
+            "VieNeu-TTS legacy/standard model '{repo_id}' requires the gated Hugging Face codec 'neuphonic/neucodec-onnx-decoder-int8'. Accept access at https://huggingface.co/neuphonic/neucodec-onnx-decoder-int8 and add your Hugging Face Token in Settings -> Storage, or install 'pnnbao-ump/VieNeu-TTS-v3-Turbo' (ungated, 48 kHz, no token required)."
+        )));
+    };
+
+    let hf_base = cfg
+        .hf_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://huggingface.co")
+        .trim_end_matches('/');
+    let url = format!("{hf_base}/neuphonic/neucodec-onnx-decoder-int8/resolve/main/model.onnx");
+
+    let resp = match client
+        .get(&url)
+        .bearer_auth(&token)
+        .header(reqwest::header::USER_AGENT, "voice-studio-engine")
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            warn!("Failed to fetch gated NeuCodec ONNX decoder for '{repo_id}': {err}");
+            return Ok(());
+        }
+    };
+
+    if matches!(
+        resp.status(),
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        return Err(AppError::BadRequest(format!(
+            "Access denied (HTTP {}) for gated codec 'neuphonic/neucodec-onnx-decoder-int8' required by '{repo_id}'. Accept access at https://huggingface.co/neuphonic/neucodec-onnx-decoder-int8 with the account tied to your Hugging Face Token, or install 'pnnbao-ump/VieNeu-TTS-v3-Turbo' (ungated, 48 kHz).",
+            resp.status().as_u16()
+        )));
+    }
+
+    if !resp.status().is_success() {
+        warn!(
+            "Unexpected HTTP {} fetching NeuCodec ONNX decoder for '{repo_id}'",
+            resp.status().as_u16()
+        );
+        return Ok(());
+    }
+
+    let bytes = match resp.bytes().await {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => return Ok(()),
+        Err(err) => {
+            warn!("Failed reading NeuCodec ONNX decoder bytes for '{repo_id}': {err}");
+            return Ok(());
+        }
+    };
+
+    let dest_dir = cfg
+        .hf_home
+        .join("hub")
+        .join("models--neuphonic--neucodec-onnx-decoder-int8")
+        .join("snapshots")
+        .join("main");
+    let dest = dest_dir.join("model.onnx");
+    let tmp = dest_dir.join("model.onnx.part");
+    if let Err(err) = fs::create_dir_all(&dest_dir)
+        .and_then(|()| fs::write(&tmp, &bytes))
+        .and_then(|()| fs::rename(&tmp, &dest))
+    {
+        let _ = fs::remove_file(&tmp);
+        warn!(
+            "Failed to persist NeuCodec ONNX decoder to '{}': {err}",
+            dest.display()
+        );
+    }
+    Ok(())
+}
+
 /// Acquire a warm worker with explicit `exclusive` slot control.
 pub async fn acquire_driver_worker_opts(
     state: &AppState,
@@ -308,6 +471,11 @@ pub async fn acquire_driver_worker_opts(
         "trust_remote_code": model.trust_remote_code_approved,
     });
     let device = state.hardware.preferred_device.clone();
+
+    if is_legacy_vieneu_model(&driver.manifest.id, &model.hf_repo_id, model_dir_path) {
+        ensure_legacy_vieneu_neucodec(&state.http_client, model_dir_path, &cfg, &model.hf_repo_id)
+            .await?;
+    }
 
     if let Some(bin) = native_bin {
         let stem = bin
@@ -1271,5 +1439,47 @@ mod tests {
             "libra-tts",
             ModelFormat::Onnx
         ));
+    }
+
+    #[test]
+    fn legacy_vieneu_detection_and_int8_neucodec_cache_lookup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model_dir = tmp.path().join("model");
+        fs::create_dir_all(&model_dir).unwrap();
+
+        assert!(is_legacy_vieneu_model(
+            "vieneu-tts",
+            "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+            &model_dir
+        ));
+        assert!(is_legacy_vieneu_model(
+            "vieneu-tts",
+            "pnnbao-ump/VieNeu-TTS",
+            &model_dir
+        ));
+        assert!(!is_legacy_vieneu_model(
+            "vieneu-tts",
+            "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+            &model_dir
+        ));
+        assert!(!is_legacy_vieneu_model(
+            "kokoro",
+            "onnx-community/Kokoro-82M-v1.0-ONNX",
+            &model_dir
+        ));
+
+        let hf_home = tmp.path().join("hf");
+        let cfg = Settings::for_dirs(tmp.path().join("data"), hf_home.clone());
+        assert!(find_cached_neucodec_onnx(&model_dir, &cfg).is_none());
+
+        let int8_dir = hf_home
+            .join("hub")
+            .join("models--neuphonic--neucodec-onnx-decoder-int8")
+            .join("snapshots")
+            .join("main");
+        fs::create_dir_all(&int8_dir).unwrap();
+        let int8_file = int8_dir.join("model.onnx");
+        fs::write(&int8_file, b"onnx").unwrap();
+        assert_eq!(find_cached_neucodec_onnx(&model_dir, &cfg), Some(int8_file));
     }
 }
