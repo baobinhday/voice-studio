@@ -1,9 +1,8 @@
 //! Shared Axum application state.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicU16;
 
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{RwLock, watch};
 
 use crate::config::Settings;
 use crate::db::Database;
@@ -28,5 +27,6 @@ pub struct AppState {
     pub runtime_provisioner: RuntimeProvisioner,
     pub downloads: DownloadRegistry,
     pub http_client: reqwest::Client,
-    pub shutdown: Arc<Notify>,
+    /// Flips to `true` once when the engine starts shutting down.
+    pub shutdown: watch::Sender<bool>,
 }

@@ -49,6 +49,19 @@ fn ensure_loopback(extensions: &Extensions, message: &str) -> Result<(), AppErro
     Ok(())
 }
 
+/// Like [`ensure_loopback`], but also accepts remote clients in server mode, where the security
+/// middleware has already verified their API key.
+async fn ensure_loopback_or_server_mode(
+    extensions: &Extensions,
+    state: &AppState,
+    message: &str,
+) -> Result<(), AppError> {
+    if state.settings.read().await.server_mode {
+        return Ok(());
+    }
+    ensure_loopback(extensions, message)
+}
+
 async fn health() -> Json<Value> {
     Json(json!({
         "status": "ok",
@@ -92,7 +105,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 async fn stream_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static> {
-    state.event_bus.sse_response()
+    state.event_bus.sse_response(state.shutdown.subscribe())
 }
 
 async fn list_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -195,10 +208,12 @@ async fn clear_outputs(
     extensions: Extensions,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    ensure_loopback(
+    ensure_loopback_or_server_mode(
         &extensions,
+        &state,
         "Clear outputs endpoint is restricted to loopback clients",
-    )?;
+    )
+    .await?;
     let outputs_dir = state.settings.read().await.outputs_dir();
     let mut deleted_files = 0_u64;
     let mut freed_bytes = 0_u64;
@@ -233,10 +248,10 @@ async fn shutdown_engine(
         &extensions,
         "Shutdown endpoint is restricted to loopback clients",
     )?;
-    let notify = state.shutdown.clone();
+    let shutdown = state.shutdown.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        notify.notify_waiters();
+        shutdown.send_replace(true);
     });
     Ok(Json(json!({ "status": "shutting_down" })))
 }
@@ -411,10 +426,12 @@ async fn system_diagnostics(
     extensions: Extensions,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, AppError> {
-    ensure_loopback(
+    ensure_loopback_or_server_mode(
         &extensions,
+        &state,
         "Diagnostics endpoint is restricted to loopback clients",
-    )?;
+    )
+    .await?;
     let cfg = state.settings.read().await.clone();
     let mem = memory_snapshot();
     let pool_status = state.pool.status().await;

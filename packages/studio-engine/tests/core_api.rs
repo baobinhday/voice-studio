@@ -24,7 +24,7 @@ use studio_engine::state::AppState;
 use studio_engine::workers::{
     EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode, WorkerProcess, build_sanitized_env,
 };
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tower::ServiceExt;
 
 async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
@@ -55,7 +55,7 @@ async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
         runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::new(),
-        shutdown: Arc::new(Notify::new()),
+        shutdown: watch::Sender::new(false),
     });
     (tmp, state)
 }

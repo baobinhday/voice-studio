@@ -18,6 +18,8 @@ pub struct Settings {
     pub native_workers_dir: Option<PathBuf>,
     pub idle_unload_sec: u64,
     pub lan_mode: bool,
+    /// Containerized deployment: LAN mode is mandatory and network settings are locked.
+    pub server_mode: bool,
     pub api_key_hash: Option<String>,
     pub hf_token: Option<String>,
     pub hf_endpoint: Option<String>,
@@ -52,9 +54,8 @@ impl Settings {
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(300);
-        let lan_mode = env::var("VOICE_STUDIO_LAN_MODE")
-            .ok()
-            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let lan_mode = env_flag("VOICE_STUDIO_LAN_MODE");
+        let server_mode = env_flag("VOICE_STUDIO_SERVER_MODE");
         let api_key_hash = env::var("VOICE_STUDIO_API_KEY_HASH")
             .ok()
             .map(|s| s.trim().to_string())
@@ -82,6 +83,7 @@ impl Settings {
             native_workers_dir,
             idle_unload_sec,
             lan_mode,
+            server_mode,
             api_key_hash,
             hf_token,
             hf_endpoint,
@@ -102,11 +104,32 @@ impl Settings {
             native_workers_dir: None,
             idle_unload_sec: 300,
             lan_mode: false,
+            server_mode: false,
             api_key_hash: None,
             hf_token: None,
             hf_endpoint: None,
             parent_pid: None,
         }
+    }
+
+    /// Force LAN mode in server mode, refusing to start without a valid API key hash because the
+    /// engine then listens on every interface.
+    pub fn enforce_server_mode(&mut self) -> Result<(), String> {
+        if !self.server_mode {
+            return Ok(());
+        }
+        let valid_hash = self
+            .api_key_hash
+            .as_deref()
+            .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !valid_hash {
+            return Err(
+                "VOICE_STUDIO_SERVER_MODE requires VOICE_STUDIO_API_KEY_HASH (SHA-256 hex)".into(),
+            );
+        }
+        self.api_key_hash = self.api_key_hash.take().map(|h| h.to_ascii_lowercase());
+        self.lan_mode = true;
+        Ok(())
     }
 
     #[must_use]
@@ -122,6 +145,12 @@ impl Settings {
     #[must_use]
     pub fn outputs_dir(&self) -> PathBuf {
         self.data_dir.join("outputs")
+    }
+
+    /// Temporary client uploads; created on demand by the upload route.
+    #[must_use]
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.data_dir.join("uploads")
     }
 
     #[must_use]
@@ -172,6 +201,12 @@ impl Settings {
     }
 }
 
+fn env_flag(key: &str) -> bool {
+    env::var(key)
+        .ok()
+        .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 fn env_path(key: &str) -> Option<PathBuf> {
     env::var(key)
         .ok()
@@ -213,4 +248,28 @@ pub fn write_runtime_file(runtime_file: &Path, host: &str, port: u16, pid: u32) 
     }
     let payload = json!({ "host": host, "port": port, "pid": pid });
     fs::write(runtime_file, payload.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_mode_requires_valid_key_hash_and_forces_lan() {
+        let mut cfg = Settings::for_dirs("data".into(), "hf".into());
+        assert!(cfg.enforce_server_mode().is_ok());
+        assert!(!cfg.lan_mode);
+
+        cfg.server_mode = true;
+        for bad in [None, Some("plain-key".to_string()), Some("z".repeat(64))] {
+            cfg.api_key_hash = bad;
+            assert!(cfg.enforce_server_mode().is_err());
+            assert!(!cfg.lan_mode);
+        }
+
+        cfg.api_key_hash = Some("AB".repeat(32));
+        assert!(cfg.enforce_server_mode().is_ok());
+        assert!(cfg.lan_mode);
+        assert_eq!(cfg.api_key_hash, Some("ab".repeat(32)));
+    }
 }

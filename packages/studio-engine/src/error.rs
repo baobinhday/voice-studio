@@ -1,6 +1,7 @@
 //! Domain errors mapped to FastAPI-compatible JSON `{"detail": "..."}` HTTP responses.
 
 use axum::Json;
+use axum::extract::multipart::MultipartError;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -73,6 +74,15 @@ impl IntoResponse for AppError {
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
         Self::Internal(format!("database error: {err}"))
+    }
+}
+
+impl From<MultipartError> for AppError {
+    fn from(err: MultipartError) -> Self {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::PayloadTooLarge("Upload exceeds the size limit".into());
+        }
+        Self::BadRequest(format!("invalid multipart form: {err}"))
     }
 }
 

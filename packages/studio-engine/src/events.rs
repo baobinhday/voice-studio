@@ -8,7 +8,7 @@ use chrono::Utc;
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
 
 /// Structured event published to all SSE subscribers.
@@ -56,8 +56,12 @@ impl EventBus {
     }
 
     /// Return an Axum SSE response emitting an initial `connected` event and live updates.
+    ///
+    /// The stream ends when `shutdown` becomes `true`; otherwise open browsers would block
+    /// graceful shutdown forever.
     pub fn sse_response(
         &self,
+        mut shutdown: watch::Receiver<bool>,
     ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static + use<>> {
         let rx = self.tx.subscribe();
         let initial = stream::once(async {
@@ -75,7 +79,11 @@ impl EventBus {
             ))
         });
 
-        Sse::new(initial.chain(updates)).keep_alive(
+        let until_shutdown = async move {
+            let _ = shutdown.wait_for(|stopping| *stopping).await;
+        };
+
+        Sse::new(initial.chain(updates).take_until(until_shutdown)).keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .text("keepalive"),

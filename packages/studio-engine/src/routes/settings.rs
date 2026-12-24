@@ -64,10 +64,12 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
     let active_keys_count = state.security.active_keys_count().await;
     let slot_mode = state.pool.slot_mode().await;
     let configured_port = state.configured_port.load(Ordering::Relaxed);
-    let lan_ip = detect_lan_ip();
+    // In a container this would be an internal address that clients cannot reach.
+    let lan_ip = if cfg.server_mode { None } else { detect_lan_ip() };
     let lan_url = lan_ip.as_ref().map(|ip| format!("http://{ip}:{}", cfg.port));
 
     Json(json!({
+        "server_mode": cfg.server_mode,
         "lan_mode": lan_mode,
         "hf_home": cfg.hf_home.to_string_lossy(),
         "data_dir": cfg.data_dir.to_string_lossy(),
@@ -87,6 +89,13 @@ async fn update_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SettingsUpdateRequest>,
 ) -> Result<Json<Value>, AppError> {
+    if state.settings.read().await.server_mode
+        && (payload.lan_mode.is_some() || payload.port.is_some() || payload.hf_home.is_some())
+    {
+        return Err(AppError::BadRequest(
+            "lan_mode, port and hf_home are managed by the server configuration.".to_string(),
+        ));
+    }
     if payload.lan_mode == Some(true) && !state.security.has_active_keys().await {
         return Err(AppError::BadRequest(
             "Create at least one active Bearer API key before enabling LAN mode.".to_string(),

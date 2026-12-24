@@ -32,7 +32,7 @@ use studio_engine::state::AppState;
 use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
 use tar::{Builder, Header};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -114,7 +114,7 @@ async fn make_test_state() -> (tempfile::TempDir, Arc<AppState>) {
         runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
-        shutdown: Arc::new(Notify::new()),
+        shutdown: watch::Sender::new(false),
     });
     (tmp, state)
 }

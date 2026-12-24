@@ -21,7 +21,7 @@ use studio_engine::queue::PriorityJobQueue;
 use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
 use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{RwLock, watch};
 use tower::ServiceExt;
 
 const FAKE_NATIVE_WORKER: &str = r#"#!/usr/bin/env python3
@@ -181,7 +181,7 @@ async fn make_state_with_native_drivers() -> (tempfile::TempDir, Arc<AppState>) 
         runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::new(),
-        shutdown: Arc::new(Notify::new()),
+        shutdown: watch::Sender::new(false),
     });
     (tmp, state)
 }

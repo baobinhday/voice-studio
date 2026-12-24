@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Multipart, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, State};
 use axum::http::Extensions;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -15,21 +15,29 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::inference::{SynthesizeWavParams, synthesize_to_wav_unlocked};
 use crate::media::{convert_wav_to_format, stitch_wav_files, wav_meta};
 use crate::media_production::{
-    MAX_BOOK_UPLOAD_BYTES, SrtEntry, TimestampedCue, VIDEO_MEDIA_EXTENSIONS,
+    MAX_BOOK_UPLOAD_BYTES, SrtEntry, TimestampedCue,
     assemble_timestamped_track, build_cue_filename, bundle_outputs_zip, deduplicate_archive_name,
     export_m4b_audiobook, mux_dubbed_video, normalize_loudness, parse_ebook_bytes, parse_srt,
     sanitize_output_stem, time_stretch_wav, write_zip_entries,
 };
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
+use crate::uploads::{
+    MAX_VIDEO_UPLOAD_BYTES, UPLOAD_MAX_AGE, prune_stale_uploads, resolve_video_upload, save_upload,
+    video_extension,
+};
 
 const MAX_COVER_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Room for multipart boundaries and headers around a maximum-size video.
+const MULTIPART_OVERHEAD_BYTES: usize = 1024 * 1024;
 
 /// Register production suite routes.
 pub fn router() -> Router<Arc<AppState>> {
@@ -37,6 +45,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/tts/dialogue", post(render_dialogue))
         .route("/api/v1/dubbing/srt/parse", post(parse_srt_endpoint))
         .route("/api/v1/dubbing/srt", post(dub_srt))
+        .route(
+            "/api/v1/dubbing/video",
+            post(upload_dub_video).layer(DefaultBodyLimit::max(
+                MAX_VIDEO_UPLOAD_BYTES as usize + MULTIPART_OVERHEAD_BYTES,
+            )),
+        )
         .route("/api/v1/dubbing/bundle-zip", post(bundle_dubbing_zip))
         .route("/api/v1/batch", post(run_batch))
         .route("/api/v1/audiobook/import", post(import_audiobook_file))
@@ -168,6 +182,7 @@ struct SrtDubRequest {
     #[serde(default = "default_wav_fmt")]
     output_format: String,
     video_path: Option<String>,
+    video_upload_id: Option<String>,
     #[serde(default = "default_mute")]
     original_audio_mode: String,
     #[serde(default = "default_orig_vol")]
@@ -1192,42 +1207,91 @@ async fn parse_srt_endpoint(Json(payload): Json<SrtParseRequest>) -> Json<Value>
     Json(json!({ "count": entries.len(), "entries": entries }))
 }
 
+/// Pick the source video from a local path (loopback only) or a previous upload.
+fn resolve_dub_video(
+    video_path: Option<&str>,
+    video_upload_id: Option<&str>,
+    is_loopback: bool,
+    uploads_dir: &Path,
+) -> Result<Option<PathBuf>, AppError> {
+    let non_empty = |raw: &&str| !raw.is_empty();
+    let video_path = video_path.map(str::trim).filter(non_empty);
+    let video_upload_id = video_upload_id.map(str::trim).filter(non_empty);
+    let raw_path = match (video_path, video_upload_id) {
+        (Some(_), Some(_)) => {
+            return Err(AppError::BadRequest(
+                "Provide either video_path or video_upload_id, not both".into(),
+            ));
+        }
+        (None, Some(id)) => return resolve_video_upload(uploads_dir, id).map(Some),
+        (None, None) => return Ok(None),
+        (Some(raw), None) => raw,
+    };
+    if !is_loopback {
+        return Err(AppError::Forbidden(
+            "Local video path dubbing is only permitted from localhost".into(),
+        ));
+    }
+    let cand = PathBuf::from(raw_path)
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+        .ok_or_else(|| AppError::NotFound("Source video file not found".into()))?;
+    if cand.to_str().and_then(video_extension).is_none() {
+        return Err(AppError::BadRequest(
+            "Unsupported video file extension".into(),
+        ));
+    }
+    Ok(Some(cand))
+}
+
+/// Stream a source video to disk so remote clients can dub it without a server-side path.
+async fn upload_dub_video(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, AppError> {
+    let uploads_dir = state.settings.read().await.uploads_dir();
+    if let Err(err) = prune_stale_uploads(&uploads_dir, UPLOAD_MAX_AGE) {
+        warn!("Could not prune old uploads: {err}");
+    }
+    while let Some(field) = multipart.next_field().await? {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let name = field
+            .file_name()
+            .and_then(|n| Path::new(n).file_name()?.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let ext = video_extension(&name)
+            .ok_or_else(|| AppError::BadRequest("Unsupported video file extension".into()))?;
+        let (upload_id, size) =
+            save_upload(&uploads_dir, &ext, field, MAX_VIDEO_UPLOAD_BYTES).await?;
+        return Ok(Json(json!({
+            "video_upload_id": upload_id,
+            "name": name,
+            "size": size,
+        })));
+    }
+    Err(AppError::BadRequest("missing 'file' field".into()))
+}
+
 async fn dub_srt(
     extensions: Extensions,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SrtDubRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let mut resolved_video: Option<PathBuf> = None;
-    if let Some(ref raw_video) = payload.video_path
-        && !raw_video.trim().is_empty()
-    {
-        let is_loopback = match extensions.get::<ConnectInfo<SocketAddr>>() {
-            Some(ConnectInfo(addr)) => is_loopback_ip(addr.ip()),
-            None => true,
-        };
-        if !is_loopback {
-            return Err(AppError::Forbidden(
-                "Local video path dubbing is only permitted from localhost".into(),
-            ));
-        }
-        let cand = PathBuf::from(raw_video.trim())
-            .canonicalize()
-            .map_err(|_| AppError::NotFound("Source video file not found".into()))?;
-        if !cand.is_file() {
-            return Err(AppError::NotFound("Source video file not found".into()));
-        }
-        let ext = cand
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        if !VIDEO_MEDIA_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(AppError::BadRequest(
-                "Unsupported video file extension".into(),
-            ));
-        }
-        resolved_video = Some(cand);
-    }
+    let is_loopback = match extensions.get::<ConnectInfo<SocketAddr>>() {
+        Some(ConnectInfo(addr)) => is_loopback_ip(addr.ip()),
+        None => true,
+    };
+    let uploads_dir = state.settings.read().await.uploads_dir();
+    let resolved_video = resolve_dub_video(
+        payload.video_path.as_deref(),
+        payload.video_upload_id.as_deref(),
+        is_loopback,
+        &uploads_dir,
+    )?;
 
     let res = dub_srt_pipeline(
         state,

@@ -24,7 +24,7 @@ use studio_engine::security::SecurityState;
 use studio_engine::state::AppState;
 use studio_engine::workers::{EnvProvisioner, ModelPool, RuntimeProvisioner, SlotMode};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{RwLock, watch};
 use tower::ServiceExt;
 
 async fn spawn_mock_hf_hub() -> (String, tokio::task::JoinHandle<()>) {
@@ -139,7 +139,7 @@ async fn make_state(hf_endpoint: String) -> (tempfile::TempDir, Arc<AppState>) {
         runtime_provisioner: RuntimeProvisioner::new(),
         downloads: DownloadRegistry::default(),
         http_client: reqwest::Client::builder().no_proxy().build().expect("http"),
-        shutdown: Arc::new(Notify::new()),
+        shutdown: watch::Sender::new(false),
     });
     (tmp, state)
 }

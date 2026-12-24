@@ -14,6 +14,7 @@ pub mod queue;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod uploads;
 pub mod workers;
 
 use std::sync::Arc;
