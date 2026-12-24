@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import {
+  Alert,
   Button,
   Chip,
   Description,
@@ -40,6 +41,8 @@ import {
   apiFetch,
   bundleDubbingZip,
   downloadEngineFile,
+  DUB_VIDEO_EXTENSIONS,
+  dubVideoProblem,
   type DubTimingReportItem,
   formatBytes,
   type InstalledModel,
@@ -52,6 +55,8 @@ import {
   type SrtEntryItem,
   tauriInvoke,
   transcribeLocalMediaPath,
+  transcribeUploadedVideo,
+  uploadDubVideo,
   useEngineUrlStore,
   useProductionProgressStore,
   useSttProgressStore,
@@ -300,6 +305,14 @@ function outputStemFromItem(item: DubQueueItem): string | null {
   return stem || null;
 }
 
+interface VideoUploadState {
+  itemId: string;
+  file: File;
+  progress: number;
+  error: string | null;
+  canRetry: boolean;
+}
+
 export function DubbingPage() {
   const { locale, t } = useT();
   const pendingSrtText = useNavStore((s) => s.pendingSrtText);
@@ -336,6 +349,13 @@ export function DubbingPage() {
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [activeRunningItemId, setActiveRunningItemId] = useState<string | null>(null);
   const queueCancelRef = useRef(false);
+
+  // Browser only: the desktop app reads the video straight from disk.
+  const [videoUpload, setVideoUpload] = useState<VideoUploadState | null>(null);
+  const isUploadingVideo = Boolean(videoUpload && !videoUpload.error);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoUploadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => videoUploadAbortRef.current?.abort(), []);
 
   const [previewingCueIndex, setPreviewingCueIndex] = useState<number | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -678,10 +698,10 @@ export function DubbingPage() {
       if (sttModels.length === 0) {
         throw new Error(t("dubNoSttModelToast"));
       }
-      return transcribeLocalMediaPath(selectedVideo.path, {
-        modelId: sttModels[0].id,
-        task: "transcribe",
-      });
+      const opts = { modelId: sttModels[0].id, task: "transcribe" as const };
+      if (selectedVideo.uploadId) return transcribeUploadedVideo(selectedVideo.uploadId, opts);
+      if (selectedVideo.path) return transcribeLocalMediaPath(selectedVideo.path, opts);
+      throw new Error("No video selected");
     },
     onSuccess: async (res) => {
       if (res.srt && resolvedActiveId) {
@@ -730,6 +750,7 @@ export function DubbingPage() {
         normalize_lufs: normalizeLufs ? -16.0 : null,
         output_format: effectiveFormat,
         video_path: item.video?.path ?? null,
+        video_upload_id: item.video?.uploadId ?? null,
         original_audio_mode: originalAudioMode,
         original_volume: originalVolume,
         output_stem: outputStemFromItem(item),
@@ -976,9 +997,41 @@ export function DubbingPage() {
     },
   });
 
+  const handleUploadVideo = async (itemId: string, file: File) => {
+    const problem = dubVideoProblem(file);
+    if (problem) {
+      setVideoUpload({ itemId, file, progress: 0, error: problem, canRetry: false });
+      return;
+    }
+    const controller = new AbortController();
+    videoUploadAbortRef.current = controller;
+    setVideoUpload({ itemId, file, progress: 0, error: null, canRetry: true });
+    try {
+      const uploaded = await uploadDubVideo(file, {
+        signal: controller.signal,
+        onProgress: (progress) => setVideoUpload((prev) => prev && { ...prev, progress }),
+      });
+      setVideoUpload(null);
+      if (!queueItemsRef.current.some((item) => item.id === itemId)) return;
+      updateQueueItem(itemId, (item) => ({
+        ...item,
+        video: { uploadId: uploaded.video_upload_id, name: uploaded.name, size: uploaded.size },
+        result: null,
+      }));
+      setOutputFormat("mp4");
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setVideoUpload(null);
+        return;
+      }
+      const error = err instanceof Error ? err.message : String(err);
+      setVideoUpload((prev) => prev && { ...prev, error });
+    }
+  };
+
   const handlePickVideo = async () => {
     if (!isTauriRuntime()) {
-      toast.warning(t("toastErrorTitle"), { description: t("dubWebVideoHint"), timeout: 5000 });
+      videoInputRef.current?.click();
       return;
     }
     try {
@@ -1229,9 +1282,11 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               <Chip size="sm" variant="soft" color="default">
                 {formatBytes(item.video.size)}
               </Chip>
-              <Chip size="sm" variant="soft" color="accent">
-                {t("sttDirectLocalBadge")}
-              </Chip>
+              {item.video.path && (
+                <Chip size="sm" variant="soft" color="accent">
+                  {t("sttDirectLocalBadge")}
+                </Chip>
+              )}
             </div>
             <Button
               isIconOnly
@@ -1388,7 +1443,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                           <VoiceProfilePicker
                             variant="compact"
                             surface="secondary"
-                            className="w-48"
+                            className="w-48 max-md:w-40"
                             label={t("selectVoice")}
                             value={entry.voice_id ?? "__inherit__"}
                             defaultOptionValue="__inherit__"
@@ -1520,7 +1575,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
   const activeRunningItem = queueItems.find((item) => item.id === activeRunningItemId);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+    <div className="flex min-h-0 flex-1 flex-col max-lg:overflow-y-auto lg:flex-row">
       <audio
         ref={previewAudioRef}
         onEnded={() => setPreviewingCueIndex(null)}
@@ -1548,7 +1603,7 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
             void handleImportSrtFiles(e.dataTransfer.files);
           }
         }}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col transition-colors ${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col max-lg:flex-none transition-colors ${
           isDraggingSrt ? "bg-accent/5 ring-2 ring-inset ring-accent/40" : ""
         }`}
       >
@@ -1573,7 +1628,18 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               />
             </label>
 
-            <Button variant="secondary" onPress={handlePickVideo}>
+            <input
+              ref={videoInputRef}
+              type="file"
+              accept={DUB_VIDEO_EXTENSIONS.map((ext) => `.${ext}`).join(",")}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file && resolvedActiveId) void handleUploadVideo(resolvedActiveId, file);
+                e.target.value = "";
+              }}
+            />
+            <Button variant="secondary" isDisabled={isUploadingVideo} onPress={handlePickVideo}>
               <Video className="h-4 w-4" />
               {selectedVideo ? t("dubReplaceVideoBtn") : t("dubPickVideoBtn")}
             </Button>
@@ -1612,6 +1678,71 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
 
         {/* Workspace Scroll Content */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
+          {videoUpload && !videoUpload.error && (
+            <div className="space-y-1.5 rounded-xl border border-separator bg-surface-secondary/50 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="min-w-0 truncate font-medium text-foreground">
+                  {t("dubUploadingVideo").replace("{name}", () => videoUpload.file.name)}
+                </span>
+                <span className="shrink-0 text-muted tabular-nums">
+                  {formatBytes(videoUpload.file.size * videoUpload.progress)} /{" "}
+                  {formatBytes(videoUpload.file.size)} · {Math.round(videoUpload.progress * 100)}%
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <div
+                  role="progressbar"
+                  aria-label={t("dubUploadingVideo").replace("{name}", () => videoUpload.file.name)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(videoUpload.progress * 100)}
+                  className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-tertiary"
+                >
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width] duration-200"
+                    style={{ width: `${Math.max(2, videoUpload.progress * 100)}%` }}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant="danger-soft"
+                  onPress={() => videoUploadAbortRef.current?.abort()}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  {t("cancelBtn")}
+                </Button>
+              </div>
+            </div>
+          )}
+          {videoUpload?.error && (
+            <Alert status="danger">
+              <Alert.Indicator />
+              <Alert.Content>
+                <Alert.Title className="break-all">{videoUpload.file.name}</Alert.Title>
+                <Alert.Description>{videoUpload.error}</Alert.Description>
+              </Alert.Content>
+              <div className="flex shrink-0 gap-1.5">
+                {videoUpload.canRetry && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => void handleUploadVideo(videoUpload.itemId, videoUpload.file)}
+                  >
+                    {t("toastRetryBtn")}
+                  </Button>
+                )}
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t("cancelBtn")}
+                  onPress={() => setVideoUpload(null)}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            </Alert>
+          )}
           {queueItems.length > 1 ? (
             <DubQueuePanel
               items={queueItems}
@@ -2068,7 +2199,9 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
             <Button
               variant="primary"
               fullWidth
-              isDisabled={!activeModelId || !hasRunnableContent || hasMissingRequiredVoice}
+              isDisabled={
+                !activeModelId || !hasRunnableContent || hasMissingRequiredVoice || isUploadingVideo
+              }
               isPending={isQueueRunning}
               onPress={handlePrimaryExport}
             >

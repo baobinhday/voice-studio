@@ -351,7 +351,6 @@ export const enDict = {
   dubSummarySpedUp: "{count} sped up",
   dubSummaryDrifted: "{count} drifted",
   dubNoSttModelToast: "Install at least one STT model in Models before extracting SRT from video.",
-  dubWebVideoHint: "Direct video picking requires the Desktop app to avoid high RAM usage.",
 
   timelineTitle: "Audio Editor",
   timelineSubtitle: "Arrange voice clips, layer background music, preview live, and export final audio.",
@@ -1017,6 +1016,21 @@ export const enDict = {
   errorBoundaryDesc:
     "Click below to send the diagnostic report directly to GitHub Issues so we can fix it quickly.",
   errorBoundaryReload: "Reload app",
+
+  sttSubtitleWeb: "Transcribe audio, video or a microphone recording into text and SRT subtitles.",
+  sttRecordHint: "Or record with your microphone. Transcription starts when you stop.",
+  micNeedsHttpsTitle: "Recording needs a secure connection",
+  micNeedsHttpsBody: "Browsers only allow the microphone over HTTPS or on localhost. Open this page over HTTPS, or upload a file instead.",
+  micDenied: "Microphone access is blocked. Allow it for this app or site, then try again.",
+  dubUploadingVideo: "Uploading {name}",
+  dubVideoBadType: "This video format isn't supported. Use one of: {formats}.",
+  dubVideoTooLarge: "This video is larger than the {max} limit.",
+  dubVideoUploadFailed: "The upload was interrupted. Check your connection and try again.",
+  serverManagedHint: "Set in the server configuration.",
+  serverEndpointTitle: "API Endpoint",
+  serverUrlLabel: "Server URL",
+  noApiKeysServerHint: "No access keys yet. Create one to call the API or MCP from another app.",
+  revealedKeyOnceHint: "Copy it now. You won't be able to see it again.",
 } as const;
 
 export type DictKey = keyof typeof enDict;

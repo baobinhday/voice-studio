@@ -360,7 +360,6 @@ export const viDict: LocaleDict = {
   dubSummarySpedUp: "{count} câu tăng tốc",
   dubSummaryDrifted: "{count} câu lệch mốc",
   dubNoSttModelToast: "Hãy cài đặt ít nhất một mô hình STT trong Kho mô hình trước khi tự tạo SRT.",
-  dubWebVideoHint: "Chọn tệp video trực tiếp hoạt động trong ứng dụng Desktop để không tốn RAM.",
 
   // Timeline page
   timelineTitle: "Dựng âm thanh",
@@ -1032,4 +1031,19 @@ export const viDict: LocaleDict = {
   errorBoundaryDesc:
     "Bấm nút bên dưới để gửi báo cáo lỗi kèm thông tin máy lên GitHub Issues giúp khắc phục nhanh nhất.",
   errorBoundaryReload: "Tải lại ứng dụng",
+
+  sttSubtitleWeb: "Chép lời file âm thanh, video hoặc bản ghi mic thành văn bản và phụ đề SRT.",
+  sttRecordHint: "Hoặc ghi âm bằng mic. Bấm dừng là bắt đầu chép lời.",
+  micNeedsHttpsTitle: "Ghi âm cần kết nối bảo mật",
+  micNeedsHttpsBody: "Trình duyệt chỉ cho dùng mic qua HTTPS hoặc localhost. Hãy mở trang này bằng HTTPS, hoặc tải file lên.",
+  micDenied: "Mic đang bị chặn. Hãy cấp quyền mic cho ứng dụng hoặc trang này rồi thử lại.",
+  dubUploadingVideo: "Đang tải lên {name}",
+  dubVideoBadType: "Không hỗ trợ định dạng video này. Hãy dùng: {formats}.",
+  dubVideoTooLarge: "Video vượt quá giới hạn {max}.",
+  dubVideoUploadFailed: "Tải lên bị gián đoạn. Hãy kiểm tra kết nối rồi thử lại.",
+  serverManagedHint: "Được đặt trong cấu hình máy chủ.",
+  serverEndpointTitle: "Địa chỉ API",
+  serverUrlLabel: "Địa chỉ máy chủ",
+  noApiKeysServerHint: "Chưa có khóa nào. Tạo khóa để gọi API hoặc MCP từ ứng dụng khác.",
+  revealedKeyOnceHint: "Hãy sao chép ngay. Bạn sẽ không xem lại được khóa này.",
 };

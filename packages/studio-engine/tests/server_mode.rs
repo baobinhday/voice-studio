@@ -193,6 +193,35 @@ async fn video_upload_validates_auth_field_and_extension() {
 }
 
 #[tokio::test]
+async fn transcription_accepts_only_known_uploads() {
+    let srv = TestServer::new(true).await;
+    let (_, body) = srv.upload("file", "a.mp4", true).await;
+    let id = body["video_upload_id"].as_str().unwrap();
+    let field = |name: &str, value: &str| {
+        format!("--XX\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    let file =
+        "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\r\n";
+
+    let cases = [
+        (field("video_upload_id", "../studio.db"), "Upload it again"),
+        (field("video_upload_id", "gone.mp4"), "Upload it again"),
+        (field("video_upload_id", id) + file, "not both"),
+        // A known upload gets past validation and stops at the missing model.
+        (field("video_upload_id", id), "model"),
+    ];
+    for (form, expected) in cases {
+        let req = Request::post("/api/v1/stt/transcribe")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XX")
+            .body(Body::from(format!("{form}--XX--\r\n")))
+            .unwrap();
+        let (status, body) = srv.send_raw(req, true).await;
+        assert!(status.is_client_error(), "{status} {body}");
+        assert!(body.to_string().contains(expected), "{expected}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn dubbing_rejects_unsafe_or_ambiguous_video_sources() {
     let srv = TestServer::new(true).await;
     let (_, body) = srv.upload("file", "a.mp4", true).await;

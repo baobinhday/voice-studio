@@ -5,7 +5,9 @@
   "scripts": {
     "dev:engine": "uv run --directory services/engine uvicorn app.main:app --host 127.0.0.1 --port 6868 --reload",
     "dev:desktop": "npm --prefix apps/desktop run tauri:dev",
+    "dev:web": "node apps/desktop/node_modules/vite/bin/vite.js apps/web",
     "build:desktop": "npm --prefix apps/desktop run build",
+    "build:web": "node apps/desktop/node_modules/vite/bin/vite.js build apps/web",
     "prepare:bundle": "node scripts/prepare-bundle.mjs",
     "build:release": "node scripts/build-release.mjs",
     "build:release:macos-arm64": "node scripts/build-release.mjs --target aarch64-apple-darwin",

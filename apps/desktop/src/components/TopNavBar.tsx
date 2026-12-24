@@ -767,7 +767,7 @@ export function TopNavBar() {
         <Popover isOpen={metricsOpen} onOpenChange={setMetricsOpen}>
           <Popover.Trigger
             aria-label={t("navBarRamCpuTitle")}
-            className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
+            className="max-md:hidden flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-separator bg-surface-secondary/70 px-2.5 text-xs transition-colors hover:bg-surface-secondary"
           >
             <span className="font-medium text-foreground tabular-nums">
               RAM {sys ? `${ramPercent}%` : "—"}
@@ -865,7 +865,7 @@ export function TopNavBar() {
             size="sm"
             variant="ghost"
             aria-label={t("navBarToggleLang")}
-            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 transition-colors hover:bg-surface-secondary"
+            className="max-md:hidden h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 transition-colors hover:bg-surface-secondary"
           >
             <LocaleFlag locale={locale} />
           </Button>
@@ -901,7 +901,7 @@ export function TopNavBar() {
             variant="ghost"
             aria-label={t("navBarToggleTheme")}
             onPress={() => setThemeMode(darkNow ? "light" : "dark")}
-            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+            className="max-md:hidden h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
           >
             {darkNow ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>

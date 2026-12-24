@@ -38,6 +38,7 @@ import {
   useEngineUrlStore,
 } from "../../lib/api";
 import { WebAudioTimelinePlayer } from "../../lib/webAudioTimeline";
+import { newId } from "../../lib/webCompat";
 
 export function TimelinePage() {
   const { t } = useT();
@@ -110,7 +111,7 @@ export function TimelinePage() {
         const bgmTrack =
           existingTracks.find((tr) => tr.track_type === "bgm") ?? existingTracks[0];
         const newClip: TimelineClip = {
-          id: crypto.randomUUID(),
+          id: newId(),
           generation_id: null,
           label: asset.label,
           audio_path: asset.audio_path,
@@ -129,7 +130,7 @@ export function TimelinePage() {
           : [
               ...existingTracks,
               {
-                id: crypto.randomUUID(),
+                id: newId(),
                 name: "Music",
                 track_type: "bgm",
                 order_index: existingTracks.length,
@@ -246,7 +247,7 @@ export function TimelinePage() {
 
   const addTrack = (trackType: "voice" | "bgm") => {
     const next: TimelineTrack = {
-      id: crypto.randomUUID(),
+      id: newId(),
       name: trackType === "bgm" ? `Music ${tracks.length + 1}` : `Voice ${tracks.length + 1}`,
       track_type: trackType,
       order_index: tracks.length,
@@ -267,7 +268,7 @@ export function TimelinePage() {
       0,
     );
     const clip: TimelineClip = {
-      id: crypto.randomUUID(),
+      id: newId(),
       generation_id: gen.id,
       label: gen.text_input.slice(0, 28) || gen.filename,
       audio_path: gen.filename,
@@ -291,7 +292,7 @@ export function TimelinePage() {
     try {
       const uploaded = await uploadProjectAudio(activeProject.id, file, file.name);
       const clip: TimelineClip = {
-        id: crypto.randomUUID(),
+        id: newId(),
         generation_id: null,
         label: uploaded.label,
         audio_path: uploaded.audio_path,
@@ -344,7 +345,7 @@ export function TimelinePage() {
     };
     const rightClip: TimelineClip = {
       ...selectedClip,
-      id: crypto.randomUUID(),
+      id: newId(),
       label: `${selectedClip.label} (2)`,
       start_sec: Number(playheadSec.toFixed(3)),
       offset_sec: Number((selectedClip.offset_sec + rel).toFixed(3)),

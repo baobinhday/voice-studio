@@ -26,6 +26,7 @@ use crate::media::{
 };
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
+use crate::uploads::resolve_video_upload;
 use crate::workers::load_driver_registry;
 
 /// Register TTS, STT, generation history, and output file serving routes.
@@ -206,6 +207,7 @@ async fn transcribe_stt(
     let mut model_id: Option<String> = None;
     let mut language: Option<String> = None;
     let mut task = "transcribe".to_string();
+    let mut video_upload_id: Option<String> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -238,12 +240,37 @@ async fn transcribe_stt(
                     task = t;
                 }
             }
+            Some("video_upload_id") => {
+                video_upload_id = field.text().await.ok().filter(|s| !s.trim().is_empty());
+            }
             _ => {}
         }
     }
 
-    let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("missing 'file' field".into()))?;
     let (norm_lang, norm_task) = normalize_stt_params(language, &task)?;
+    if let Some(upload_id) = video_upload_id {
+        if file_bytes.is_some() {
+            return Err(AppError::BadRequest(
+                "Provide either file or video_upload_id, not both".into(),
+            ));
+        }
+        let uploads_dir = state.settings.read().await.uploads_dir();
+        let audio_path = resolve_video_upload(&uploads_dir, upload_id.trim())?;
+        let res = run_stt_pipeline(
+            state,
+            SttPipelineRequest {
+                model_id_or_repo: model_id,
+                audio_path,
+                language: norm_lang,
+                task: norm_task,
+                priority: 1,
+            },
+        )
+        .await?;
+        return Ok(Json(format_stt_response(res)));
+    }
+
+    let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("missing 'file' field".into()))?;
     let outputs_dir = state.settings.read().await.outputs_dir();
     fs::create_dir_all(&outputs_dir)?;
     let temp_audio = outputs_dir.join(format!(

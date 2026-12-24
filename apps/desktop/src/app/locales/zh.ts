@@ -346,7 +346,6 @@ export const zhDict: LocaleDict = {
   dubSummarySpedUp: "{count} 条已加速",
   dubSummaryDrifted: "{count} 条有偏移",
   dubNoSttModelToast: "请先在“模型库”安装至少一个语音识别模型，再从视频提取字幕。",
-  dubWebVideoHint: "为避免占用过高内存，直接选取大视频文件请在桌面客户端中使用。",
 
   timelineTitle: "多轨音频剪辑",
   timelineSubtitle: "编排人声片段与背景音乐，实时监听混音效果并导出成品音频。",
@@ -1003,4 +1002,19 @@ export const zhDict: LocaleDict = {
   errorBoundaryDesc:
     "点击下方按钮可将诊断报告直接提交至 GitHub Issues，以便我们快速定位修复。",
   errorBoundaryReload: "重新加载应用",
+
+  sttSubtitleWeb: "将音频、视频或麦克风录音转写为文本和 SRT 字幕。",
+  sttRecordHint: "或使用麦克风录音，停止后自动开始转写。",
+  micNeedsHttpsTitle: "录音需要安全连接",
+  micNeedsHttpsBody: "浏览器仅允许在 HTTPS 或 localhost 下使用麦克风。请通过 HTTPS 打开此页面，或改为上传文件。",
+  micDenied: "麦克风访问被阻止。请为此应用或网站授予权限后重试。",
+  dubUploadingVideo: "正在上传 {name}",
+  dubVideoBadType: "不支持此视频格式。请使用：{formats}。",
+  dubVideoTooLarge: "视频超过 {max} 的大小上限。",
+  dubVideoUploadFailed: "上传中断。请检查网络连接后重试。",
+  serverManagedHint: "由服务器配置决定。",
+  serverEndpointTitle: "API 服务地址",
+  serverUrlLabel: "服务器地址",
+  noApiKeysServerHint: "暂无访问密钥。创建密钥后即可从其他应用调用 API 或 MCP。",
+  revealedKeyOnceHint: "请立即复制，之后将无法再次查看。",
 };

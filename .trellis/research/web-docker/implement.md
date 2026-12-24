@@ -15,13 +15,13 @@
   - [x] Test mới trong `packages/studio-engine/tests/`: server mode, quyền ngoài loopback, upload hợp lệ/sai đuôi/quá cỡ/path traversal
   - *Kiểm chứng:* `cargo test --manifest-path packages/studio-engine/Cargo.toml`; chạy engine, mở SSE, gửi `SIGTERM`
 
-- [ ] **Phase 2: Bản web**
-  - [ ] Tạo `apps/web` và script `dev:web`, `build:web` trong `package.json` gốc
-  - [ ] `DEFAULT_ENGINE_URL` theo cùng domain trong `lib/api.ts`
-  - [ ] Ẩn phần chỉ có ở desktop và phần mạng khi `server_mode` trong Settings, Integrations, Model Hub, Voices, STT, Dubbing
-  - [ ] Upload video có tiến độ, huỷ và lỗi trong `DubbingPage.tsx`
-  - [ ] Ghi mic rồi chép lời trong `SpeechToTextPage.tsx`, gồm trường hợp thiếu HTTPS
-  - [ ] Chuỗi mới ở 7 file locale; cập nhật `apiDocsData.ts`
+- [x] **Phase 2: Bản web**
+  - [x] Tạo `apps/web` và script `dev:web`, `build:web` trong `package.json` gốc
+  - [x] `DEFAULT_ENGINE_URL` theo cùng domain trong `lib/api.ts`
+  - [x] Ẩn phần chỉ có ở desktop và phần mạng khi `server_mode` trong Settings, Integrations, Model Hub, Voices, STT, Dubbing
+  - [x] Upload video có tiến độ, huỷ và lỗi trong `DubbingPage.tsx`
+  - [x] Ghi mic rồi chép lời trong `SpeechToTextPage.tsx`, gồm trường hợp thiếu HTTPS
+  - [x] Chuỗi mới ở 7 file locale; cập nhật `apiDocsData.ts`
   - *Kiểm chứng:* `npm run build:desktop`, `npm run build:web`; mở các trang ở 390px và 1280px, sáng và tối
 
 - [ ] **Phase 3: Docker**

@@ -54,6 +54,7 @@ import {
   MCP_TOOLS_REFERENCE,
   type McpInstallTarget,
 } from "./apiDocsData";
+import { copyText } from "../../lib/webCompat";
 
 interface EngineSettingsNetwork {
   lan_mode: boolean;
@@ -63,6 +64,7 @@ interface EngineSettingsNetwork {
   bind_host?: string;
   lan_ip?: string | null;
   lan_url?: string | null;
+  server_mode?: boolean;
 }
 
 interface ApiKeyItem {
@@ -94,7 +96,7 @@ function CopyInlineButton({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     setCopied(true);
     toast.success(t("toastCopied"));
     setTimeout(() => setCopied(false), 1600);
@@ -170,6 +172,7 @@ export function IntegrationsPage() {
     }
   }, [settingsQuery.data?.configured_port, settingsQuery.data?.port]);
 
+  const serverMode = settingsQuery.data?.server_mode ?? false;
   const lanMode = settingsQuery.data?.lan_mode ?? false;
   const lanUrl = settingsQuery.data?.lan_url ?? null;
   const apiKeys = apiKeysQuery.data?.api_keys ?? [];
@@ -266,6 +269,7 @@ export function IntegrationsPage() {
       return res;
     },
     onSuccess: () => {
+      setRevealedNewKey(null);
       queryClient.invalidateQueries({ queryKey: ["api-keys"] });
       queryClient.invalidateQueries({ queryKey: ["settings"] });
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
@@ -278,7 +282,7 @@ export function IntegrationsPage() {
 
   const handleCopyListKey = async (item: ApiKeyItem) => {
     if (!item.secret_key) return;
-    await navigator.clipboard.writeText(item.secret_key);
+    await copyText(item.secret_key);
     setCopiedKeyId(item.id);
     toast.success(t("toastCopied"));
     setTimeout(() => setCopiedKeyId((cur) => (cur === item.id ? null : cur)), 1600);
@@ -295,12 +299,16 @@ export function IntegrationsPage() {
     installedModels.find((m) => m.task_type === "stt")?.hf_repo_id ??
     "mlx-community/whisper-large-v3-turbo";
 
-  const firstStoredSecret = apiKeys.find((k) => Boolean(k.secret_key))?.secret_key ?? null;
-  const activeBaseUrl = lanMode && lanUrl ? lanUrl : baseUrl;
+  // Server mode never returns stored secrets, so fall back to the key that was just created.
+  const bearerToken =
+    apiKeys.find((k) => Boolean(k.secret_key))?.secret_key ??
+    revealedNewKey ??
+    (serverMode ? "YOUR_ACCESS_KEY" : null);
+  const activeBaseUrl = !serverMode && lanMode && lanUrl ? lanUrl : baseUrl;
   const docCtx: DocContext = {
     baseUrl: activeBaseUrl,
-    apiKey: firstStoredSecret ?? (lanMode ? "YOUR_ACCESS_KEY" : "local-voice-studio"),
-    includeAuthHeader: lanMode || Boolean(firstStoredSecret),
+    apiKey: bearerToken ?? (lanMode ? "YOUR_ACCESS_KEY" : "local-voice-studio"),
+    includeAuthHeader: lanMode || Boolean(bearerToken),
     ttsModel: defaultTtsModel,
     sttModel: defaultSttModel,
   };
@@ -308,8 +316,8 @@ export function IntegrationsPage() {
   const mcpHttpServer: Record<string, unknown> = {
     type: "streamable-http",
     url: `${activeBaseUrl}/mcp`,
-    ...(lanMode && firstStoredSecret
-      ? { headers: { Authorization: `Bearer ${firstStoredSecret}` } }
+    ...(lanMode && bearerToken
+      ? { headers: { Authorization: `Bearer ${bearerToken}` } }
       : {}),
   };
 
@@ -342,7 +350,7 @@ export function IntegrationsPage() {
   const normalizedTab: IntegrationsSubTab = subTab === "mcp" ? "mcp" : "api";
   const mcpInstallSnippet = buildMcpInstallSnippet(mcpInstallTarget, {
     mcpUrl: `${activeBaseUrl}/mcp`,
-    bearerToken: firstStoredSecret,
+    bearerToken,
     lanMode,
     locale,
   });
@@ -351,7 +359,9 @@ export function IntegrationsPage() {
     <div className="mx-auto max-w-5xl space-y-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("integrationsTitle")}</h1>
-        <p className="mt-1 text-sm text-muted">{t("integrationsSubtitle")}</p>
+        {!serverMode && (
+          <p className="mt-1 text-sm text-muted">{t("integrationsSubtitle")}</p>
+        )}
       </div>
 
       <Tabs
@@ -385,34 +395,40 @@ export function IntegrationsPage() {
               <div className="flex items-start gap-2.5">
                 <Wifi className="mt-0.5 h-5 w-5 text-accent" />
                 <div>
-                  <Card.Title>{t("apiEndpointCardTitle")}</Card.Title>
+                  <Card.Title>
+                    {t(serverMode ? "serverEndpointTitle" : "apiEndpointCardTitle")}
+                  </Card.Title>
                   <Card.Description>
                     OpenAI Base: <code className="font-mono">{activeBaseUrl}/v1</code>
                   </Card.Description>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <Chip size="sm" variant="soft" color={lanMode ? "success" : "default"}>
-                  {lanMode ? t("lanStatusActive") : t("lanStatusLocalOnly")}
-                </Chip>
-                <a
-                  href={`${baseUrl}/docs`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  {t("openSwaggerBtn")}
-                </a>
-              </div>
+              {!serverMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Chip size="sm" variant="soft" color={lanMode ? "success" : "default"}>
+                    {lanMode ? t("lanStatusActive") : t("lanStatusLocalOnly")}
+                  </Chip>
+                  <a
+                    href={`${baseUrl}/docs`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {t("openSwaggerBtn")}
+                  </a>
+                </div>
+              )}
             </Card.Header>
 
             <Card.Content className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-secondary px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <div className="text-xs text-muted">{t("localUrlLabel")}</div>
+                    <div className="text-xs text-muted">
+                      {t(serverMode ? "serverUrlLabel" : "localUrlLabel")}
+                    </div>
                     <code className="block truncate font-mono text-xs font-medium text-foreground">
                       {baseUrl}
                     </code>
@@ -439,61 +455,65 @@ export function IntegrationsPage() {
                 )}
               </div>
 
-              <form
-                className="flex flex-wrap items-end justify-between gap-3 border-t border-separator pt-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleApplyPort();
-                }}
-              >
-                <div className="flex min-w-[220px] flex-1 flex-col gap-2">
-                  <Label htmlFor="api-custom-port">{t("customPortLabel")}</Label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="api-custom-port"
-                      variant="secondary"
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      value={portInput}
-                      onChange={(e) => setPortInput(e.target.value)}
-                      className="w-36 font-mono tabular-nums"
-                    />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      variant="secondary"
-                      isPending={updatePortMut.isPending}
-                      isDisabled={
-                        portInput.trim() ===
-                        String(settingsQuery.data?.configured_port ?? settingsQuery.data?.port ?? 6868)
-                      }
+              {!serverMode && (
+                <>
+                  <form
+                    className="flex flex-wrap items-end justify-between gap-3 border-t border-separator pt-4"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleApplyPort();
+                    }}
+                  >
+                    <div className="flex min-w-[220px] flex-1 flex-col gap-2">
+                      <Label htmlFor="api-custom-port">{t("customPortLabel")}</Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="api-custom-port"
+                          variant="secondary"
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={portInput}
+                          onChange={(e) => setPortInput(e.target.value)}
+                          className="w-36 font-mono tabular-nums"
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="secondary"
+                          isPending={updatePortMut.isPending}
+                          isDisabled={
+                            portInput.trim() ===
+                            String(settingsQuery.data?.configured_port ?? settingsQuery.data?.port ?? 6868)
+                          }
+                        >
+                          {t("applyPortBtn")}
+                        </Button>
+                      </div>
+                      <p className="text-xs text-muted">{t("customPortHint")}</p>
+                    </div>
+                  </form>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator pt-4">
+                    <Switch
+                      isSelected={lanMode}
+                      isDisabled={toggleLanMut.isPending}
+                      onChange={handleToggleLan}
                     >
-                      {t("applyPortBtn")}
-                    </Button>
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                        <span className="text-sm">{t("lanModeLabel")}</span>
+                      </Switch.Content>
+                    </Switch>
+
+                    {toggleLanMut.isPending && (
+                      <span className="text-xs text-muted">{t("lanApplyingRestart")}</span>
+                    )}
                   </div>
-                  <p className="text-xs text-muted">{t("customPortHint")}</p>
-                </div>
-              </form>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator pt-4">
-                <Switch
-                  isSelected={lanMode}
-                  isDisabled={toggleLanMut.isPending}
-                  onChange={handleToggleLan}
-                >
-                  <Switch.Content>
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <span className="text-sm">{t("lanModeLabel")}</span>
-                  </Switch.Content>
-                </Switch>
-
-                {toggleLanMut.isPending && (
-                  <span className="text-xs text-muted">{t("lanApplyingRestart")}</span>
-                )}
-              </div>
+                </>
+              )}
             </Card.Content>
           </Card>
 
@@ -541,6 +561,7 @@ export function IntegrationsPage() {
                       <Alert.Title>{t("revealedKeyTitle")}</Alert.Title>
                       <Alert.Description>
                         <code className="break-all font-mono text-xs">{revealedNewKey}</code>
+                        {serverMode && <p className="mt-1">{t("revealedKeyOnceHint")}</p>}
                       </Alert.Description>
                     </div>
                     <CopyInlineButton text={revealedNewKey} />
@@ -549,7 +570,7 @@ export function IntegrationsPage() {
               )}
 
               {apiKeys.length === 0 ? (
-                <p className="text-sm text-muted">{t("noApiKeysHint")}</p>
+                <p className="text-sm text-muted">{t(serverMode ? "noApiKeysServerHint" : "noApiKeysHint")}</p>
               ) : (
                 <div className="space-y-2">
                   {apiKeys.map((k) => {
@@ -568,7 +589,7 @@ export function IntegrationsPage() {
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-medium text-foreground">{k.name}</span>
-                            {!hasSecret && (
+                            {!hasSecret && !serverMode && (
                               <Chip size="sm" variant="soft" color="warning">
                                 {t("apiKeyLegacyHint")}
                               </Chip>
@@ -603,19 +624,21 @@ export function IntegrationsPage() {
                             </Tooltip>
                           )}
 
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            isDisabled={!hasSecret}
-                            onPress={() => handleCopyListKey(k)}
-                          >
-                            {copiedKeyId === k.id ? (
-                              <Check className="h-3.5 w-3.5 text-success" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                            {copiedKeyId === k.id ? t("copiedBtn") : t("copyBtn")}
-                          </Button>
+                          {(hasSecret || !serverMode) && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              isDisabled={!hasSecret}
+                              onPress={() => handleCopyListKey(k)}
+                            >
+                              {copiedKeyId === k.id ? (
+                                <Check className="h-3.5 w-3.5 text-success" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                              {copiedKeyId === k.id ? t("copiedBtn") : t("copyBtn")}
+                            </Button>
+                          )}
 
                           <Button
                             size="sm"
@@ -854,27 +877,30 @@ export function IntegrationsPage() {
                 <CopyInlineButton text={`${activeBaseUrl}/mcp`} />
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-secondary px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs text-muted">stdio Bridge CLI</div>
-                  <code className="block truncate font-mono text-xs font-medium text-foreground">
-                    voice-studio-mcp
-                  </code>
+              {/* The stdio bridge cannot send an access key, which a server always requires. */}
+              {!serverMode && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-secondary px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs text-muted">stdio Bridge CLI</div>
+                    <code className="block truncate font-mono text-xs font-medium text-foreground">
+                      voice-studio-mcp
+                    </code>
+                  </div>
+                  <CopyInlineButton text="voice-studio-mcp" />
                 </div>
-                <CopyInlineButton text="voice-studio-mcp" />
-              </div>
+              )}
             </Card.Content>
           </Card>
 
           <CopyCodeCard title={t("mcpHttpTitle")} code={mcpHttpConfig} />
-          <CopyCodeCard title={t("mcpStdioTitle")} code={mcpStdioConfig} />
+          {!serverMode && <CopyCodeCard title={t("mcpStdioTitle")} code={mcpStdioConfig} />}
 
           <Card>
             <Card.Header className="flex-row items-start gap-2.5">
               <Wrench className="mt-0.5 h-5 w-5 text-accent" />
               <div>
                 <Card.Title>{t("mcpToolsTitle")}</Card.Title>
-                <Card.Description>{t("mcpToolsSubtitle")}</Card.Description>
+                {!serverMode && <Card.Description>{t("mcpToolsSubtitle")}</Card.Description>}
               </div>
             </Card.Header>
             <Card.Content className="grid gap-3 sm:grid-cols-2">

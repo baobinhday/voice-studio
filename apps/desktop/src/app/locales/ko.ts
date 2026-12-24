@@ -347,7 +347,6 @@ export const koDict: LocaleDict = {
   dubSummarySpedUp: "{count}개 배속",
   dubSummaryDrifted: "{count}개 지연",
   dubNoSttModelToast: "영상에서 SRT를 추출하려면 모델 허브에서 STT 모델을 하나 이상 설치하세요.",
-  dubWebVideoHint: "메모리 과부하 방지를 위해 대용량 영상 직접 선택은 데스크톱 앱에서 지원됩니다.",
 
   timelineTitle: "오디오 편집기",
   timelineSubtitle: "음성 클립과 배경음악을 배치해 실시간으로 미리듣고 최종 믹스를 내보냅니다.",
@@ -1005,4 +1004,19 @@ export const koDict: LocaleDict = {
   errorBoundaryDesc:
     "아래 버튼을 눌러 진단 리포트를 GitHub Issues로 바로 전송하면 빠르게 해결할 수 있습니다.",
   errorBoundaryReload: "앱 다시 불러오기",
+
+  sttSubtitleWeb: "오디오·비디오 파일이나 마이크 녹음을 텍스트와 SRT 자막으로 변환합니다.",
+  sttRecordHint: "또는 마이크로 녹음하세요. 녹음을 멈추면 변환이 시작됩니다.",
+  micNeedsHttpsTitle: "녹음하려면 보안 연결이 필요합니다",
+  micNeedsHttpsBody: "브라우저는 HTTPS 또는 localhost에서만 마이크를 허용합니다. HTTPS로 열거나 파일을 업로드하세요.",
+  micDenied: "마이크 접근이 차단되었습니다. 이 앱 또는 사이트에 권한을 허용한 뒤 다시 시도하세요.",
+  dubUploadingVideo: "{name} 업로드 중",
+  dubVideoBadType: "지원하지 않는 비디오 형식입니다. 지원 형식: {formats}",
+  dubVideoTooLarge: "비디오가 최대 크기 {max}를 초과합니다.",
+  dubVideoUploadFailed: "업로드가 중단되었습니다. 연결을 확인하고 다시 시도하세요.",
+  serverManagedHint: "서버 설정에서 관리됩니다.",
+  serverEndpointTitle: "API 엔드포인트",
+  serverUrlLabel: "서버 URL",
+  noApiKeysServerHint: "아직 액세스 키가 없습니다. 다른 앱에서 API나 MCP를 호출하려면 키를 만드세요.",
+  revealedKeyOnceHint: "지금 복사하세요. 다시 볼 수 없습니다.",
 };

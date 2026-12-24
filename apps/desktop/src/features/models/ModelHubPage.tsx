@@ -77,6 +77,7 @@ import {
   updateInstalledModel,
   useDownloadStore,
   useModelLoadStore,
+  useServerMode,
 } from "../../lib/api";
 import { type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
 import {
@@ -739,6 +740,7 @@ export function ModelHubPage() {
     assessment: DiskSpaceAssessment;
   } | null>(null);
   const [updateDiskRiskApproved, setUpdateDiskRiskApproved] = useState(false);
+  const serverMode = useServerMode();
   const [adapterSourceDir, setAdapterSourceDir] = useState("");
   const [adapterApproved, setAdapterApproved] = useState(false);
 
@@ -1701,7 +1703,7 @@ export function ModelHubPage() {
             <Tabs.Panel id="discover" className="space-y-4 pt-4">
               {/* Search, Task & Language Filters + Smooth Toggle & View Switch */}
               <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap max-md:basis-full items-center gap-2">
                   <form
                     onSubmit={handleSearchSubmit}
                     className="flex min-w-[220px] max-w-md flex-1 items-center gap-1.5"
@@ -2699,38 +2701,41 @@ export function ModelHubPage() {
             })}
           </div>
 
-          <div className="space-y-3 border-t border-separator pt-4">
-            <p className="text-xs font-medium text-muted">
-              {t("adapterCustomSectionTitle")}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                fullWidth
-                variant="secondary"
-                aria-label={t("adapterPathPlaceholder")}
-                value={adapterSourceDir}
-                onChange={(e) => setAdapterSourceDir(e.target.value)}
-                placeholder={t("adapterPathPlaceholder")}
-                className="min-w-56 flex-1"
-              />
-              <Button
-                variant="primary"
-                isDisabled={!adapterSourceDir.trim() || !adapterApproved}
-                isPending={importAdapterMutation.isPending}
-                onPress={() => importAdapterMutation.mutate()}
-              >
-                {t("adapterImportBtn")}
-              </Button>
+          {/* Imports read a folder on the engine host, which server users cannot reach. */}
+          {!serverMode && (
+            <div className="space-y-3 border-t border-separator pt-4">
+              <p className="text-xs font-medium text-muted">
+                {t("adapterCustomSectionTitle")}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  fullWidth
+                  variant="secondary"
+                  aria-label={t("adapterPathPlaceholder")}
+                  value={adapterSourceDir}
+                  onChange={(e) => setAdapterSourceDir(e.target.value)}
+                  placeholder={t("adapterPathPlaceholder")}
+                  className="min-w-56 flex-1"
+                />
+                <Button
+                  variant="primary"
+                  isDisabled={!adapterSourceDir.trim() || !adapterApproved}
+                  isPending={importAdapterMutation.isPending}
+                  onPress={() => importAdapterMutation.mutate()}
+                >
+                  {t("adapterImportBtn")}
+                </Button>
+              </div>
+              <Checkbox isSelected={adapterApproved} onChange={setAdapterApproved}>
+                <Checkbox.Content>
+                  <Checkbox.Control>
+                    <Checkbox.Indicator />
+                  </Checkbox.Control>
+                  {t("adapterApprove")}
+                </Checkbox.Content>
+              </Checkbox>
             </div>
-            <Checkbox isSelected={adapterApproved} onChange={setAdapterApproved}>
-              <Checkbox.Content>
-                <Checkbox.Control>
-                  <Checkbox.Indicator />
-                </Checkbox.Control>
-                {t("adapterApprove")}
-              </Checkbox.Content>
-            </Checkbox>
-          </div>
+          )}
         </Tabs.Panel>
       </Tabs>
         </Card.Content>

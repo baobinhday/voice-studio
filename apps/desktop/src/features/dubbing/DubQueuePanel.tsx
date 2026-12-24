@@ -28,8 +28,10 @@ function shortRepoName(repoId: string): string {
   return parts[parts.length - 1] || repoId;
 }
 
+/** Source video: a local `path` picked in the desktop app, or an `uploadId` from the browser. */
 export interface LocalVideoFile {
-  path: string;
+  path?: string;
+  uploadId?: string;
   name: string;
   size: number;
 }

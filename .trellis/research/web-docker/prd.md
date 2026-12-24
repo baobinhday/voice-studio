@@ -62,7 +62,7 @@
 - **Dữ liệu:** Tạo lại container không mất DB, giọng, output, model hay venv.
 - **Tương thích:** Desktop giữ nguyên hành vi khi không bật server mode. API chỉ thêm trường.
 - **Vận hành:** `docker stop` tắt êm trong 10 giây, kể cả khi trang web đang mở.
-- **UI:** Đủ 6 trạng thái bắt buộc, chuỗi mới có ở cả 7 ngôn ngữ.
+- **UI:** Đủ 6 trạng thái bắt buộc, chuỗi mới có ở cả 7 ngôn ngữ của desktop. Bản web chỉ có tiếng Anh và tiếng Việt (chốt 2026-12-24).
 
 ---
 

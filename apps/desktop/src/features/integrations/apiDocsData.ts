@@ -208,13 +208,12 @@ function multipartSnippet(
       : "";
     const headersArg = ctx.includeAuthHeader ? ", headers=headers" : "";
     const dataPairs = fields.map(([k, v]) => `    "${k}": ${JSON.stringify(v)},`).join("\n");
+    const dataBlock = fields.length > 0 ? `data = {\n${dataPairs}\n}\n` : "";
+    const dataArg = fields.length > 0 ? ", data=data" : "";
     return `import requests
 
-${headersLine}data = {
-${dataPairs}
-}
-with open("${fileName}", "rb") as f:
-    res = requests.post("${url}", files={"${fileField}": f}, data=data${headersArg})
+${headersLine}${dataBlock}with open("${fileName}", "rb") as f:
+    res = requests.post("${url}", files={"${fileField}": f}${dataArg}${headersArg})
 res.raise_for_status()
 print(res.json())`;
   }
@@ -224,14 +223,13 @@ print(res.json())`;
       ? `\n    .bearer_auth("${ctx.apiKey}")`
       : "";
     const textChains = fields
-      .map(([k, v]) => `    .text("${k}", ${JSON.stringify(v)})`)
-      .join("\n");
+      .map(([k, v]) => `\n    .text("${k}", ${JSON.stringify(v)})`)
+      .join("");
     return `use reqwest::{Client, multipart};
 
 let form = multipart::Form::new()
     .file("${fileField}", "${fileName}")
-    .await?
-${textChains};
+    .await?${textChains};
 
 let res = Client::new()
     .post("${url}")${bearerChain}
@@ -244,8 +242,8 @@ println!("{}", res.text().await?);`;
 
   // javascript
   const appendLines = fields
-    .map(([k, v]) => `form.append("${k}", ${JSON.stringify(v)});`)
-    .join("\n");
+    .map(([k, v]) => `\nform.append("${k}", ${JSON.stringify(v)});`)
+    .join("");
   const headersPart = ctx.includeAuthHeader
     ? `,\n  headers: { "Authorization": "Bearer ${ctx.apiKey}" }`
     : "";
@@ -253,8 +251,7 @@ println!("{}", res.text().await?);`;
 
 const form = new FormData();
 const bytes = await fs.readFile("${fileName}");
-form.append("${fileField}", new Blob([bytes]), "${fileName}");
-${appendLines}
+form.append("${fileField}", new Blob([bytes]), "${fileName}");${appendLines}
 
 const res = await fetch("${url}", {
   method: "POST",
@@ -583,6 +580,19 @@ export const API_GROUPS: ApiGroupDoc[] = [
           }),
       },
       {
+        id: "dub-video-upload",
+        method: "POST",
+        path: "/api/v1/dubbing/video",
+        titleEn: "Upload Source Video",
+        titleVi: "Tải lên video gốc",
+        descEn:
+          "Uploads a video (MP4, MOV, MKV, WEBM, AVI, M4V, TS; up to 2 GB) and returns video_upload_id. Uploads expire after 24 hours without use.",
+        descVi:
+          "Tải lên video (MP4, MOV, MKV, WEBM, AVI, M4V, TS; tối đa 2 GB) và trả về video_upload_id. File tự xóa sau 24 giờ không dùng.",
+        buildSnippet: (lang, ctx) =>
+          multipartSnippet(lang, ctx, "/api/v1/dubbing/video", "file", "video.mp4", []),
+      },
+      {
         id: "dub-srt",
         method: "POST",
         path: "/api/v1/dubbing/srt",
@@ -590,6 +600,14 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Lồng tiếng khớp mốc thời gian .SRT",
         descEn: "Synthesizes each subtitle cue and time-stretches audio to align with SRT timestamps.",
         descVi: "Đọc từng câu phụ đề và tự co giãn tốc độ để khớp chính xác mốc giờ trong file SRT.",
+        params: [
+          {
+            name: "video_upload_id",
+            type: "string",
+            descEn: "Video from /api/v1/dubbing/video. Use with output_format \"mp4\".",
+            descVi: "Video từ /api/v1/dubbing/video. Dùng với output_format \"mp4\".",
+          },
+        ],
         buildSnippet: (lang, ctx) =>
           jsonRequestSnippet(lang, ctx, "POST", "/api/v1/dubbing/srt", {
             default_model_id: ctx.ttsModel,

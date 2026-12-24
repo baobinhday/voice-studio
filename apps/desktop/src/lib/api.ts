@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@heroui/react";
 import { create } from "zustand";
 
@@ -11,7 +11,11 @@ import type {
   DiskSpaceSnapshot,
 } from "./diskGuard";
 
-export const DEFAULT_ENGINE_URL = "http://127.0.0.1:6868";
+/** The web build is served from the same origin as the engine API; desktop talks to a local port. */
+export const DEFAULT_ENGINE_URL =
+  import.meta.env.VITE_WEB_APP === "true"
+    ? window.location.origin
+    : "http://127.0.0.1:6868";
 
 export interface HardwareProfile {
   os: string;
@@ -587,6 +591,15 @@ export function isTauriRuntime(): boolean {
 export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(cmd, args);
+}
+
+/** True when the engine runs as a shared server that owns its own network and storage settings. */
+export function useServerMode(): boolean {
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => apiFetch<{ server_mode?: boolean }>("/api/v1/settings"),
+  });
+  return settingsQuery.data?.server_mode ?? false;
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -1604,13 +1617,36 @@ export function saveDesignedVoice(payload: {
   return requestJsonWithRestartHint<VoiceProfile>("/api/v1/voices/design/save", "POST", payload);
 }
 
-export async function transcribeAudioFile(
+interface TranscribeOptions {
+  modelId?: string;
+  language?: string;
+  task?: "transcribe" | "translate";
+}
+
+export function transcribeAudioFile(
   file: File,
-  opts?: { modelId?: string; language?: string; task?: "transcribe" | "translate" },
+  opts?: TranscribeOptions,
 ): Promise<SttTranscribeResult> {
-  const baseUrl = await getEngineBaseUrl();
   const form = new FormData();
   form.append("file", file, file.name);
+  return postTranscribeForm(form, opts);
+}
+
+/** Transcribe a video already sent with `uploadDubVideo`. */
+export function transcribeUploadedVideo(
+  uploadId: string,
+  opts?: TranscribeOptions,
+): Promise<SttTranscribeResult> {
+  const form = new FormData();
+  form.append("video_upload_id", uploadId);
+  return postTranscribeForm(form, opts);
+}
+
+async function postTranscribeForm(
+  form: FormData,
+  opts?: TranscribeOptions,
+): Promise<SttTranscribeResult> {
+  const baseUrl = await getEngineBaseUrl();
   if (opts?.modelId) form.append("model_id", opts.modelId);
   if (opts?.language && opts.language !== "auto") form.append("language", opts.language);
   if (opts?.task) form.append("task", opts.task);
@@ -1636,7 +1672,7 @@ export async function transcribeAudioFile(
 
 export function transcribeLocalMediaPath(
   filePath: string,
-  opts?: { modelId?: string; language?: string; task?: "transcribe" | "translate" },
+  opts?: TranscribeOptions,
 ): Promise<SttTranscribeResult> {
   return apiFetch<SttTranscribeResult>("/api/v1/stt/transcribe-path", {
     method: "POST",
@@ -1646,6 +1682,66 @@ export function transcribeLocalMediaPath(
       language: opts?.language && opts.language !== "auto" ? opts.language : null,
       task: opts?.task ?? "transcribe",
     }),
+  });
+}
+
+/** Limits enforced by the engine; checked here first so a bad file fails before uploading. */
+export const DUB_VIDEO_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts"];
+export const DUB_VIDEO_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+export interface UploadedVideo {
+  video_upload_id: string;
+  name: string;
+  size: number;
+}
+
+function dubVideoTooLargeMessage(): string {
+  return translate("dubVideoTooLarge").replace("{max}", formatBytes(DUB_VIDEO_MAX_BYTES));
+}
+
+/** Explain why the engine would refuse this file, or return null when it can be uploaded. */
+export function dubVideoProblem(file: File): string | null {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  if (!DUB_VIDEO_EXTENSIONS.includes(ext)) {
+    const formats = DUB_VIDEO_EXTENSIONS.map((item) => item.toUpperCase()).join(", ");
+    return translate("dubVideoBadType").replace("{formats}", formats);
+  }
+  return file.size > DUB_VIDEO_MAX_BYTES ? dubVideoTooLargeMessage() : null;
+}
+
+/** Upload a source video for dubbing. Uses XHR because fetch cannot report upload progress. */
+export async function uploadDubVideo(
+  file: File,
+  opts: { signal: AbortSignal; onProgress: (fraction: number) => void },
+): Promise<UploadedVideo> {
+  const baseUrl = await getEngineBaseUrl();
+  opts.signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    opts.signal.addEventListener("abort", abort, { once: true });
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) opts.onProgress(ev.loaded / ev.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status === 413) return reject(new Error(dubVideoTooLargeMessage()));
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // A proxy may answer with HTML; fall back to the status code below.
+      }
+      if (xhr.status === 200 && body) return resolve(body as UploadedVideo);
+      const fallback = `HTTP ${xhr.status}`;
+      reject(new Error(formatApiErrorDetail((body as { detail?: unknown })?.detail, fallback)));
+    };
+    xhr.onerror = () => reject(new Error(translate("dubVideoUploadFailed")));
+    xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+    xhr.onloadend = () => opts.signal.removeEventListener("abort", abort);
+    xhr.open("POST", `${baseUrl}/api/v1/dubbing/video`);
+    const form = new FormData();
+    form.append("file", file, file.name);
+    xhr.send(form);
   });
 }
 

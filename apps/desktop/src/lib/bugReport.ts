@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { translate } from "../app/i18n";
 import { getEngineBaseUrl, isTauriRuntime, openExternalUrl } from "./api";
 import { APP_VERSION } from "./updateCheck";
+import { copyText } from "./webCompat";
 
 const GITHUB_ISSUES_NEW_URL = "https://github.com/nasa8x/voice-studio/issues/new";
 const MAX_CLIENT_ERRORS = 15;
@@ -537,13 +538,11 @@ export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promi
   });
 
   let copied = false;
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(fullBody);
-      copied = true;
-    } catch {
-      copied = false;
-    }
+  try {
+    await copyText(fullBody);
+    copied = true;
+  } catch {
+    copied = false;
   }
 
   try {

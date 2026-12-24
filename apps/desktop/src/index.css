@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* Explicit source so apps/web, which has another Vite root, generates the same classes. */
+@import "tailwindcss" source("..");
 @import "@heroui/styles";
 
 :root,
@@ -515,5 +516,22 @@
   }
   50% {
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent);
+  }
+}
+
+/* Phones (browser only; the desktop window is at least 960px wide): let fields shrink to fit. */
+@media (max-width: 767px) {
+  main .grid > *,
+  main form > *,
+  main input {
+    min-width: 0;
+  }
+
+  main .alert {
+    flex-wrap: wrap;
+  }
+
+  main .alert__content {
+    flex-basis: calc(100% - 3rem);
   }
 }

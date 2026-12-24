@@ -21,7 +21,7 @@ Client OpenAI / MCP ─ Bearer ─► web
 
 | Phần | Thay đổi |
 |---|---|
-| `apps/web/` (mới) | `index.html`, `main.tsx`, `index.css`, `vite.config.ts`, `Dockerfile`, cấu hình nginx. Không chứa tính năng |
+| `apps/web/` (mới) | `index.html`, `main.tsx`, `vite.config.mts`, `Dockerfile`, cấu hình nginx. Không chứa tính năng |
 | `apps/desktop/src` | Tiếp tục là nguồn UI duy nhất; thêm nhánh cho web và server mode |
 | `packages/studio-engine` | Server mode, upload video, `SIGTERM`, đóng SSE khi tắt; `Dockerfile` và entrypoint |
 | Gốc repo | `docker-compose.yml`, `docker-compose.gpu.yml`, `.env.example`, `.dockerignore` |
@@ -69,7 +69,7 @@ Bắt cả `SIGINT` và `SIGTERM`. `stream_events` kết thúc luồng khi nhậ
 ```typescript
 // Vite thay biến này lúc build; desktop không đặt nên giữ URL cũ
 export const DEFAULT_ENGINE_URL =
-  import.meta.env.VITE_SAME_ORIGIN === "true" ? window.location.origin : "http://127.0.0.1:6868";
+  import.meta.env.VITE_WEB_APP === "true" ? window.location.origin : "http://127.0.0.1:6868";
 
 export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 ```
@@ -78,7 +78,10 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 - `IntegrationsPage` dùng địa chỉ đang mở khi `server_mode`, không dùng `lan_url`.
 - Upload video dùng `XMLHttpRequest` vì `fetch` không báo tiến độ tải lên.
 - `getUserMedia` không tồn tại ngoài HTTPS/`localhost`: hiện lời giải thích thay vì lỗi thô.
-- `apps/web/index.css` import CSS desktop và khai báo `@source "../desktop/src"`.
+- CSS desktop khai báo `@import "tailwindcss" source("..")`, nên `apps/web` không cần file CSS riêng và sinh ra CSS giống hệt desktop.
+- Bản web chỉ có tiếng Anh và tiếng Việt; build bỏ 5 bộ chuỗi còn lại. Desktop giữ đủ 7 ngôn ngữ.
+- `POST /api/v1/stt/transcribe` nhận `video_upload_id` thay cho `file`, để tạo SRT từ video đã upload mà không gửi lại (đường gửi file giới hạn 512 MB và nạp cả file vào RAM).
+- Clipboard, `crypto.randomUUID` và mic chỉ có ở HTTPS/`localhost`; dùng `lib/webCompat.ts` thay vì gọi trực tiếp.
 - Dev: `apps/web` dùng Vite proxy sang `127.0.0.1:6868`.
 
 ### 2.5. nginx

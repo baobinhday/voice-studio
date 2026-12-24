@@ -58,6 +58,7 @@ import {
   useEngineUrlStore,
 } from "../../lib/api";
 import { type MemoryRiskAssessment, assessMemoryRisk } from "../../lib/memoryGuard";
+import { copyText } from "../../lib/webCompat";
 
 interface MusicLibraryPanelProps {
   tracks: MusicTrackItem[];
@@ -132,7 +133,7 @@ export function MusicLibraryPanel({
 
   const handleCopyText = async (key: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedKey(key);
       if (copyResetTimerRef.current !== null) {
         window.clearTimeout(copyResetTimerRef.current);
@@ -296,7 +297,7 @@ export function MusicLibraryPanel({
         {/* Unified Card Surface: Filter Bar + Track Library */}
         <Card>
           <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2.5 border-b border-separator pb-4">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 max-md:basis-full max-md:flex-wrap">
               <div className="relative min-w-[180px] max-w-xs flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
                 <Input

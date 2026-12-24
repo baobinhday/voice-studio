@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Alert,
@@ -22,6 +22,7 @@ import {
   Download,
   FileText,
   Keyboard,
+  Mic,
   ShieldCheck,
   Sparkles,
   Square,
@@ -33,6 +34,7 @@ import { useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { LanguagePicker } from "../../components/LanguagePicker";
+import { MicUnavailableAlert } from "../../components/MicUnavailableAlert";
 import {
   apiFetch,
   formatBytes,
@@ -46,6 +48,8 @@ import {
   transcribeLocalMediaPath,
   useSttProgressStore,
 } from "../../lib/api";
+import { useMicRecorder } from "../../lib/useMicRecorder";
+import { canRecordMic, copyText } from "../../lib/webCompat";
 
 const INLINE_PREVIEW_MAX_BYTES = 150 * 1024 * 1024;
 const SEGMENTS_PAGE_SIZE = 200;
@@ -103,6 +107,7 @@ export function SpeechToTextPage() {
   const [visibleCount, setVisibleCount] = useState(SEGMENTS_PAGE_SIZE);
   const [result, setResult] = useState<SttTranscribeResult | null>(null);
   const sttProgress = useSttProgressStore((s) => s.active);
+  const mic = useMicRecorder();
 
   // Global Dictation state
   const [hotkey, setHotkey] = useState("CommandOrControl+Shift+Space");
@@ -158,12 +163,15 @@ export function SpeechToTextPage() {
   }, []);
 
   const transcribeMut = useMutation({
-    mutationFn: () => {
+    mutationFn: (recording: File | null) => {
       const opts = {
         modelId: activeModelId || undefined,
         language: fileLang,
         task: taskMode,
       };
+      if (recording) {
+        return transcribeAudioFile(recording, opts);
+      }
       if (selectedLocalFile) {
         return transcribeLocalMediaPath(selectedLocalFile.path, opts);
       }
@@ -188,6 +196,31 @@ export function SpeechToTextPage() {
       useSttProgressStore.getState().clear();
     },
   });
+
+  // The recorder keeps the callback from when it started, so read the latest options through a ref.
+  const transcribeRecordingRef = useRef<(file: File) => void>(() => {});
+  transcribeRecordingRef.current = (file) => {
+    setSelectedLocalFile(null);
+    setSelectedFile(file);
+    setVisibleCount(SEGMENTS_PAGE_SIZE);
+    setResult(null);
+    if (activeModelId) transcribeMut.mutate(file);
+  };
+
+  const toggleRecording = async () => {
+    if (mic.isRecording) {
+      mic.stop();
+      return;
+    }
+    try {
+      await mic.start("recording", (file) => transcribeRecordingRef.current(file));
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : String(err),
+        timeout: 6000,
+      });
+    }
+  };
 
   const cancelTranscribeMut = useMutation({
     mutationFn: (jobId: string) => apiFetch(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
@@ -289,7 +322,7 @@ export function SpeechToTextPage() {
   const copyResultText = async () => {
     if (!result) return;
     const content = resultView === "subtitles" ? result.srt || result.text : result.text;
-    await navigator.clipboard.writeText(content);
+    await copyText(content);
     toast.success(t("toastCopied"));
   };
 
@@ -297,7 +330,7 @@ export function SpeechToTextPage() {
     <div className="mx-auto max-w-5xl space-y-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("sttTitle")}</h1>
-        <p className="mt-1 text-sm text-muted">{t("sttSubtitle")}</p>
+        <p className="mt-1 text-sm text-muted">{t(isTauriRuntime() ? "sttSubtitle" : "sttSubtitleWeb")}</p>
       </div>
 
       {sttModels.length === 0 && modelsQuery.isSuccess && (
@@ -317,24 +350,26 @@ export function SpeechToTextPage() {
         selectedKey={subTab}
         onSelectionChange={(k) => setSubTab(String(k) as "transcribe" | "dictation")}
       >
-        <Tabs.ListContainer>
-          <Tabs.List aria-label={t("sttTitle")}>
-            <Tabs.Tab id="transcribe">
-              <span className="inline-flex items-center gap-1.5">
-                <Captions className="h-3.5 w-3.5" />
-                {t("sttTabFile")}
-              </span>
-              <Tabs.Indicator />
-            </Tabs.Tab>
-            <Tabs.Tab id="dictation">
-              <span className="inline-flex items-center gap-1.5">
-                <Keyboard className="h-3.5 w-3.5" />
-                {t("sttTabDictation")}
-              </span>
-              <Tabs.Indicator />
-            </Tabs.Tab>
-          </Tabs.List>
-        </Tabs.ListContainer>
+        {isTauriRuntime() && (
+          <Tabs.ListContainer>
+            <Tabs.List aria-label={t("sttTitle")}>
+              <Tabs.Tab id="transcribe">
+                <span className="inline-flex items-center gap-1.5">
+                  <Captions className="h-3.5 w-3.5" />
+                  {t("sttTabFile")}
+                </span>
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab id="dictation">
+                <span className="inline-flex items-center gap-1.5">
+                  <Keyboard className="h-3.5 w-3.5" />
+                  {t("sttTabDictation")}
+                </span>
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            </Tabs.List>
+          </Tabs.ListContainer>
+        )}
 
         {/* Tab 1: Audio / Video -> Text & SRT */}
         <Tabs.Panel id="transcribe" className="space-y-5 pt-5">
@@ -453,6 +488,43 @@ export function SpeechToTextPage() {
                 />
               </label>
 
+              {!isTauriRuntime() && (
+                <div className="space-y-3">
+                  <MicUnavailableAlert />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      variant={mic.isRecording ? "danger" : "secondary"}
+                      isDisabled={!canRecordMic() || transcribeMut.isPending}
+                      onPress={toggleRecording}
+                    >
+                      {mic.isRecording ? (
+                        <Square className="h-3.5 w-3.5" />
+                      ) : (
+                        <Mic className="h-4 w-4" />
+                      )}
+                      {mic.isRecording
+                        ? `${t("stopRecordBtn")} (${formatDurationHms(mic.elapsedSec)})`
+                        : t("recordMicBtn")}
+                    </Button>
+                    {mic.isRecording ? (
+                      <div className="flex min-w-40 flex-1 items-center gap-2" role="status">
+                        <div className="h-2 max-w-xs flex-1 overflow-hidden rounded-full bg-surface-tertiary">
+                          <div
+                            className="h-full bg-accent transition-[width] duration-75"
+                            style={{ width: `${Math.max(4, mic.level)}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 text-xs font-medium text-danger">
+                          {t("cloneRecordingLabel")}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="min-w-40 flex-1 text-xs text-muted">{t("sttRecordHint")}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {hasMediaSelected && (
                 <div className="space-y-3 rounded-xl border border-separator bg-surface-secondary/50 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -533,7 +605,7 @@ export function SpeechToTextPage() {
                       variant="primary"
                       isDisabled={!activeModelId || !hasMediaSelected}
                       isPending={transcribeMut.isPending}
-                      onPress={() => transcribeMut.mutate()}
+                      onPress={() => transcribeMut.mutate(null)}
                     >
                       {({ isPending }) => (
                         <>
@@ -748,7 +820,7 @@ export function SpeechToTextPage() {
           )}
         </Tabs.Panel>
 
-        {/* Tab 2: Global Voice Dictation */}
+        {/* Tab 2: Global Voice Dictation (desktop only) */}
         <Tabs.Panel id="dictation" className="pt-5">
           <Card>
             <Card.Header className="flex-row items-start justify-between gap-3">

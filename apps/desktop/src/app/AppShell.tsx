@@ -42,8 +42,14 @@ import { type ThemeMode, useThemeStore } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "voice-studio-sidebar-collapsed";
 
+/** Below Tailwind's `md` the expanded sidebar floats over the page (browser only). */
+function isNarrowScreen(): boolean {
+  return window.innerWidth < 768;
+}
+
 function readInitialCollapsed(): boolean {
   if (typeof window === "undefined") return false;
+  if (isNarrowScreen()) return true;
   return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
 }
 
@@ -75,6 +81,11 @@ export function AppShell({ children }: AppShellProps) {
       }
       return next;
     });
+  };
+
+  const openTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    if (isNarrowScreen()) setCollapsed(true);
   };
 
   const statusQuery = useQuery({
@@ -158,7 +169,7 @@ export function AppShell({ children }: AppShellProps) {
         <button
           key={item.id}
           type="button"
-          onClick={() => setActiveTab(item.id)}
+          onClick={() => openTab(item.id)}
           aria-current={active ? "page" : undefined}
           aria-label={item.label}
           className={itemClasses}
@@ -173,7 +184,7 @@ export function AppShell({ children }: AppShellProps) {
       <Tooltip key={item.id} delay={120}>
         <Button
           variant="ghost"
-          onPress={() => setActiveTab(item.id)}
+          onPress={() => openTab(item.id)}
           aria-current={active ? "page" : undefined}
           aria-label={item.label}
           className={itemClasses}
@@ -196,7 +207,9 @@ export function AppShell({ children }: AppShellProps) {
       {/* Reference-inspired Collapsible Sidebar */}
       <aside
         className={`flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] text-[var(--sidebar-fg)] transition-[width] duration-200 ease-out ${
-          collapsed ? "w-[68px]" : "w-[236px]"
+          collapsed
+            ? "w-[68px]"
+            : "w-[236px] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:shadow-lg"
         }`}
       >
         {/* Top Brand Row + Divider */}
@@ -419,7 +432,7 @@ export function AppShell({ children }: AppShellProps) {
                   fullWidth
                   onPress={() => {
                     setSystemOpen(false);
-                    setActiveTab("settings");
+                    openTab("settings");
                   }}
                 >
                   {t("openSystemSettings")}

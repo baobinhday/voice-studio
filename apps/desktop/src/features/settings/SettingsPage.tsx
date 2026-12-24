@@ -48,6 +48,7 @@ interface EngineSettingsSnapshot {
   hf_token_configured: boolean;
   port?: number;
   configured_port?: number;
+  server_mode?: boolean;
 }
 
 interface DirStatsItem {
@@ -108,6 +109,7 @@ export function SettingsPage() {
     }
   }, [settingsQuery.data]);
 
+  const serverMode = settingsQuery.data?.server_mode ?? false;
   const currentConfiguredPort =
     settingsQuery.data?.configured_port ?? settingsQuery.data?.port ?? 6868;
 
@@ -115,10 +117,14 @@ export function SettingsPage() {
     mutationFn: async () => {
       const trimmedPort = portInput.trim();
       const parsedPort = Number(trimmedPort);
-      if (!trimmedPort || !Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+      // In server mode the port is not editable and the engine rejects it.
+      const portChanged = !serverMode && parsedPort !== currentConfiguredPort;
+      if (
+        !serverMode &&
+        (!trimmedPort || !Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535)
+      ) {
         throw new Error(t("portInvalidToast"));
       }
-      const portChanged = parsedPort !== currentConfiguredPort;
       await apiFetch<EngineSettingsSnapshot>("/api/v1/settings", {
         method: "PATCH",
         body: JSON.stringify({
@@ -154,7 +160,7 @@ export function SettingsPage() {
       apiFetch<EngineSettingsSnapshot>("/api/v1/settings", {
         method: "PATCH",
         body: JSON.stringify({
-          hf_home: hfHome.trim() || null,
+          ...(serverMode ? {} : { hf_home: hfHome.trim() || null }),
           hf_token: hfToken.trim() ? hfToken.trim() : null,
         }),
       }),
@@ -231,18 +237,12 @@ export function SettingsPage() {
 
   const handleOpenFolder = async (folderPath?: string) => {
     if (!folderPath) return;
-    if (isTauriRuntime()) {
-      try {
-        await tauriInvoke("open_folder", { path: folderPath });
-        return;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        toast.danger(t("toastErrorTitle"), { description: message, timeout: 5000 });
-        return;
-      }
+    try {
+      await tauriInvoke("open_folder", { path: folderPath });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.danger(t("toastErrorTitle"), { description: message, timeout: 5000 });
     }
-    await navigator.clipboard.writeText(folderPath);
-    toast.success(t("toastCopied"), { description: folderPath });
   };
 
   const handleOpenPermission = async (kind: string) => {
@@ -380,8 +380,10 @@ export function SettingsPage() {
             <Card.Header className="flex-row items-start gap-2.5">
               <Sliders className="mt-0.5 h-5 w-5 text-accent" />
               <div>
-                <Card.Title>{t("engineMemoryCardTitle")}</Card.Title>
-                <Card.Description>{t("engineMemoryCardSubtitle")}</Card.Description>
+                <Card.Title>{t(serverMode ? "slotModeLabel" : "engineMemoryCardTitle")}</Card.Title>
+                {!serverMode && (
+                  <Card.Description>{t("engineMemoryCardSubtitle")}</Card.Description>
+                )}
               </div>
             </Card.Header>
 
@@ -426,20 +428,22 @@ export function SettingsPage() {
                   />
                 </div>
 
-                <div className="flex flex-col gap-2 sm:col-span-2">
-                  <Label htmlFor="settings-custom-port">{t("customPortLabel")}</Label>
-                  <Input
-                    id="settings-custom-port"
-                    variant="secondary"
-                    type="number"
-                    min={1024}
-                    max={65535}
-                    value={portInput}
-                    onChange={(e) => setPortInput(e.target.value)}
-                    className="w-44 font-mono tabular-nums"
-                  />
-                  <p className="text-xs text-muted">{t("customPortHint")}</p>
-                </div>
+                {!serverMode && (
+                  <div className="flex flex-col gap-2 sm:col-span-2">
+                    <Label htmlFor="settings-custom-port">{t("customPortLabel")}</Label>
+                    <Input
+                      id="settings-custom-port"
+                      variant="secondary"
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={portInput}
+                      onChange={(e) => setPortInput(e.target.value)}
+                      className="w-44 font-mono tabular-nums"
+                    />
+                    <p className="text-xs text-muted">{t("customPortHint")}</p>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end border-t border-separator pt-4">
@@ -545,15 +549,17 @@ export function SettingsPage() {
                           </Button>
                         ))}
 
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        isDisabled={!tile.item?.exists}
-                        onPress={() => handleOpenFolder(tile.item?.path)}
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        {t("openFolderBtn")}
-                      </Button>
+                      {isTauriRuntime() && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          isDisabled={!tile.item?.exists}
+                          onPress={() => handleOpenFolder(tile.item?.path)}
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          {t("openFolderBtn")}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -566,7 +572,9 @@ export function SettingsPage() {
               <FolderOpen className="mt-0.5 h-5 w-5 text-accent" />
               <div>
                 <Card.Title>{t("modelFolderCardTitle")}</Card.Title>
-                <Card.Description>{t("modelFolderCardSubtitle")}</Card.Description>
+                {!serverMode && (
+                  <Card.Description>{t("modelFolderCardSubtitle")}</Card.Description>
+                )}
               </div>
             </Card.Header>
 
@@ -578,18 +586,22 @@ export function SettingsPage() {
                     id="settings-hf-home"
                     variant="secondary"
                     value={hfHome}
+                    disabled={serverMode}
                     onChange={(e) => setHfHome(e.target.value)}
                     className="min-w-[240px] flex-1"
                   />
-                  <Button
-                    variant="secondary"
-                    isDisabled={!hfHome.trim()}
-                    onPress={() => handleOpenFolder(hfHome)}
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                    {t("openFolderBtn")}
-                  </Button>
+                  {isTauriRuntime() && (
+                    <Button
+                      variant="secondary"
+                      isDisabled={!hfHome.trim()}
+                      onPress={() => handleOpenFolder(hfHome)}
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                      {t("openFolderBtn")}
+                    </Button>
+                  )}
                 </div>
+                {serverMode && <p className="text-xs text-muted">{t("serverManagedHint")}</p>}
               </div>
 
               <div className="flex flex-col gap-2">
@@ -708,16 +720,18 @@ export function SettingsPage() {
                     {settingsQuery.data?.data_dir ?? storage?.data_dir.path ?? "—"}
                   </code>
                 </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onPress={() =>
-                    handleOpenFolder(settingsQuery.data?.data_dir ?? storage?.data_dir.path)
-                  }
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  {t("openFolderBtn")}
-                </Button>
+                {isTauriRuntime() && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() =>
+                      handleOpenFolder(settingsQuery.data?.data_dir ?? storage?.data_dir.path)
+                    }
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    {t("openFolderBtn")}
+                  </Button>
+                )}
               </div>
             </Card.Content>
           </Card>

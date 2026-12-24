@@ -347,7 +347,6 @@ export const jaDict: LocaleDict = {
   dubSummarySpedUp: "{count} 加速",
   dubSummaryDrifted: "{count} 超過",
   dubNoSttModelToast: "動画から SRT を抽出するには、モデル管理で STT モデルを1つ以上インストールしてください。",
-  dubWebVideoHint: "メモリ負荷を抑えるため、動画の直接選択はデスクトップ版アプリをご利用ください。",
 
   timelineTitle: "オーディオ編集",
   timelineSubtitle: "音声クリップと BGM を配置し、リアルタイム再生しながら最終ミックスを書き出します。",
@@ -1005,4 +1004,19 @@ export const jaDict: LocaleDict = {
   errorBoundaryDesc:
     "下のボタンから診断情報を GitHub Issues へ送信すると、迅速な修正に役立ちます。",
   errorBoundaryReload: "アプリを再読み込み",
+
+  sttSubtitleWeb: "音声・動画ファイルやマイク録音をテキストと SRT 字幕に変換します。",
+  sttRecordHint: "マイクで録音することもできます。停止すると文字起こしが始まります。",
+  micNeedsHttpsTitle: "録音には安全な接続が必要です",
+  micNeedsHttpsBody: "ブラウザーでマイクを使えるのは HTTPS または localhost だけです。HTTPS で開くか、ファイルをアップロードしてください。",
+  micDenied: "マイクへのアクセスがブロックされています。このアプリまたはサイトに許可してから、もう一度お試しください。",
+  dubUploadingVideo: "{name} をアップロード中",
+  dubVideoBadType: "この動画形式には対応していません。対応形式：{formats}",
+  dubVideoTooLarge: "動画が上限の {max} を超えています。",
+  dubVideoUploadFailed: "アップロードが中断されました。接続を確認して、もう一度お試しください。",
+  serverManagedHint: "サーバーの設定で管理されています。",
+  serverEndpointTitle: "API エンドポイント",
+  serverUrlLabel: "サーバー URL",
+  noApiKeysServerHint: "アクセスキーはまだありません。他のアプリから API や MCP を呼び出すには作成してください。",
+  revealedKeyOnceHint: "今すぐコピーしてください。再表示はできません。",
 };

@@ -11,11 +11,13 @@ import { zhDict } from "./locales/zh";
 export type Locale = "en" | "vi" | "zh" | "ja" | "ko" | "es" | "fr";
 export type { DictKey, LocaleDict };
 
-export const SUPPORTED_LOCALES: ReadonlyArray<{
+interface LocaleOption {
   id: Locale;
   label: string;
   shortCode: string;
-}> = [
+}
+
+const LOCALE_OPTIONS: LocaleOption[] = [
   { id: "en", label: "English", shortCode: "EN" },
   { id: "vi", label: "Tiếng Việt", shortCode: "VI" },
   { id: "zh", label: "中文 (简体)", shortCode: "中文" },
@@ -25,15 +27,23 @@ export const SUPPORTED_LOCALES: ReadonlyArray<{
   { id: "fr", label: "Français", shortCode: "FR" },
 ];
 
-export const DICT: Record<Locale, LocaleDict> = {
-  en: enDict,
-  vi: viDict,
-  zh: zhDict,
-  ja: jaDict,
-  ko: koDict,
-  es: esDict,
-  fr: frDict,
-};
+/** The web app ships English and Vietnamese only; the build drops the other dictionaries. */
+export const DICT: Partial<Record<Locale, LocaleDict>> & { en: LocaleDict } =
+  import.meta.env.VITE_WEB_APP === "true"
+    ? { en: enDict, vi: viDict }
+    : {
+        en: enDict,
+        vi: viDict,
+        zh: zhDict,
+        ja: jaDict,
+        ko: koDict,
+        es: esDict,
+        fr: frDict,
+      };
+
+export const SUPPORTED_LOCALES: ReadonlyArray<LocaleOption> = LOCALE_OPTIONS.filter(
+  (item) => item.id in DICT,
+);
 
 const LOCALE_STORAGE_KEY = "voice-studio-locale";
 const VALID_LOCALE_IDS = new Set<string>(SUPPORTED_LOCALES.map((item) => item.id));

@@ -44,6 +44,7 @@ import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { AudioWaveformTrimmer } from "../../components/AudioWaveformTrimmer";
 import { LanguagePicker } from "../../components/LanguagePicker";
+import { MicUnavailableAlert } from "../../components/MicUnavailableAlert";
 import {
   buildVoicePreviewKey,
   useVoicePreviewStore,
@@ -83,6 +84,8 @@ import {
   type VoiceProfile,
   type VoiceSample,
 } from "../../lib/api";
+import { useMicRecorder } from "../../lib/useMicRecorder";
+import { canRecordMic } from "../../lib/webCompat";
 import {
   AGE_OPTIONS,
   type AgeAttr,
@@ -268,8 +271,8 @@ export function VoicesPage() {
   // Mic & loopback recording meters (used both in creator and quick card capture)
   const [micTargetVoiceId, setMicTargetVoiceId] = useState<string | null>(null); // "__creator__" or voiceId
   const [loopbackTargetVoiceId, setLoopbackTargetVoiceId] = useState<string | null>(null);
-  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
-  const [micLevel, setMicLevel] = useState(0);
+  const [loopbackElapsedSec, setLoopbackElapsedSec] = useState(0);
+  const mic = useMicRecorder();
 
   // Inline Clone Test Preview per voice card
   const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
@@ -297,19 +300,13 @@ export function VoicesPage() {
   const loadingKey = useVoicePreviewStore((s) => s.loadingKey);
   const togglePreview = useVoicePreviewStore((s) => s.togglePreview);
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
   const cardUploadInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetVoiceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
 
@@ -387,19 +384,12 @@ export function VoicesPage() {
     setTrimEnd(dur > 15 ? 10 : dur);
   };
 
-  const stopMicMeter = () => {
+  const stopLoopbackTimer = () => {
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    audioCtxRef.current?.close().catch(() => {});
-    audioCtxRef.current = null;
-    setMicLevel(0);
-    setRecordElapsedSec(0);
+    setLoopbackElapsedSec(0);
   };
 
   const createCloneMut = useMutation({
@@ -531,73 +521,31 @@ export function VoicesPage() {
   });
 
   const toggleMicRecording = async (target: string) => {
-    if (micTargetVoiceId === target && recorderRef.current) {
-      recorderRef.current.stop();
-      setMicTargetVoiceId(null);
-      stopMicMeter();
+    if (mic.isRecording) {
+      if (micTargetVoiceId === target) mic.stop();
       return;
     }
+    const name = target === "__creator__" ? "mic_clone_sample" : "mic_sample";
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        stopMicMeter();
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+      const started = await mic.start(name, async (file) => {
+        setMicTargetVoiceId(null);
         if (target === "__creator__") {
-          await stageClipFromBlob(blob, "mic_clone_sample.webm");
-        } else {
-          try {
-            await uploadVoiceSample(target, blob, "mic_sample.webm", "", false);
-            queryClient.invalidateQueries({ queryKey: ["voices"] });
-            toast.success(t("toastSampleAdded"));
-          } catch (err) {
-            toast.danger(t("toastErrorTitle"), {
-              description: err instanceof Error ? err.message : "Mic upload failed",
-              timeout: 6000,
-            });
-          }
+          await stageClipFromBlob(file, file.name);
+          return;
         }
-      };
-
-      // Live volume meter via Web Audio AnalyserNode
-      try {
-        const audioCtx = new AudioContext();
-        audioCtxRef.current = audioCtx;
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        const buf = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          analyser.getByteTimeDomainData(buf);
-          let peak = 0;
-          for (let i = 0; i < buf.length; i += 1) {
-            peak = Math.max(peak, Math.abs((buf[i] - 128) / 128));
-          }
-          setMicLevel(Math.min(100, Math.round(peak * 180)));
-          rafRef.current = requestAnimationFrame(tick);
-        };
-        rafRef.current = requestAnimationFrame(tick);
-      } catch {
-        // Ignore visualizer failure if Web Audio restricted
-      }
-
-      const startTime = Date.now();
-      setRecordElapsedSec(0);
-      timerRef.current = window.setInterval(() => {
-        setRecordElapsedSec((Date.now() - startTime) / 1000);
-      }, 250);
-
-      recorderRef.current = recorder;
-      recorder.start();
-      setMicTargetVoiceId(target);
+        try {
+          await uploadVoiceSample(target, file, file.name, "", false);
+          queryClient.invalidateQueries({ queryKey: ["voices"] });
+          toast.success(t("toastSampleAdded"));
+        } catch (err) {
+          toast.danger(t("toastErrorTitle"), {
+            description: err instanceof Error ? err.message : "Mic upload failed",
+            timeout: 6000,
+          });
+        }
+      });
+      if (started) setMicTargetVoiceId(target);
     } catch (err) {
-      stopMicMeter();
       toast.danger(t("toastErrorTitle"), {
         description: err instanceof Error ? err.message : "Microphone access denied",
         timeout: 6000,
@@ -617,7 +565,7 @@ export function VoicesPage() {
       if (loopbackTargetVoiceId === target) {
         const captured = await tauriInvoke<{ wav_bytes: number[] }>("stop_audio_capture");
         setLoopbackTargetVoiceId(null);
-        stopMicMeter();
+        stopLoopbackTimer();
         const blob = new Blob([new Uint8Array(captured.wav_bytes)], { type: "audio/wav" });
         if (target === "__creator__") {
           await stageClipFromBlob(blob, "system_loopback.wav");
@@ -629,15 +577,15 @@ export function VoicesPage() {
       } else {
         await tauriInvoke("start_audio_capture", { mode: "system_loopback" });
         const startTime = Date.now();
-        setRecordElapsedSec(0);
+        setLoopbackElapsedSec(0);
         timerRef.current = window.setInterval(() => {
-          setRecordElapsedSec((Date.now() - startTime) / 1000);
+          setLoopbackElapsedSec((Date.now() - startTime) / 1000);
         }, 250);
         setLoopbackTargetVoiceId(target);
       }
     } catch (err) {
       setLoopbackTargetVoiceId(null);
-      stopMicMeter();
+      stopLoopbackTimer();
       toast.danger(t("toastErrorTitle"), {
         description: err instanceof Error ? err.message : "System audio capture failed",
         timeout: 6000,
@@ -849,13 +797,15 @@ export function VoicesPage() {
                       </span>
                       <Tabs.Indicator />
                     </Tabs.Tab>
-                    <Tabs.Tab id="system">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Radio className="h-3.5 w-3.5" />
-                        {t("cloneSourceSystem")}
-                      </span>
-                      <Tabs.Indicator />
-                    </Tabs.Tab>
+                    {isTauriRuntime() && (
+                      <Tabs.Tab id="system">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Radio className="h-3.5 w-3.5" />
+                          {t("cloneSourceSystem")}
+                        </span>
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    )}
                   </Tabs.List>
                 </Tabs.ListContainer>
 
@@ -897,7 +847,8 @@ export function VoicesPage() {
                 </Tabs.Panel>
 
                 {/* Tab 2: Live Microphone Recording */}
-                <Tabs.Panel id="mic" className="pt-3">
+                <Tabs.Panel id="mic" className="space-y-3 pt-3">
+                  <MicUnavailableAlert />
                   <div className="flex flex-col items-center justify-center gap-3.5 rounded-2xl border border-separator bg-surface-secondary/50 px-6 py-6 text-center">
                     <div className="max-w-lg text-xs leading-relaxed text-muted">
                       <span className="font-medium text-foreground">{t("cloneMicScriptLabel")} </span>
@@ -907,12 +858,13 @@ export function VoicesPage() {
                     <Button
                       variant={micTargetVoiceId === "__creator__" ? "danger" : "primary"}
                       size="sm"
+                      isDisabled={!canRecordMic()}
                       onPress={() => toggleMicRecording("__creator__")}
                     >
                       {micTargetVoiceId === "__creator__" ? (
                         <>
                           <Square className="h-3.5 w-3.5" />
-                          {t("stopRecordBtn")} ({formatTimer(recordElapsedSec)})
+                          {t("stopRecordBtn")} ({formatTimer(mic.elapsedSec)})
                         </>
                       ) : (
                         <>
@@ -927,7 +879,7 @@ export function VoicesPage() {
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-tertiary">
                           <div
                             className="h-full bg-accent transition-[width] duration-75"
-                            style={{ width: `${Math.max(4, micLevel)}%` }}
+                            style={{ width: `${Math.max(4, mic.level)}%` }}
                           />
                         </div>
                         <span className="shrink-0 text-xs font-medium text-danger">
@@ -950,7 +902,7 @@ export function VoicesPage() {
                       {loopbackTargetVoiceId === "__creator__" ? (
                         <>
                           <Square className="h-3.5 w-3.5" />
-                          {t("stopLoopbackBtn")} ({formatTimer(recordElapsedSec)})
+                          {t("stopLoopbackBtn")} ({formatTimer(loopbackElapsedSec)})
                         </>
                       ) : (
                         <>
@@ -1668,7 +1620,7 @@ export function VoicesPage() {
                                   onPress={() => toggleMicRecording(voice.id)}
                                 >
                                   <Square className="h-3 w-3" />
-                                  {t("stopRecordBtn")} ({formatTimer(recordElapsedSec)})
+                                  {t("stopRecordBtn")} ({formatTimer(mic.elapsedSec)})
                                 </Button>
                               </div>
                             )}

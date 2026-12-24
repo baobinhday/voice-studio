@@ -355,7 +355,6 @@ export const frDict: LocaleDict = {
   dubSummarySpedUp: "{count} accélérés",
   dubSummaryDrifted: "{count} décalés",
   dubNoSttModelToast: "Installez au moins un modèle STT dans Modèles avant d'extraire les sous-titres.",
-  dubWebVideoHint: "La sélection directe de grandes vidéos nécessite l'application Desktop pour économiser la RAM.",
 
   timelineTitle: "Éditeur audio",
   timelineSubtitle: "Assemblez vos voix et musiques de fond, préécoutez en direct et exportez le mix final.",
@@ -1015,4 +1014,19 @@ export const frDict: LocaleDict = {
   errorBoundaryDesc:
     "Cliquez ci-dessous pour envoyer le rapport de diagnostic sur GitHub Issues afin de corriger le problème rapidement.",
   errorBoundaryReload: "Recharger l'app",
+
+  sttSubtitleWeb: "Transcrivez un fichier audio, une vidéo ou un enregistrement micro en texte et sous-titres SRT.",
+  sttRecordHint: "Ou enregistrez avec votre micro. La transcription démarre à l'arrêt.",
+  micNeedsHttpsTitle: "L'enregistrement nécessite une connexion sécurisée",
+  micNeedsHttpsBody: "Les navigateurs n'autorisent le micro qu'en HTTPS ou sur localhost. Ouvrez cette page en HTTPS ou importez un fichier.",
+  micDenied: "L'accès au micro est bloqué. Autorisez-le pour cette application ou ce site, puis réessayez.",
+  dubUploadingVideo: "Envoi de {name}",
+  dubVideoBadType: "Ce format vidéo n'est pas pris en charge. Utilisez : {formats}.",
+  dubVideoTooLarge: "La vidéo dépasse la limite de {max}.",
+  dubVideoUploadFailed: "L'envoi a été interrompu. Vérifiez votre connexion et réessayez.",
+  serverManagedHint: "Défini dans la configuration du serveur.",
+  serverEndpointTitle: "Point d'accès API",
+  serverUrlLabel: "URL du serveur",
+  noApiKeysServerHint: "Aucune clé pour l'instant. Créez-en une pour appeler l'API ou MCP depuis une autre application.",
+  revealedKeyOnceHint: "Copiez-la maintenant. Elle ne sera plus affichée.",
 };
