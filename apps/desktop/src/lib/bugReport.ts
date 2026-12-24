@@ -181,6 +181,9 @@ export function classifyErrorCategory(
   if (
     low.includes("/hf/install") ||
     low.includes("/hf/update") ||
+    low.includes("/hf/inspect") ||
+    low.includes("hf api") ||
+    low.includes("429 too many requests") ||
     low.includes("download") ||
     low.includes("huggingface")
   ) {

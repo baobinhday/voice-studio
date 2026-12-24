@@ -26,6 +26,7 @@ struct RpcTransport {
     stdout: BufReader<ChildStdout>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
+    desynced: bool,
 }
 
 fn format_exit_status(status: Option<std::process::ExitStatus>) -> String {
@@ -176,6 +177,7 @@ impl WorkerProcess {
             stdout: BufReader::new(stdout),
             stderr_tail,
             stderr_task,
+            desynced: false,
         });
 
         let ping_timeout = if self.runtime_kind == "python" {
@@ -187,12 +189,15 @@ impl WorkerProcess {
         Ok(())
     }
 
-    /// Return `true` if the worker subprocess is currently running.
+    /// Return `true` if the worker subprocess is currently running and its RPC stream is synced.
     pub async fn is_alive(&self) -> bool {
         let mut guard = self.transport.lock().await;
         let Some(ref mut tr) = *guard else {
             return false;
         };
+        if tr.desynced {
+            return false;
+        }
         matches!(tr.child.try_wait(), Ok(None))
     }
 
@@ -237,6 +242,18 @@ impl WorkerProcess {
             return Err(AppError::Internal("worker subprocess is not running".into()));
         };
 
+        if tr.desynced {
+            let _ = tr.child.kill().await;
+            return Err(AppError::Internal(format!(
+                "worker ({}) RPC stream desynchronized after an earlier cancelled or timed-out call; please retry",
+                self.worker_label()
+            )));
+        }
+
+        // Mark desynced before issuing I/O so aborting/dropping this future poisons the worker
+        // instead of letting a later call read a stale response from stdout.
+        tr.desynced = true;
+
         tr.stdin
             .write_all(line.as_bytes())
             .await
@@ -252,14 +269,23 @@ impl WorkerProcess {
             buf.clear();
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
+                let _ = tr.child.kill().await;
                 return Err(AppError::Internal(format!(
                     "worker RPC call '{method}' timed out"
                 )));
             }
-            let read_len = tokio::time::timeout(remaining, tr.stdout.read_line(&mut buf))
+            let read_len = match tokio::time::timeout(remaining, tr.stdout.read_line(&mut buf))
                 .await
-                .map_err(|_| AppError::Internal(format!("worker RPC call '{method}' timed out")))?
-                .map_err(|e| AppError::Internal(format!("worker stdout read failed: {e}")))?;
+            {
+                Ok(res) => res
+                    .map_err(|e| AppError::Internal(format!("worker stdout read failed: {e}")))?,
+                Err(_) => {
+                    let _ = tr.child.kill().await;
+                    return Err(AppError::Internal(format!(
+                        "worker RPC call '{method}' timed out"
+                    )));
+                }
+            };
             if read_len == 0 {
                 let exit_status = tokio::time::timeout(Duration::from_millis(500), tr.child.wait())
                     .await
@@ -286,7 +312,7 @@ impl WorkerProcess {
                 .map_err(|e| AppError::Internal(format!("invalid worker JSON-RPC line: {e}")))?;
 
             if let Some(notif_method) = msg.get("method").and_then(Value::as_str)
-                && msg.get("id").is_none()
+                && matches!(msg.get("id"), None | Some(Value::Null))
             {
                 if let Some(ref mut cb) = on_notification {
                     let notif_params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -295,6 +321,16 @@ impl WorkerProcess {
                 continue;
             }
 
+            let resp_id = msg.get("id").and_then(Value::as_u64);
+            if resp_id != Some(req_id) {
+                tracing::warn!(
+                    "Discarding stale worker JSON-RPC response (expected id={req_id}, got {:?}) during '{method}'",
+                    msg.get("id")
+                );
+                continue;
+            }
+
+            tr.desynced = false;
             if let Some(err) = msg.get("error").filter(|v| !v.is_null()) {
                 let err_msg = err
                     .get("message")
@@ -324,5 +360,82 @@ impl WorkerProcess {
             let _ = tr.child.kill().await;
             let _ = tr.child.wait().await;
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn spawn_sh_worker(script: &str) -> Arc<WorkerProcess> {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn /bin/sh test worker");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let wp = WorkerProcess::native(PathBuf::from("test-worker"), HashMap::new());
+        *wp.transport.try_lock().unwrap() = Some(RpcTransport {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
+            stderr_task: None,
+            desynced: false,
+        });
+        Arc::new(wp)
+    }
+
+    #[tokio::test]
+    async fn call_discards_stale_response_with_mismatched_id() {
+        let script = r#"
+read _req
+printf '{"jsonrpc":"2.0","id":999,"result":{"stale":true}}\n'
+printf '{"jsonrpc":"2.0","id":1,"result":{"matched":true}}\n'
+sleep 5
+"#;
+        let wp = spawn_sh_worker(script);
+        let res = wp
+            .call("synthesize", json!({}), Duration::from_secs(5), None)
+            .await
+            .expect("call should skip stale id=999 and return id=1");
+        assert_eq!(res["matched"], true);
+        assert!(wp.is_alive().await);
+        wp.terminate().await;
+    }
+
+    #[tokio::test]
+    async fn aborted_inflight_call_marks_worker_desynced_and_not_alive() {
+        let script = r#"
+read _req
+sleep 10
+"#;
+        let wp = spawn_sh_worker(script);
+        assert!(wp.is_alive().await);
+
+        let wp_task = Arc::clone(&wp);
+        let handle = tokio::spawn(async move {
+            let _ = wp_task
+                .call("synthesize", json!({}), Duration::from_secs(10), None)
+                .await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(!wp.is_alive().await);
+        let err = wp
+            .call("synthesize", json!({}), Duration::from_secs(2), None)
+            .await
+            .expect_err("desynced worker must reject follow-up calls");
+        assert!(
+            err.to_string().contains("desynchronized"),
+            "unexpected error: {err}"
+        );
+        wp.terminate().await;
     }
 }

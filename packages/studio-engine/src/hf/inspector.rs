@@ -1,9 +1,12 @@
 //! Hugging Face Hub Inspector: task detection, driver routing, size estimation, and security.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::RwLock;
 
 use crate::error::AppError;
 use crate::hardware::HardwareProfile;
@@ -658,6 +661,25 @@ pub fn build_security_report(siblings: &[String], config_data: &Value) -> HFSecu
     }
 }
 
+const INSPECT_CACHE_TTL: Duration = Duration::from_secs(300);
+const INSPECT_CACHE_MAX_ENTRIES: usize = 128;
+
+type InspectCacheKey = (String, String, bool);
+type InspectCacheMap = HashMap<InspectCacheKey, (Instant, HFInspectResult)>;
+
+fn inspect_cache() -> &'static RwLock<InspectCacheMap> {
+    static CACHE: OnceLock<RwLock<InspectCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|secs| secs.clamp(1, 5))
+}
+
 /// Inspect a Hugging Face repo over HTTPS (`GET /api/models/{repo_id}?blobs=true`).
 pub async fn inspect_repo(
     client: &reqwest::Client,
@@ -668,16 +690,46 @@ pub async fn inspect_repo(
 ) -> Result<HFInspectResult, AppError> {
     let repo_id = normalize_repo_id(raw_repo)?;
     let base = resolve_hf_endpoint(Some(endpoint));
-    let url = format!("{base}/api/models/{repo_id}?blobs=true");
+    let clean_token = hf_token.map(str::trim).filter(|s| !s.is_empty());
+    let cache_key = (
+        base.clone(),
+        repo_id.to_ascii_lowercase(),
+        clean_token.is_some(),
+    );
 
-    let mut req = client.get(&url);
-    if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(tok);
+    if let Some((cached_at, cached_res)) = inspect_cache().read().await.get(&cache_key)
+        && cached_at.elapsed() < INSPECT_CACHE_TTL
+    {
+        return Ok(cached_res.clone());
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| AppError::Internal(format!("HF inspect request failed: {e}")))?;
+
+    let url = format!("{base}/api/models/{repo_id}?blobs=true");
+    let backoff_ms = [1000_u64, 2500_u64];
+    let mut attempt = 0_usize;
+    let resp = loop {
+        let mut req = client.get(&url);
+        if let Some(tok) = clean_token {
+            req = req.bearer_auth(tok);
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("HF inspect request failed: {e}")))?;
+        if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if attempt < backoff_ms.len() {
+                let wait = parse_retry_after_secs(res.headers())
+                    .map(Duration::from_secs)
+                    .unwrap_or_else(|| Duration::from_millis(backoff_ms[attempt]));
+                attempt += 1;
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            return Err(AppError::TooManyRequests(format!(
+                "Hugging Face rate-limited requests (429 Too Many Requests) for '{repo_id}'. Please wait a minute and retry, or add a free Hugging Face Token in Settings to increase API limits."
+            )));
+        }
+        break res;
+    };
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(AppError::NotFound(format!(
             "Hugging Face repository '{repo_id}' not found"
@@ -809,7 +861,7 @@ pub async fn inspect_repo(
     );
     let cloning = curated_recipe(&repo_id).is_some_and(|(_, _, c)| c);
 
-    Ok(HFInspectResult {
+    let result = HFInspectResult {
         repo_id: resolved_id,
         revision_sha,
         last_modified,
@@ -828,7 +880,18 @@ pub async fn inspect_repo(
         compatibility: Some(compatibility),
         tags: tags.into_iter().take(15).collect(),
         siblings,
-    })
+    };
+    {
+        let mut cache = inspect_cache().write().await;
+        if cache.len() >= INSPECT_CACHE_MAX_ENTRIES {
+            cache.retain(|_, (ts, _)| ts.elapsed() < INSPECT_CACHE_TTL);
+            if cache.len() >= INSPECT_CACHE_MAX_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(cache_key, (Instant::now(), result.clone()));
+    }
+    Ok(result)
 }
 
 /// Search Hugging Face Hub models filtered by task and host compatibility.
@@ -1173,5 +1236,35 @@ mod tests {
             &hw,
         );
         assert_eq!(pref_orpheus, "orpheus-tts");
+    }
+
+    #[test]
+    fn parse_retry_after_secs_clamps_valid_values_and_ignores_invalid() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(super::parse_retry_after_secs(&headers), None);
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("0"),
+        );
+        assert_eq!(super::parse_retry_after_secs(&headers), Some(1));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("3"),
+        );
+        assert_eq!(super::parse_retry_after_secs(&headers), Some(3));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("120"),
+        );
+        assert_eq!(super::parse_retry_after_secs(&headers), Some(5));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
+        );
+        assert_eq!(super::parse_retry_after_secs(&headers), None);
     }
 }

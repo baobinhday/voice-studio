@@ -19,6 +19,8 @@ const SAFE_ENV_KEYS: &[&str] = &[
     "HOME",
     "USERPROFILE",
     "SYSTEMROOT",
+    "WINDIR",
+    "CUDA_PATH",
     "LOCALAPPDATA",
     "APPDATA",
     "PROGRAMDATA",

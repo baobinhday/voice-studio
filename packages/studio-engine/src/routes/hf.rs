@@ -146,6 +146,7 @@ const HF_METRICS_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 struct HfMetricsCache {
     fetched_at: Option<Instant>,
+    rate_limited_until: Option<Instant>,
     entries: HashMap<String, (u64, u64)>,
 }
 
@@ -154,6 +155,7 @@ fn hf_metrics_cache() -> &'static RwLock<HfMetricsCache> {
     CACHE.get_or_init(|| {
         RwLock::new(HfMetricsCache {
             fetched_at: None,
+            rate_limited_until: None,
             entries: HashMap::new(),
         })
     })
@@ -188,6 +190,12 @@ async fn get_cached_hf_metrics(
     let cache = hf_metrics_cache();
     {
         let guard = cache.read().await;
+        if guard
+            .rate_limited_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return guard.entries.clone();
+        }
         let fresh = guard
             .fetched_at
             .is_some_and(|t| t.elapsed() < HF_METRICS_TTL);
@@ -219,8 +227,10 @@ async fn get_cached_hf_metrics(
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     {
+        let has_token = token.as_deref().is_some_and(|s| !s.trim().is_empty());
         let handle = tokio::spawn(async move {
-            let sem = Arc::new(Semaphore::new(8));
+            let sem = Arc::new(Semaphore::new(if has_token { 4 } else { 2 }));
+            let rate_limited = Arc::new(AtomicBool::new(false));
             let mut set = JoinSet::new();
             let base = endpoint.trim_end_matches('/').to_string();
             for repo_id in missing_repos {
@@ -228,16 +238,27 @@ async fn get_cached_hf_metrics(
                 let cli = client.clone();
                 let base_url = base.clone();
                 let tok = token.clone();
+                let rl_flag = rate_limited.clone();
                 set.spawn(async move {
+                    if rl_flag.load(Ordering::Acquire) {
+                        return None;
+                    }
                     let Ok(_permit) = permit_sem.acquire_owned().await else {
                         return None;
                     };
+                    if rl_flag.load(Ordering::Acquire) {
+                        return None;
+                    }
                     let url = format!("{base_url}/api/models/{repo_id}");
                     let mut req = cli.get(&url).timeout(Duration::from_secs(3));
                     if let Some(t) = tok.as_deref().filter(|s| !s.trim().is_empty()) {
                         req = req.bearer_auth(t.trim());
                     }
                     let resp = req.send().await.ok()?;
+                    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        rl_flag.store(true, Ordering::Release);
+                        return None;
+                    }
                     if !resp.status().is_success() {
                         return None;
                     }
@@ -258,7 +279,12 @@ async fn get_cached_hf_metrics(
                 for (k, v) in updates {
                     guard.entries.insert(k, v);
                 }
-                guard.fetched_at = Some(Instant::now());
+                if rate_limited.load(Ordering::Acquire) {
+                    guard.rate_limited_until = Some(Instant::now() + Duration::from_secs(30 * 60));
+                } else {
+                    guard.fetched_at = Some(Instant::now());
+                    guard.rate_limited_until = None;
+                }
             }
             hf_metrics_in_flight().store(false, Ordering::Release);
         });
@@ -452,11 +478,16 @@ async fn hf_catalog(
         .collect();
     let cfg = state.settings.read().await.clone();
     let endpoint = resolve_hf_endpoint(cfg.hf_endpoint.as_deref());
-    let hf_metrics =
-        get_cached_hf_metrics(state.http_client.clone(), endpoint, repo_ids, cfg.hf_token).await;
+    let has_token = cfg.hf_token.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let sort_mode = query.sort.as_deref().unwrap_or("recommended");
+    let hf_metrics = if sort_mode == "downloads" || has_token {
+        get_cached_hf_metrics(state.http_client.clone(), endpoint, repo_ids, cfg.hf_token).await
+    } else {
+        hf_metrics_cache().read().await.entries.clone()
+    };
     let (installed, usage_by_variant) = installed_repo_map_and_usage(&state).await?;
     let mut annotated = annotate_catalog_items(items, &installed, &usage_by_variant, &hf_metrics);
-    sort_catalog_items(&mut annotated, query.sort.as_deref().unwrap_or("recommended"));
+    sort_catalog_items(&mut annotated, sort_mode);
     Ok(Json(json!({
         "hardware": summarize_hardware(&state.hardware),
         "items": annotated,

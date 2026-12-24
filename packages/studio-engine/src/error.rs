@@ -27,6 +27,9 @@ pub enum AppError {
     #[error("{0}")]
     PayloadTooLarge(String),
 
+    #[error("{0}")]
+    TooManyRequests(String),
+
     #[error("missing required dependencies")]
     FailedDependency(serde_json::Value),
 
@@ -47,6 +50,7 @@ impl AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::FailedDependency(_) => StatusCode::FAILED_DEPENDENCY,
             Self::ClientClosed(_) => StatusCode::from_u16(499).unwrap_or(StatusCode::REQUEST_TIMEOUT),
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,

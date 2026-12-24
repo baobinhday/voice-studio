@@ -27,11 +27,39 @@ from .schemas import (
 )
 
 
-def _patch_torch_jit_compat() -> None:
-    """Restore eager-mode no-op shims for torch.jit APIs removed in PyTorch 2.16+."""
+_TORCH_IMPORT_ERROR: str | None = None
+
+
+def _import_torch_if_installed() -> Any | None:
+    """Import torch at most once when installed, surfacing real DLL/OSError failures."""
+    global _TORCH_IMPORT_ERROR
+    if importlib.util.find_spec("torch") is None:
+        return None
+    if _TORCH_IMPORT_ERROR is not None:
+        raise RuntimeError(_TORCH_IMPORT_ERROR)
+    if "torch" in sys.modules:
+        return sys.modules["torch"]
     try:
         import torch  # type: ignore[import-not-found]
-    except ImportError:
+    except (ImportError, OSError) as exc:
+        msg = f"Failed to import PyTorch ('torch'): {type(exc).__name__}: {exc}"
+        low = str(exc).lower()
+        if sys.platform == "win32" and any(
+            marker in low for marker in ("dll", "winerror", "_c", "c10", "fbgemm", "shm", "vcruntime")
+        ):
+            msg += (
+                " On Windows, install or repair Microsoft Visual C++ Redistributable (x64), "
+                "then delete '%USERPROFILE%\\.voice-studio\\envs\\<driver>' to rebuild the Python environment."
+            )
+        _TORCH_IMPORT_ERROR = msg
+        raise RuntimeError(msg) from exc
+    return torch
+
+
+def _patch_torch_jit_compat() -> None:
+    """Restore eager-mode no-op shims for torch.jit APIs removed in PyTorch 2.16+."""
+    torch = _import_torch_if_installed()
+    if torch is None:
         return
     jit = getattr(torch, "jit", None)
     if jit is None:
@@ -152,9 +180,8 @@ def _resolve_effective_device(requested: str) -> str:
     dev = (requested or "cpu").strip() or "cpu"
     low = dev.lower()
     if low == "cuda" or low.startswith("cuda:"):
-        try:
-            import torch  # type: ignore[import-not-found]
-        except ImportError:
+        torch = _import_torch_if_installed()
+        if torch is None:
             return dev
         if not hasattr(torch, "cuda") or not torch.cuda.is_available():
             print(
@@ -164,9 +191,8 @@ def _resolve_effective_device(requested: str) -> str:
             )
             return "cpu"
     elif low == "mps":
-        try:
-            import torch  # type: ignore[import-not-found]
-        except ImportError:
+        torch = _import_torch_if_installed()
+        if torch is None:
             return dev
         mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
         if mps_backend is None or not mps_backend.is_available():

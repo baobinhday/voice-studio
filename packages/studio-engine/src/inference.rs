@@ -863,9 +863,27 @@ pub async fn synthesize_to_wav_unlocked(
                 "speed": speed,
                 "extra_params": seg_extra_map,
             });
-            worker
+            let synth_res = worker
                 .call("synthesize", rpc_params, Duration::from_secs(300), cb)
                 .await?;
+            if !chunk_path.is_file() {
+                let reported_path = synth_res
+                    .get("audio_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<missing>");
+                let chunk_name = chunk_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("chunk.wav");
+                return Err(AppError::Internal(format!(
+                    "worker ({}, {}) reported synthesize success for '{}' (audio_path='{}'), but chunk WAV '{}' was not created on disk",
+                    model.hf_repo_id,
+                    worker.runtime_kind(),
+                    model.driver_id,
+                    reported_path,
+                    chunk_name
+                )));
+            }
             if !anchor_ready
                 && let Some(ref anchor_path) = ephemeral_anchor_path
                 && let Ok((_, dur)) = wav_meta(&chunk_path)
