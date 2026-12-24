@@ -1,0 +1,47 @@
+# Hợp đồng API
+
+Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/*` (tương thích OpenAI), `/mcp`. `GET /health` trả `service: "voice-studio-engine"`; desktop và bridge dùng chuỗi này để nhận diện, không đổi.
+
+## Quy ước chung
+
+- JSON dùng `snake_case`; lỗi là `{"detail": string | object}`.
+- Giới hạn body 512 MiB (`lib.rs`).
+- Model nhận UUID nội bộ hoặc `org/repo` của Hugging Face; bỏ trống thì lấy model mới cài nhất của task.
+- Audio trả qua `audio_url` = `/api/v1/outputs/<filename>`. Client không tự ghép đường dẫn hệ thống.
+- `speed` bị kẹp về 0.5–2.0.
+- Endpoint suy luận chờ xong job rồi mới trả lời; theo dõi tiến độ qua SSE.
+
+## Nhóm route
+
+| File trong `src/routes/` | Tiền tố |
+|---|---|
+| `system.rs` | `/health`, `/api/v1/system/*`, `/api/v1/events`, `/api/v1/jobs*`, `/api/v1/models/*unload*` |
+| `settings.rs` | `/api/v1/settings`, `/api/v1/api-keys*` |
+| `adapters.rs` | `/api/v1/drivers`, `/api/v1/adapters*` |
+| `hf.rs`, `models.rs` | `/api/v1/hf/*`, `/api/v1/models*` |
+| `voices.rs` | `/api/v1/voices*` |
+| `inference.rs` | `/api/v1/tts/*`, `/api/v1/stt/*`, `/api/v1/generations*`, `/api/v1/outputs/{filename}` |
+| `production.rs` | `/api/v1/tts/dialogue`, `/api/v1/dubbing/*`, `/api/v1/batch`, `/api/v1/audiobook/*` |
+| `timeline.rs`, `music.rs` | `/api/v1/projects*`, `/api/v1/music/*` |
+| `openai.rs`, `mcp.rs` | `/v1/*`, `/mcp` |
+
+## Tương thích OpenAI
+
+- `POST /v1/audio/speech`: `response_format` là `mp3` (mặc định), `opus`, `aac`, `flac`, `wav`, `pcm`. Trả bytes khi đã tạo xong, không stream dần.
+- `POST /v1/audio/transcriptions`: multipart; `response_format` là `json`, `text`, `srt`, `vtt`, `verbose_json`.
+- `GET /v1/audio/voices` là phần mở rộng, không có trong API của OpenAI.
+
+## MCP
+
+- Streamable HTTP không trạng thái: chỉ `POST /mcp`; `GET` trả 405. Hỗ trợ `initialize`, `ping`, `tools/list`, `tools/call`.
+- 14 tool khai báo trong `mcp_tools_schema()`; thêm tool phải sửa cả schema lẫn `call_tool`.
+- Lỗi của tool trả `isError: true` trong result; lỗi JSON-RPC chỉ dành cho request sai.
+- `install_hf_model` không nhận cờ phê duyệt remote code. Giữ nguyên: agent không được tự duyệt thay người dùng.
+
+## SSE (`GET /api/v1/events`)
+
+Payload: `{"type", "timestamp", "data"}`, tên event trùng `type`. Các event: `connected`, `job.status`, `pool.status`, `model.loading`, `download.progress`, `runtime.progress`, `worker.audio_chunk`. Bus giữ 256 event; client chậm sẽ mất event, nên SSE là tín hiệu làm mới chứ không phải nguồn dữ liệu duy nhất.
+
+## Khi đổi hợp đồng
+
+Sửa cùng lúc: route Rust, bản FastAPI tương ứng, kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.
