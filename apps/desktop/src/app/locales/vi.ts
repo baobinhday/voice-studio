@@ -1056,6 +1056,8 @@ export const viDict: LocaleDict = {
   trayStatGenerations: "Lượt tạo",
   trayStatJobs: "Đang chạy",
   traySectionStorage: "Dung lượng",
+  trayStorageModelsLabel: "Mô hình",
+  trayStorageOutputsLabel: "Đã xuất",
   trayOpenOutputs: "Mở Outputs",
   trayDiskFreeLabel: "Ổ trống",
   trayDictationLabel: "Đọc chính tả",

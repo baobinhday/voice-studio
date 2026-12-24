@@ -507,19 +507,19 @@ function TrayPopoverContent() {
 
           <div className="grid grid-cols-3 gap-1.5 text-[10px]">
             <div className="rounded-md bg-surface-secondary px-2 py-1">
-              <div className="text-muted">{t("storageModelsLabel")}</div>
+              <div className="truncate text-muted">{t("trayStorageModelsLabel")}</div>
               <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
                 {storage?.hf_home ? formatBytes(storage.hf_home.bytes) : "—"}
               </div>
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1">
-              <div className="text-muted">{t("storageOutputsLabel")}</div>
+              <div className="truncate text-muted">{t("trayStorageOutputsLabel")}</div>
               <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
                 {storage?.outputs ? formatBytes(storage.outputs.bytes) : "—"}
               </div>
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1">
-              <div className="text-muted">{t("trayDiskFreeLabel")}</div>
+              <div className="truncate text-muted">{t("trayDiskFreeLabel")}</div>
               <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
                 {freeDiskBytes !== null ? formatBytes(freeDiskBytes) : "—"}
               </div>
@@ -631,8 +631,7 @@ function TrayPopoverContent() {
 
         <Button
           size="sm"
-          variant="ghost"
-          className="text-danger hover:bg-danger/10"
+          variant="danger-soft"
           onPress={() => {
             if (isTauriRuntime()) {
               void tauriInvoke("quit_app");

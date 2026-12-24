@@ -1026,6 +1026,8 @@ export const jaDict: LocaleDict = {
   trayStatGenerations: "生成回数",
   trayStatJobs: "実行中",
   traySectionStorage: "ストレージ",
+  trayStorageModelsLabel: "モデル",
+  trayStorageOutputsLabel: "生成済み",
   trayOpenOutputs: "出力を開く",
   trayDiskFreeLabel: "空き容量",
   trayDictationLabel: "音声入力",

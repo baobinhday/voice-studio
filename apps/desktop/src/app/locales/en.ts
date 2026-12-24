@@ -1041,6 +1041,8 @@ export const enDict = {
   trayStatGenerations: "Generations",
   trayStatJobs: "Active jobs",
   traySectionStorage: "Storage",
+  trayStorageModelsLabel: "Models",
+  trayStorageOutputsLabel: "Generated",
   trayOpenOutputs: "Outputs",
   trayDiskFreeLabel: "Free disk",
   trayDictationLabel: "Dictation",

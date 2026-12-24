@@ -1039,6 +1039,8 @@ export const frDict: LocaleDict = {
   trayStatGenerations: "Générations",
   trayStatJobs: "En cours",
   traySectionStorage: "Stockage",
+  trayStorageModelsLabel: "Modèles",
+  trayStorageOutputsLabel: "Générés",
   trayOpenOutputs: "Sorties",
   trayDiskFreeLabel: "Disque libre",
   trayDictationLabel: "Dictée",

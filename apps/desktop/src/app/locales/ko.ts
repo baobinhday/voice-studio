@@ -1026,6 +1026,8 @@ export const koDict: LocaleDict = {
   trayStatGenerations: "생성 수",
   trayStatJobs: "진행 작업",
   traySectionStorage: "저장소",
+  trayStorageModelsLabel: "모델",
+  trayStorageOutputsLabel: "생성됨",
   trayOpenOutputs: "출력 폴더",
   trayDiskFreeLabel: "여유 공간",
   trayDictationLabel: "받아쓰기",

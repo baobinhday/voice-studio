@@ -1039,6 +1039,8 @@ export const esDict: LocaleDict = {
   trayStatGenerations: "Generaciones",
   trayStatJobs: "Activos",
   traySectionStorage: "Almacenamiento",
+  trayStorageModelsLabel: "Modelos",
+  trayStorageOutputsLabel: "Generados",
   trayOpenOutputs: "Salidas",
   trayDiskFreeLabel: "Espacio libre",
   trayDictationLabel: "Dictado",

@@ -1024,6 +1024,8 @@ export const zhDict: LocaleDict = {
   trayStatGenerations: "生成次数",
   trayStatJobs: "进行中任务",
   traySectionStorage: "存储空间",
+  trayStorageModelsLabel: "模型",
+  trayStorageOutputsLabel: "已生成",
   trayOpenOutputs: "打开输出",
   trayDiskFreeLabel: "可用空间",
   trayDictationLabel: "全局听写",
