@@ -246,7 +246,7 @@ cp .env.example .env    # then set WEB_PASSWORD and ENGINE_API_KEY
 docker compose up -d
 ```
 
-Open **http://localhost:8080** and sign in as `admin` with your `WEB_PASSWORD`. To build the images from source instead of downloading them, run `docker compose up -d --build`.
+Open **http://localhost:8080** and sign in as `admin` with your `WEB_PASSWORD`. A browser stays signed in for 30 days; to sign out, open **Settings** at the bottom of the sidebar. To sign out every browser, change the password in `.env` and run `docker compose up -d`. To build the images from source instead of downloading them, run `docker compose up -d --build`.
 
 The browser version has the same studio pages in English and Vietnamese. Features that need the operating system stay in the desktop app: Global Dictation, system audio capture, and opening local folders.
 
@@ -263,7 +263,7 @@ voice.example.com {
 }
 ```
 
-With another proxy, keep the original `Host` header (otherwise requests are rejected with `403`), allow 2 GB uploads, disable response buffering, and raise the read timeout, because long jobs answer only when they finish.
+With another proxy, keep the original `Host` header (otherwise requests are rejected with `403`), send `X-Forwarded-For` (otherwise one person's failed sign-ins lock everyone out for a minute) and `X-Forwarded-Proto`, allow 2 GB uploads, disable response buffering, and raise the read timeout, because long jobs answer only when they finish.
 
 </details>
 

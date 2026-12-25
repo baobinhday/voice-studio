@@ -7,6 +7,8 @@ import { useNavStore } from "./app/nav";
 import { useThemeSync } from "./app/theme";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { installGlobalErrorReporting } from "./lib/bugReport";
+import { refreshSession, useSessionStore } from "./lib/session";
+import { SignInPage } from "./features/auth/SignInPage";
 import { AudiobookPage } from "./features/audiobook/AudiobookPage";
 import { DialoguePage } from "./features/dialogue/DialoguePage";
 import { DubbingPage } from "./features/dubbing/DubbingPage";
@@ -22,7 +24,6 @@ import { VoicesPage } from "./features/voices/VoicesPage";
 const queryClient = new QueryClient();
 
 function WorkspaceContent() {
-  useThemeSync();
   const activeTab = useNavStore((s) => s.activeTab);
 
   return (
@@ -67,15 +68,19 @@ function WorkspaceContent() {
 }
 
 export function App() {
+  useThemeSync();
+  const session = useSessionStore((s) => s.status);
+
   useEffect(() => {
     installGlobalErrorReporting();
+    void refreshSession();
   }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
       <Toast.Provider placement="bottom end" />
       <AppErrorBoundary>
-        <WorkspaceContent />
+        {session === "open" || session === "signedIn" ? <WorkspaceContent /> : <SignInPage />}
       </AppErrorBoundary>
     </QueryClientProvider>
   );

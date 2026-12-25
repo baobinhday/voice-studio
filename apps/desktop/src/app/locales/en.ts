@@ -1067,6 +1067,20 @@ export const enDict = {
   trayDictationStop: "Stop",
   trayOpenStudio: "Open Studio",
   trayQuit: "Quit",
+  signInTitle: "Sign in",
+  signInUsername: "User name",
+  signInPassword: "Password",
+  signInUsernameRequired: "Enter your user name.",
+  signInPasswordRequired: "Enter your password.",
+  signInShowPassword: "Show password",
+  signInHidePassword: "Hide password",
+  signInSubmit: "Sign in",
+  signInPending: "Signing in...",
+  signInWrong: "Wrong user name or password.",
+  signInTooMany: "Too many attempts. Wait a minute, then try again.",
+  signInFailed: "Could not reach the server. Check your connection and try again.",
+  signOut: "Sign out",
+  signOutFailed: "Could not sign out. Try again.",
 } as const;
 
 export type DictKey = keyof typeof enDict;

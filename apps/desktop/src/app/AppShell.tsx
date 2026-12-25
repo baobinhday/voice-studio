@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Popover, Tooltip } from "@heroui/react";
+import { Button, Chip, Popover, toast, Tooltip } from "@heroui/react";
 import {
   AudioWaveform,
   BookOpen,
@@ -8,6 +8,7 @@ import {
   Captions,
   Film,
   Languages,
+  LogOut,
   MemoryStick,
   MessageSquare,
   Mic,
@@ -35,6 +36,7 @@ import {
   useSttProgressStore,
   useTtsProgressStore,
 } from "../lib/api";
+import { signOut, useSessionStore } from "../lib/session";
 import { SUPPORTED_LOCALES, useT } from "./i18n";
 import { TopNavBar } from "../components/TopNavBar";
 import { type NavTab, useNavStore } from "./nav";
@@ -67,6 +69,12 @@ export function AppShell({ children }: AppShellProps) {
   const sttActive = useSttProgressStore((s) => Boolean(s.active));
   const prodActive = useProductionProgressStore((s) => Object.keys(s.active).length > 0);
   const queryClient = useQueryClient();
+
+  const signedIn = useSessionStore((s) => s.status === "signedIn");
+  const signOutMutation = useMutation({
+    mutationFn: signOut,
+    onError: () => toast.danger(t("signOutFailed")),
+  });
 
   const [collapsed, setCollapsed] = useState(readInitialCollapsed);
   const [systemOpen, setSystemOpen] = useState(false);
@@ -437,6 +445,19 @@ export function AppShell({ children }: AppShellProps) {
                 >
                   {t("openSystemSettings")}
                 </Button>
+
+                {signedIn && (
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    fullWidth
+                    isPending={signOutMutation.isPending}
+                    onPress={() => signOutMutation.mutate()}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    {t("signOut")}
+                  </Button>
+                )}
               </Popover.Dialog>
             </Popover.Content>
           </Popover>

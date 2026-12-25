@@ -12,10 +12,13 @@ COPY apps/web apps/web
 RUN npm run build:web
 
 FROM nginx:stable-alpine
-# The entrypoint writes the site configuration and password file as the unprivileged user.
-RUN chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /run
+# The entrypoint writes the site configuration as the unprivileged user. nginx hides the
+# environment from its workers unless told otherwise; auth.js needs these three.
+RUN chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /run \
+    && sed -i '1i load_module modules/ngx_http_js_module.so;\nenv WEB_USERNAME;\nenv WEB_PASSWORD;\nenv ENGINE_API_KEY;' /etc/nginx/nginx.conf
 COPY --chmod=755 apps/web/nginx/05-access.sh /docker-entrypoint.d/
 COPY apps/web/nginx/default.conf.template /etc/nginx/templates/
+COPY apps/web/nginx/auth.js /etc/nginx/njs/
 COPY LICENSE NOTICE /usr/share/doc/voice-studio/
 COPY --from=build /src/apps/web/dist /usr/share/nginx/html
 

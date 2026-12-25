@@ -5,6 +5,7 @@ import { create } from "zustand";
 
 import { translate } from "../app/i18n";
 import { clearStartupClientErrors, recordClientError } from "./bugReport";
+import { refreshSession } from "./session";
 import type {
   BundleDiskSpaceInfo,
   DiskSpaceAssessment,
@@ -1094,7 +1095,9 @@ async function parseErrorAndThrow(res: Response, endpoint?: string): Promise<nev
   } catch (err) {
     if (err instanceof MissingModelsError) throw err;
   }
-  if (!isUserCancelledError(res.status, detail)) {
+  if (res.status === 401) {
+    void refreshSession();
+  } else if (!isUserCancelledError(res.status, detail)) {
     recordClientError({
       source: "api",
       title: `HTTP ${res.status}`,
