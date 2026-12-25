@@ -355,6 +355,10 @@ export const frDict: LocaleDict = {
   dubSummarySpedUp: "{count} accélérés",
   dubSummaryDrifted: "{count} décalés",
   dubSummarySkippedFailed: "{count} en échec (silence)",
+  dubBgRunningTitle: "Doublage en arrière-plan en cours",
+  dubBgRunningHint: "La tâche continue de s'exécuter dans le moteur local. Vous pouvez changer d'onglet ou attendre ici pour télécharger le résultat.",
+  dubRecentOutputsTitle: "Doublages récents",
+  dubRecentOutputsHint: "Récupéré depuis le moteur local après réouverture ou rechargement de la fenêtre.",
   dubNoSttModelToast: "Installez au moins un modèle STT dans Modèles avant d'extraire les sous-titres.",
   dubWebVideoHint: "La sélection directe de grandes vidéos nécessite l'application Desktop pour économiser la RAM.",
 

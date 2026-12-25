@@ -41,14 +41,17 @@ import {
   bundleDubbingZip,
   downloadEngineFile,
   type DubTimingReportItem,
+  type EngineJobItem,
   formatBytes,
   type InstalledModel,
+  listEngineJobs,
   sortInstalledModels,
   isTauriRuntime,
   type ModelPresetVoice,
   type ModelVoicesResponse,
   saveEngineFilesToFolder,
   saveEngineZipToFolder,
+  setLocalDubbingRunnerActive,
   type SrtEntryItem,
   tauriInvoke,
   transcribeLocalMediaPath,
@@ -63,6 +66,7 @@ import {
   DubQueuePanel,
   type LocalVideoFile,
 } from "./DubQueuePanel";
+import { getDubbingQueueItems, useDubbingStore } from "./dubbingStore";
 
 const CUE_PAGE_SIZE = 100;
 
@@ -311,13 +315,43 @@ export function DubbingPage() {
   const dubProgress = useProductionProgressStore((s) => s.active.srt_dubbing);
   const sttProgress = useSttProgressStore((s) => s.active);
 
-  const [queueItems, setQueueItems] = useState<DubQueueItem[]>(() => [
-    createSampleQueueItem(locale),
-  ]);
-  const [activeItemId, setActiveItemId] = useState<string>(() => "");
-  const [expandedItemId, setExpandedItemId] = useState<string | null>(() => null);
-  const queueItemsRef = useRef<DubQueueItem[]>(queueItems);
-  queueItemsRef.current = queueItems;
+  const queueItems = useDubbingStore((s) => s.queueItems);
+  const activeItemId = useDubbingStore((s) => s.activeItemId);
+  const expandedItemId = useDubbingStore((s) => s.expandedItemId);
+  const isQueueRunning = useDubbingStore((s) => s.isQueueRunning);
+  const activeRunningItemId = useDubbingStore((s) => s.activeRunningItemId);
+  const dismissedRecentJobIds = useDubbingStore((s) => s.dismissedRecentJobIds);
+  const setQueueItems = useDubbingStore((s) => s.setQueueItems);
+  const updateQueueItem = useDubbingStore((s) => s.updateQueueItem);
+  const setActiveItemId = useDubbingStore((s) => s.setActiveItemId);
+  const setExpandedItemId = useDubbingStore((s) => s.setExpandedItemId);
+  const setIsQueueRunning = useDubbingStore((s) => s.setIsQueueRunning);
+  const setActiveRunningItemId = useDubbingStore((s) => s.setActiveRunningItemId);
+  const setQueueCancelRequested = useDubbingStore((s) => s.setQueueCancelRequested);
+  const dismissRecentJob = useDubbingStore((s) => s.dismissRecentJob);
+
+  useEffect(() => {
+    if (useDubbingStore.getState().queueItems.length === 0) {
+      const sample = createSampleQueueItem(locale);
+      setQueueItems([sample]);
+      setActiveItemId(sample.id);
+    }
+  }, [locale, setActiveItemId, setQueueItems]);
+
+  const engineJobsQuery = useQuery({
+    queryKey: ["engine-jobs"],
+    queryFn: listEngineJobs,
+    refetchInterval: dubProgress ? 5000 : false,
+  });
+
+  const prevDubActiveRef = useRef(false);
+  useEffect(() => {
+    const isNowActive = Boolean(dubProgress);
+    if (prevDubActiveRef.current && !isNowActive) {
+      void engineJobsQuery.refetch();
+    }
+    prevDubActiveRef.current = isNowActive;
+  }, [dubProgress, engineJobsQuery]);
 
   const [viewMode, setViewMode] = useState<"cues" | "raw">("cues");
   const [searchQuery, setSearchQuery] = useState("");
@@ -333,10 +367,6 @@ export function DubbingPage() {
   const [originalVolume, setOriginalVolume] = useState(0.2);
   const [normalizeLufs, setNormalizeLufs] = useState(true);
 
-  const [isQueueRunning, setIsQueueRunning] = useState(false);
-  const [activeRunningItemId, setActiveRunningItemId] = useState<string | null>(null);
-  const queueCancelRef = useRef(false);
-
   const [previewingCueIndex, setPreviewingCueIndex] = useState<number | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -346,15 +376,6 @@ export function DubbingPage() {
   const rawSrtText = activeItem?.rawSrtText ?? "";
   const cues = activeItem?.cues ?? [];
   const selectedVideo = activeItem?.video ?? null;
-
-  const updateQueueItem = (
-    itemId: string,
-    updater: (prev: DubQueueItem) => DubQueueItem,
-  ) => {
-    setQueueItems((prev) =>
-      prev.map((item) => (item.id === itemId ? updater(item) : item)),
-    );
-  };
 
   const setActiveCues = (updater: SrtEntryItem[] | ((prev: SrtEntryItem[]) => SrtEntryItem[])) => {
     if (!resolvedActiveId) return;
@@ -741,8 +762,9 @@ export function DubbingPage() {
     if (isQueueRunning || targetIds.length === 0 || !activeModelId) return;
 
     const targetSet = new Set(targetIds);
-    queueCancelRef.current = false;
+    setQueueCancelRequested(false);
     setIsQueueRunning(true);
+    setLocalDubbingRunnerActive(true);
     setQueueItems((prev) =>
       prev.map((item) =>
         targetSet.has(item.id)
@@ -756,12 +778,12 @@ export function DubbingPage() {
     let wasCancelled = false;
 
     for (const itemId of targetIds) {
-      if (queueCancelRef.current) {
+      if (useDubbingStore.getState().queueCancelRequested) {
         wasCancelled = true;
         break;
       }
 
-      const currentItem = queueItemsRef.current.find((item) => item.id === itemId);
+      const currentItem = getDubbingQueueItems().find((item) => item.id === itemId);
       if (!currentItem) continue;
 
       setActiveRunningItemId(itemId);
@@ -783,7 +805,7 @@ export function DubbingPage() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const lower = msg.toLowerCase();
-        if (queueCancelRef.current || lower.includes("cancelled")) {
+        if (useDubbingStore.getState().queueCancelRequested || lower.includes("cancelled")) {
           wasCancelled = true;
           updateQueueItem(itemId, (item) => ({
             ...item,
@@ -818,12 +840,12 @@ export function DubbingPage() {
         ),
       );
       toast(t("toastProdCancelled"));
-    } else if (targetIds.length === 1 && queueItemsRef.current.length === 1) {
+    } else if (targetIds.length === 1 && getDubbingQueueItems().length === 1) {
       if (doneCount === 1) {
         setTimingFilter("all");
         toast.success(t("toastExportReady"));
       } else {
-        const failed = queueItemsRef.current.find((item) => item.id === targetIds[0]);
+        const failed = getDubbingQueueItems().find((item) => item.id === targetIds[0]);
         if (failed?.error) {
           toast.danger(t("toastErrorTitle"), { description: failed.error, timeout: 8000 });
         }
@@ -841,12 +863,14 @@ export function DubbingPage() {
       );
     }
 
+    setLocalDubbingRunnerActive(false);
     setActiveRunningItemId(null);
     setIsQueueRunning(false);
+    setQueueCancelRequested(false);
   };
 
   const handleCancelActiveRun = () => {
-    queueCancelRef.current = true;
+    setQueueCancelRequested(true);
     if (dubProgress?.jobId) {
       cancelJobMut.mutate(dubProgress.jobId);
     }
@@ -1620,6 +1644,155 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
 
         {/* Workspace Scroll Content */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
+          {Boolean(dubProgress) && !isQueueRunning && (
+            <div className="rounded-xl border border-accent/40 bg-accent/5 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Spinner size="sm" color="accent" />
+                  <div>
+                    <div className="text-sm font-medium text-foreground">
+                      {t("dubBgRunningTitle")}
+                      {dubProgress?.outputStem ? ` · ${dubProgress.outputStem}` : ""}
+                    </div>
+                    <div className="text-xs text-muted">{t("dubBgRunningHint")}</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Chip size="sm" variant="soft" color="accent">
+                    {dubPendingLabel} · {Math.round((dubProgress?.progress ?? 0) * 100)}%
+                  </Chip>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    isPending={cancelJobMut.isPending}
+                    onPress={handleCancelActiveRun}
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    {t("cancelBtn")}
+                  </Button>
+                </div>
+              </div>
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-secondary">
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
+                  style={{
+                    width: `${Math.min(100, Math.max(2, Math.round((dubProgress?.progress ?? 0) * 100)))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {(() => {
+            const knownUrls = new Set(
+              queueItems.map((it) => it.result?.audio_url).filter(Boolean),
+            );
+            const recoveredJobs = (engineJobsQuery.data ?? []).filter(
+              (job): job is EngineJobItem & { result: DubbingResult } =>
+                job.job_type === "srt_dubbing" &&
+                job.status === "completed" &&
+                Boolean(job.result?.audio_url) &&
+                !knownUrls.has(String(job.result?.audio_url)) &&
+                !dismissedRecentJobIds.includes(job.id),
+            );
+            if (recoveredJobs.length === 0) return null;
+            return (
+              <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3.5">
+                <div>
+                  <div className="text-sm font-medium text-foreground">
+                    {t("dubRecentOutputsTitle")}
+                  </div>
+                  <div className="text-xs text-muted">{t("dubRecentOutputsHint")}</div>
+                </div>
+                <div className="space-y-2.5">
+                  {recoveredJobs.map((job) => {
+                    const res = job.result;
+                    const displayName =
+                      res.download_filename ||
+                      res.filename ||
+                      job.meta?.output_stem ||
+                      "dubbed";
+                    return (
+                      <div
+                        key={job.id}
+                        className="space-y-2 rounded-lg border border-border bg-surface-secondary p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-foreground">
+                              {displayName}
+                            </span>
+                            {typeof res.duration_sec === "number" && (
+                              <Chip size="sm" variant="soft" color="default">
+                                {res.duration_sec.toFixed(1)}s
+                              </Chip>
+                            )}
+                            {typeof res.cues_count === "number" && (
+                              <Chip size="sm" variant="soft" color="success">
+                                {res.cues_count} cues
+                              </Chip>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onPress={() =>
+                                downloadEngineFile(
+                                  `${baseUrl}${res.video_url || res.audio_url}`,
+                                  displayName,
+                                ).catch((err) => {
+                                  toast.danger(t("toastErrorTitle"), {
+                                    description:
+                                      err instanceof Error ? err.message : String(err),
+                                    timeout: 6000,
+                                  });
+                                })
+                              }
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {res.is_video
+                                ? t("dubDownloadVideoBtn")
+                                : t("downloadAudio")}
+                            </Button>
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              aria-label={t("cancelBtn")}
+                              onPress={() => dismissRecentJob(job.id)}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                        {res.is_video ? (
+                          <video
+                            controls
+                            src={`${baseUrl}${res.video_url || res.audio_url}`}
+                            className="max-h-52 w-full rounded-lg bg-black"
+                          />
+                        ) : (
+                          <AudioPlayerBar
+                            variant="docked"
+                            src={`${baseUrl}${res.audio_url}`}
+                            title={displayName}
+                            subtitle={
+                              typeof res.duration_sec === "number"
+                                ? `${res.duration_sec.toFixed(1)}s`
+                                : undefined
+                            }
+                            downloadName={displayName}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {queueItems.length > 1 ? (
             <DubQueuePanel
               items={queueItems}

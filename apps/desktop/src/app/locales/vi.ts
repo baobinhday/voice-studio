@@ -360,6 +360,10 @@ export const viDict: LocaleDict = {
   dubSummarySpedUp: "{count} câu tăng tốc",
   dubSummaryDrifted: "{count} câu lệch mốc",
   dubSummarySkippedFailed: "{count} câu lỗi (chèn lặng)",
+  dubBgRunningTitle: "Đang lồng tiếng chạy nền",
+  dubBgRunningHint: "Tác vụ vẫn đang chạy trong engine cục bộ. Bạn có thể chuyển tab thoải mái hoặc chờ tại đây để tải kết quả.",
+  dubRecentOutputsTitle: "Bản lồng tiếng gần đây",
+  dubRecentOutputsHint: "Khôi phục từ engine cục bộ sau khi mở lại cửa sổ hoặc tải lại trang.",
   dubNoSttModelToast: "Hãy cài đặt ít nhất một mô hình STT trong Kho mô hình trước khi tự tạo SRT.",
   dubWebVideoHint: "Chọn tệp video trực tiếp hoạt động trong ứng dụng Desktop để không tốn RAM.",
 

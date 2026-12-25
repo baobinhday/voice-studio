@@ -677,9 +677,19 @@ pub async fn dub_srt_pipeline(
     let job_id_read = job_id_slot.clone();
     let filename_job = filename.clone();
 
+    let safe_stem_meta = sanitize_output_stem(params.output_stem.as_deref());
     let (job_state, rx) = state
         .queue
-        .submit("srt_dubbing", 2, json!({ "cues_count": cues.len() }), move || async move {
+        .submit(
+            "srt_dubbing",
+            2,
+            json!({
+                "cues_count": cues.len(),
+                "total_chunks": cues.len(),
+                "output_stem": (!safe_stem_meta.is_empty()).then_some(safe_stem_meta),
+                "format": fmt,
+            }),
+            move || async move {
             let job_id = job_id_read.read().await.clone();
             let cfg_snapshot = st_job.settings.read().await.clone();
             let outputs_dir = cfg_snapshot.outputs_dir();

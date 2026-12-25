@@ -905,6 +905,39 @@ export interface ProductionJobProgress {
   subChunk?: number;
   subTotal?: number;
   stage?: string;
+  outputStem?: string;
+  format?: string;
+}
+
+export interface EngineJobItem {
+  id: string;
+  job_type: string;
+  priority: number;
+  status: string;
+  progress: number;
+  error_message: string | null;
+  result?: Record<string, unknown>;
+  meta?: {
+    model_id?: string;
+    repo_id?: string;
+    chunk?: number;
+    total_chunks?: number;
+    sub_chunk?: number;
+    sub_total?: number;
+    processed_sec?: number;
+    total_sec?: number;
+    recycling?: boolean;
+    stage?: string;
+    output_stem?: string;
+    format?: string;
+    cues_count?: number;
+  };
+  created_at: string;
+}
+
+export async function listEngineJobs(): Promise<EngineJobItem[]> {
+  const res = await apiFetch<{ jobs: EngineJobItem[] }>("/api/v1/jobs");
+  return res.jobs ?? [];
 }
 
 interface ProductionProgressState {
@@ -1875,6 +1908,51 @@ export function useEngineEvents() {
       })
       .catch(() => {});
 
+    void listEngineJobs()
+      .then((jobs) => {
+        for (const job of jobs) {
+          if (job.status !== "running" && job.status !== "queued") continue;
+          if (job.job_type === "tts_generate") {
+            useTtsProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              stage: job.meta?.stage,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else if (job.job_type === "stt_transcribe") {
+            useSttProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              stage: job.meta?.stage,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              processedSec: job.meta?.processed_sec,
+              totalSec: job.meta?.total_sec,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else if (PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
+            useProductionProgressStore.getState().setJob({
+              jobId: job.id,
+              jobType: job.job_type as ProductionJobType,
+              status: job.status,
+              progress: job.progress,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              subChunk: job.meta?.sub_chunk,
+              subTotal: job.meta?.sub_total,
+              stage: job.meta?.stage,
+              outputStem: job.meta?.output_stem,
+              format: job.meta?.format,
+            });
+          }
+        }
+      })
+      .catch(() => {});
+
     const es = new EventSource(`${baseUrl}/api/v1/events`);
     const musicToasts = new Map<string, { toastId: string; stage: string }>();
     const runtimeToasts = new Map<string, string>();
@@ -1935,6 +2013,8 @@ export function useEngineEvents() {
               total_sec?: number;
               recycling?: boolean;
               stage?: string;
+              output_stem?: string;
+              format?: string;
             };
           };
         };
@@ -2066,9 +2146,20 @@ export function useEngineEvents() {
               subChunk: job.meta?.sub_chunk,
               subTotal: job.meta?.sub_total,
               stage: job.meta?.stage,
+              outputStem: job.meta?.output_stem,
+              format: job.meta?.format,
             });
           } else {
+            const wasTracked = Boolean(useProductionProgressStore.getState().active[prodType]);
             useProductionProgressStore.getState().clearJob(prodType);
+            queryClient.invalidateQueries({ queryKey: ["engine-jobs"] });
+            if (prodType === "srt_dubbing" && job.status === "completed" && wasTracked) {
+              if (!isLocalDubbingRunnerActive()) {
+                toast.success(translate("toastExportReady"), {
+                  description: job.meta?.output_stem || undefined,
+                });
+              }
+            }
           }
 
           if (MUSIC_JOB_TYPES.has(prodType)) {
@@ -2273,6 +2364,14 @@ export function useEngineEvents() {
       es.close();
     };
   }, [baseUrl, clearProgress, queryClient, setProgress]);
+}
+
+let _localDubbingRunnerActive = false;
+export function setLocalDubbingRunnerActive(active: boolean): void {
+  _localDubbingRunnerActive = active;
+}
+export function isLocalDubbingRunnerActive(): boolean {
+  return _localDubbingRunnerActive;
 }
 
 export function formatBytes(bytes: number): string {

@@ -347,6 +347,10 @@ export const jaDict: LocaleDict = {
   dubSummarySpedUp: "{count} 加速",
   dubSummaryDrifted: "{count} 超過",
   dubSummarySkippedFailed: "{count} 件失敗（無音挿入）",
+  dubBgRunningTitle: "バックグラウンド吹き替えを実行中",
+  dubBgRunningHint: "ローカルエンジンで処理が続行されています。タブを切り替えても問題なく、完了後にここからダウンロードできます。",
+  dubRecentOutputsTitle: "最近の吹き替え出力",
+  dubRecentOutputsHint: "ウィンドウの再表示・再読み込み後にローカルエンジンから復元されました。",
   dubNoSttModelToast: "動画から SRT を抽出するには、モデル管理で STT モデルを1つ以上インストールしてください。",
   dubWebVideoHint: "メモリ負荷を抑えるため、動画の直接選択はデスクトップ版アプリをご利用ください。",
 

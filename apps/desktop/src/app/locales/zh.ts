@@ -346,6 +346,10 @@ export const zhDict: LocaleDict = {
   dubSummarySpedUp: "{count} 条已加速",
   dubSummaryDrifted: "{count} 条有偏移",
   dubSummarySkippedFailed: "{count} 条失败（已静音填充）",
+  dubBgRunningTitle: "后台配音正在进行",
+  dubBgRunningHint: "任务仍在本地引擎中运行，可放心切换标签页或在此等待下载结果。",
+  dubRecentOutputsTitle: "最近的配音输出",
+  dubRecentOutputsHint: "重新打开或刷新窗口后已从本地引擎恢复。",
   dubNoSttModelToast: "请先在“模型库”安装至少一个语音识别模型，再从视频提取字幕。",
   dubWebVideoHint: "为避免占用过高内存，直接选取大视频文件请在桌面客户端中使用。",
 

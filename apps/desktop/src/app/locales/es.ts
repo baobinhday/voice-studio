@@ -355,6 +355,10 @@ export const esDict: LocaleDict = {
   dubSummarySpedUp: "{count} acelerados",
   dubSummaryDrifted: "{count} desfasados",
   dubSummarySkippedFailed: "{count} fallidos (silencio)",
+  dubBgRunningTitle: "Doblaje en segundo plano en curso",
+  dubBgRunningHint: "La tarea sigue ejecutándose en el motor local. Puedes cambiar de pestaña o esperar aquí para descargar el resultado.",
+  dubRecentOutputsTitle: "Salidas de doblaje recientes",
+  dubRecentOutputsHint: "Recuperado del motor local tras reabrir o recargar la ventana.",
   dubNoSttModelToast: "Instala al menos un modelo STT en Modelos antes de extraer SRT de un vídeo.",
   dubWebVideoHint: "La selección directa de vídeos requiere la app de escritorio para evitar alto uso de RAM.",
 

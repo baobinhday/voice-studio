@@ -351,6 +351,10 @@ export const enDict = {
   dubSummarySpedUp: "{count} sped up",
   dubSummaryDrifted: "{count} drifted",
   dubSummarySkippedFailed: "{count} failed (silence)",
+  dubBgRunningTitle: "Background dubbing in progress",
+  dubBgRunningHint: "This job is still running in the local engine. You can safely switch tabs or wait here to download the output.",
+  dubRecentOutputsTitle: "Recent dubbing outputs",
+  dubRecentOutputsHint: "Recovered from the local engine after reopening or reloading the window.",
   dubNoSttModelToast: "Install at least one STT model in Models before extracting SRT from video.",
   dubWebVideoHint: "Direct video picking requires the Desktop app to avoid high RAM usage.",
 

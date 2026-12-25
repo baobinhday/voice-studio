@@ -35,6 +35,7 @@ import {
   useSttProgressStore,
   useTtsProgressStore,
 } from "../lib/api";
+import { useDubbingStore } from "../features/dubbing/dubbingStore";
 import { SUPPORTED_LOCALES, useT } from "./i18n";
 import { TopNavBar } from "../components/TopNavBar";
 import { type NavTab, useNavStore } from "./nav";
@@ -59,7 +60,9 @@ export function AppShell({ children }: AppShellProps) {
   const activeDownloads = useDownloadStore((s) => s.active);
   const ttsActive = useTtsProgressStore((s) => Boolean(s.active));
   const sttActive = useSttProgressStore((s) => Boolean(s.active));
-  const prodActive = useProductionProgressStore((s) => Object.keys(s.active).length > 0);
+  const prodActiveMap = useProductionProgressStore((s) => s.active);
+  const prodActive = Object.keys(prodActiveMap).length > 0;
+  const dubQueueRunning = useDubbingStore((s) => s.isQueueRunning);
   const queryClient = useQueryClient();
 
   const [collapsed, setCollapsed] = useState(readInitialCollapsed);
@@ -113,13 +116,33 @@ export function AppShell({ children }: AppShellProps) {
   const isBrandActive =
     hasModelActivity || activeJobsCount > 0 || ttsActive || sttActive || prodActive;
 
-  const primaryGroup: Array<{ id: NavTab; label: string; icon: typeof AudioWaveform }> = [
-    { id: "studio", label: t("navStudio"), icon: AudioWaveform },
-    { id: "stt", label: t("navStt"), icon: Captions },
-    { id: "dubbing", label: t("navDubbing"), icon: Film },
-    { id: "dialogue", label: t("navDialogue"), icon: MessageSquare },
-    { id: "audiobook", label: t("navAudiobook"), icon: BookOpen },
-    { id: "music", label: t("navMusic"), icon: Music2 },
+  const primaryGroup: Array<{ id: NavTab; label: string; icon: typeof AudioWaveform; badge?: boolean }> = [
+    { id: "studio", label: t("navStudio"), icon: AudioWaveform, badge: ttsActive },
+    { id: "stt", label: t("navStt"), icon: Captions, badge: sttActive },
+    {
+      id: "dubbing",
+      label: t("navDubbing"),
+      icon: Film,
+      badge: Boolean(prodActiveMap.srt_dubbing) || dubQueueRunning,
+    },
+    {
+      id: "dialogue",
+      label: t("navDialogue"),
+      icon: MessageSquare,
+      badge: Boolean(prodActiveMap.dialogue_render),
+    },
+    {
+      id: "audiobook",
+      label: t("navAudiobook"),
+      icon: BookOpen,
+      badge: Boolean(prodActiveMap.audiobook_m4b),
+    },
+    {
+      id: "music",
+      label: t("navMusic"),
+      icon: Music2,
+      badge: Object.keys(prodActiveMap).some((k) => k.startsWith("music_")),
+    },
     { id: "voices", label: t("navVoices"), icon: Mic },
     { id: "timeline", label: t("navTimeline"), icon: Sliders },
   ];

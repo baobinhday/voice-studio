@@ -347,6 +347,10 @@ export const koDict: LocaleDict = {
   dubSummarySpedUp: "{count}개 배속",
   dubSummaryDrifted: "{count}개 지연",
   dubSummarySkippedFailed: "{count}개 실패(무음 처리)",
+  dubBgRunningTitle: "백그라운드 더빙 진행 중",
+  dubBgRunningHint: "작업이 로컬 엔진에서 계속 실행 중입니다. 다른 탭으로 이동해도 안전하며 완료 후 여기서 다운로드할 수 있습니다.",
+  dubRecentOutputsTitle: "최근 더빙 결과물",
+  dubRecentOutputsHint: "창을 다시 열거나 새로고침한 후 로컬 엔진에서 복원되었습니다.",
   dubNoSttModelToast: "영상에서 SRT를 추출하려면 모델 허브에서 STT 모델을 하나 이상 설치하세요.",
   dubWebVideoHint: "메모리 과부하 방지를 위해 대용량 영상 직접 선택은 데스크톱 앱에서 지원됩니다.",
 
