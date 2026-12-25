@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 1
-- **Last Active**: 2026-12-24
+- **Total Sessions**: 2
+- **Last Active**: 2026-12-25
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~33 | Active |
+| `journal-1.md` | ~71 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 2 | 2026-12-25 | Web and Docker version | `94c3d65`, `21c142b`, `7d15000`, `c7a5195`, `365d62f`, `cb38aae` | `dev` |
 | 1 | 2026-12-24 | Bootstrap spec kỹ thuật và wiki Outline | `ae373ef` | `dev` |
 <!-- @@@/auto:session-history -->
 

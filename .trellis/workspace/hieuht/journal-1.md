@@ -31,3 +31,41 @@ Topics: [.trellis/spec/index.md](../../spec/index.md), [.trellis/research/spec-c
 ### Next Steps
 
 - Sửa treo dictation và lỗi cắt UTF-8 trong drivers.rs
+
+
+## Session 2: Web and Docker version
+<!-- trellis-session: v=2 fp=6bbfc894dceffcaf -->
+
+**Date**: 2026-12-25
+**Task**: Web and Docker version
+**Branch**: `dev`
+
+### Summary
+
+Added a browser build of the desktop UI, engine server mode, Docker images, compose template and a release workflow. AC-1 to AC-12 pass; AC-13 needs a push and AC-14 needs an NVIDIA GPU.
+Topics: [.trellis/research/web-docker/implement.md](../../research/web-docker/implement.md), [.trellis/spec/security.md](../../spec/security.md)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `94c3d65` | feat(engine): add server mode, video uploads and graceful shutdown |
+| `21c142b` | feat(web): add browser build of the studio UI |
+| `7d15000` | build(docker): add web and engine images with a compose template |
+| `c7a5195` | fix(web): hide the desktop update check in the browser build |
+| `365d62f` | ci: publish Docker images on release tags and build the web app |
+| `cb38aae` | docs: document the Docker deployment and web app contracts |
+
+### Testing
+
+- [OK] Full stack through the web port: TTS, STT, dubbing, access rules, graceful stop, backup and restore
+- [OK] studio-engine: 90 pass, 1 known failure
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Run docker.yml manually on GitHub, then push a release tag
+- Test docker-compose.gpu.yml on an NVIDIA machine
