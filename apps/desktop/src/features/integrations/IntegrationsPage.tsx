@@ -771,6 +771,8 @@ export function IntegrationsPage() {
                                       <Button
                                         size="sm"
                                         variant={openTryIds[ep.id] ? "secondary" : "primary"}
+                                        // The panel fills in the installed model when it opens.
+                                        isDisabled={modelsQuery.isPending}
                                         aria-expanded={Boolean(openTryIds[ep.id])}
                                         onPress={() =>
                                           setOpenTryIds((prev) => ({
