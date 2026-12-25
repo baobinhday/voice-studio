@@ -259,10 +259,17 @@ class DownloadRegistry:
             return repo_id in self._paused
 
     def list_downloads(self) -> list[dict[str, Any]]:
-        """Return snapshots for all currently paused and active downloads."""
+        """Return snapshots for all currently paused and active downloads.
+
+        A paused or cancelled job stays registered until it unwinds, so skip it here.
+        """
         with self._lock:
             paused = [dict(v["snapshot"]) for v in self._paused.values()]
-            active = [dict(v["latest_snapshot"]) for v in self._active.values()]
+            active = [
+                dict(v["latest_snapshot"])
+                for v in self._active.values()
+                if v.get("cancel_reason") is None
+            ]
             return active + paused
 
     def get_resume_spec(self, repo_id: str) -> dict[str, Any] | None:
