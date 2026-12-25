@@ -55,4 +55,4 @@ Payload: `{"type", "timestamp", "data"}`, tên event trùng `type`. Các event: 
 
 ## Khi đổi hợp đồng
 
-Sửa cùng lúc: route Rust, bản FastAPI tương ứng (trừ upload video, server mode và stream giọng nói, chỉ có ở engine Rust), kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.
+Sửa cùng lúc: route Rust, bản FastAPI tương ứng (trừ upload video, server mode, stream giọng nói và model VieNeu v3 Turbo Q8, chỉ có ở engine Rust), kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.

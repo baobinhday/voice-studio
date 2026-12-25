@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Hardware-aware curated model catalog, capability bundles, and compatibility evaluation.
 
 use std::collections::{HashMap, HashSet};
@@ -118,7 +119,22 @@ pub struct CatalogModelEntry {
     pub github_url: Option<&'static str>,
 }
 
+/// Studio-only model id. The files live in the repository of the ONNX build, and models are
+/// stored per repository id, so the q8 build needs an id of its own to be installed next to it.
+pub const VIENEU_V3_Q8_ID: &str = "pnnbao-ump/VieNeu-TTS-v3-Turbo-q8-gguf";
+
+/// Hugging Face repository that holds the files of `repo_id`.
+#[must_use]
+pub fn hf_source_repo(repo_id: &str) -> &str {
+    if repo_id.eq_ignore_ascii_case(VIENEU_V3_Q8_ID) {
+        "pnnbao-ump/VieNeu-TTS-v3-Turbo"
+    } else {
+        repo_id
+    }
+}
+
 /// Curated catalog matching `services/engine/app/hf/catalog.py`.
+/// The q8 build of VieNeu-TTS v3 Turbo is only available in this engine.
 pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
     CatalogModelEntry {
         repo_id: "pnnbao-ump/VieNeu-TTS-v3-Turbo",
@@ -147,6 +163,34 @@ pub const CURATED_CATALOG: &[CatalogModelEntry] = &[
         hide_if_accelerators: &[],
         excluded_os: &[],
         tags: &["text-to-speech"],
+        aliases: &[],
+        github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
+    },
+    CatalogModelEntry {
+        repo_id: VIENEU_V3_Q8_ID,
+        name: "VieNeu-TTS v3 Turbo · Q8",
+        task_type: "tts",
+        recommended_driver: "vieneu-tts",
+        summary_vi: "Bản nén Q8 của v3 Turbo: nhanh hơn và tốn ít RAM hơn trên CPU, cùng bộ giọng mẫu, có nhân bản giọng.",
+        summary_en: "Q8 build of v3 Turbo: faster and lighter on CPU, with the same preset voices and voice cloning.",
+        languages: &["VI", "EN"],
+        capabilities: &["preset_voices", "voice_cloning", "fast"],
+        estimated_disk_bytes: 207 * MIB,
+        estimated_ram_bytes: 640 * MIB,
+        featured: false,
+        requires_tasks: &[],
+        allow_patterns: &[
+            "gguf/vieneu-v3-turbo-q8_0.gguf",
+            "gguf/voices/*",
+            "speaker_encoder.onnx",
+            "LICENSE",
+            "NOTICE",
+            "README.md",
+        ],
+        required_accelerators: &[],
+        hide_if_accelerators: &[],
+        excluded_os: &[],
+        tags: &["text-to-speech", "gguf"],
         aliases: &[],
         github_url: Some("https://github.com/pnnbao97/VieNeu-TTS"),
     },
@@ -1988,6 +2032,8 @@ pub fn detect_native_runtime_hint(
         Some("onnx")
     } else if driver == "zerotts" || driver == "supertonic" {
         Some("onnx")
+    } else if repo_id.eq_ignore_ascii_case(VIENEU_V3_Q8_ID) {
+        Some("gguf")
     } else if driver == "vieneu-tts"
         && (repo.contains("v3-turbo")
             || repo.contains("v3turbo")
@@ -2574,6 +2620,7 @@ pub fn compute_model_dependents(
 #[cfg(test)]
 mod tests {
     use super::{
+        VIENEU_V3_Q8_ID, hf_source_repo,
         catalog_entry_supports_emotions, detect_native_runtime_hint, evaluate_compatibility,
         get_compatible_catalog, resolve_catalog_allow_patterns, resolve_model_family,
     };
@@ -2690,6 +2737,10 @@ mod tests {
             Some("onnx")
         );
         assert_eq!(
+            detect_native_runtime_hint(VIENEU_V3_Q8_ID, "vieneu-tts", &plain_tags),
+            Some("gguf")
+        );
+        assert_eq!(
             detect_native_runtime_hint("hexgrad/Kokoro-82M", "kokoro", &plain_tags),
             None
         );
@@ -2701,6 +2752,21 @@ mod tests {
             detect_native_runtime_hint("Systran/faster-whisper-small", "faster-whisper", &[]),
             None
         );
+    }
+
+    #[test]
+    fn q8_build_installs_from_the_onnx_repository_without_its_weights() {
+        use crate::hf::downloader::is_allowed_file;
+
+        let onnx = super::find_catalog_entry("pnnbao-ump/VieNeu-TTS-v3-Turbo").unwrap();
+        let q8 = super::find_catalog_entry(VIENEU_V3_Q8_ID).unwrap();
+        assert_eq!(hf_source_repo(VIENEU_V3_Q8_ID), onnx.repo_id);
+        assert_eq!(hf_source_repo(onnx.repo_id), onnx.repo_id);
+
+        let gguf = "gguf/vieneu-v3-turbo-q8_0.gguf";
+        assert!(is_allowed_file(gguf, q8.allow_patterns));
+        assert!(!is_allowed_file(gguf, onnx.allow_patterns));
+        assert!(!is_allowed_file("onnx_update/vieneu_prefill.onnx", q8.allow_patterns));
     }
 
     #[test]

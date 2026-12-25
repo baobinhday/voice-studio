@@ -167,7 +167,7 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                                 .unwrap_or("");
                             match stem {
                                 "vs-worker-onnx" => Some("onnx"),
-                                "vs-worker-gguf" => Some("gguf"),
+                                "vs-worker-gguf" | "vs-worker-vieneu" => Some("gguf"),
                                 "vs-worker-whisper" => Some("whisper"),
                                 _ => detect_native_runtime_hint(&m.hf_repo_id, &m.driver_id, &[]),
                             }

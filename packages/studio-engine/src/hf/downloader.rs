@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Resumable Hugging Face Hub snapshot downloader, DownloadRegistry, and local cache scanner.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +22,9 @@ use crate::db::{Database, ModelRow, NewModel};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::hardware::HardwareProfile;
-use crate::hf::catalog::{find_catalog_entry, repo_id_variants, resolve_catalog_allow_patterns};
+use crate::hf::catalog::{
+    find_catalog_entry, hf_source_repo, repo_id_variants, resolve_catalog_allow_patterns,
+};
 use crate::hf::inspector::{
     CACHE_WEIGHT_EXTENSIONS, HFInspectResult, HFSibling, NON_WEIGHT_AUX_FILENAMES,
     build_security_report, classify_task, inspect_repo, is_auxiliary_audio_repo,
@@ -33,8 +36,8 @@ use crate::model_voices::sync_model_preset_voices;
 use crate::queue::PriorityJobQueue;
 use crate::state::AppState;
 use crate::workers::{
-    DriverSpec, EnvProvisioner, RuntimeProvisioner, detect_local_model_format,
-    is_vieneu_v3_onnx_dir, load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
+    DriverSpec, EnvProvisioner, NativeRuntimeNeeds, RuntimeProvisioner, detect_local_model_format,
+    is_vieneu_v3_q8_dir, load_driver_registry, resolve_espeak_ng_dylib, resolve_moss_codec_dir,
     resolve_native_binary_for_driver, resolve_ort_dylib, resolve_sea_g2p_runtime,
 };
 
@@ -586,7 +589,9 @@ pub async fn download_repo_snapshot(
         let existing_len = incomplete.metadata().map(|m| m.len()).unwrap_or(0);
         let url = format!(
             "{base}/{}/resolve/{}/{}",
-            inspect.repo_id, inspect.revision_sha, sib.rfilename
+            hf_source_repo(&inspect.repo_id),
+            inspect.revision_sha,
+            sib.rfilename
         );
         let mut req = client.get(&url);
         if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
@@ -694,30 +699,15 @@ async fn provision_model_runtime_after_download(
     };
 
     if let Some(bin) = resolve_native_binary_for_driver(driver, Some(snap_dir), settings) {
-        let stem = bin
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
-            .unwrap_or("");
-        let needs_ort = matches!(stem, "vs-worker-onnx" | "vs-worker-gguf");
-        let driver_low = driver.manifest.id.to_ascii_lowercase();
-        let repo_low = repo_id.to_ascii_lowercase();
-        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(snap_dir);
-        let needs_espeak = !is_vieneu_v3
-            && (stem == "vs-worker-gguf"
-                || (stem == "vs-worker-onnx"
-                    && (driver_low.contains("kokoro")
-                        || repo_low.contains("kokoro")
-                        || driver_low.contains("vieneu")
-                        || repo_low.contains("vieneu"))));
-
-        let missing_ort = needs_ort && resolve_ort_dylib(settings).is_none();
-        let missing_espeak = needs_espeak && resolve_espeak_ng_dylib(settings).0.is_none();
-        let missing_sea_g2p = is_vieneu_v3 && {
+        let needs =
+            NativeRuntimeNeeds::resolve(&bin, &driver.manifest.id, repo_id, snap_dir);
+        let missing_ort = needs.ort && resolve_ort_dylib(settings).is_none();
+        let missing_espeak = needs.espeak && resolve_espeak_ng_dylib(settings).0.is_none();
+        let missing_sea_g2p = needs.sea_g2p && {
             let (sl, sd) = resolve_sea_g2p_runtime(settings);
             sl.is_none() || sd.is_none()
         };
-        let missing_moss = is_vieneu_v3 && resolve_moss_codec_dir(settings).is_none();
+        let missing_moss = needs.moss && resolve_moss_codec_dir(settings).is_none();
 
         if !(missing_ort || missing_espeak || missing_sea_g2p || missing_moss) {
             return;
@@ -763,7 +753,8 @@ async fn provision_model_runtime_after_download(
                 repo_id, driver.manifest.id, err
             );
             let local_fmt = detect_local_model_format(snap_dir);
-            let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt);
+            let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt)
+                && !is_vieneu_v3_q8_dir(snap_dir);
             let can_fallback_python = driver.manifest.runtime == "hybrid"
                 && driver.adapter_path.is_some()
                 && python_compatible;
@@ -1284,29 +1275,12 @@ pub async fn prewarm_native_runtimes_for_installed_models(
         let Some(bin) = resolve_native_binary_for_driver(driver, Some(model_dir), &settings) else {
             continue;
         };
-        let stem = bin
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
-            .unwrap_or("");
-        if matches!(stem, "vs-worker-onnx" | "vs-worker-gguf") {
-            need_ort = true;
-        }
-        let driver_low = driver.manifest.id.to_ascii_lowercase();
-        let repo_low = model.hf_repo_id.to_ascii_lowercase();
-        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(model_dir);
-        if is_vieneu_v3 {
-            need_sea_g2p = true;
-            need_moss = true;
-        } else if stem == "vs-worker-gguf"
-            || (stem == "vs-worker-onnx"
-                && (driver_low.contains("kokoro")
-                    || repo_low.contains("kokoro")
-                    || driver_low.contains("vieneu")
-                    || repo_low.contains("vieneu")))
-        {
-            need_espeak = true;
-        }
+        let needs =
+            NativeRuntimeNeeds::resolve(&bin, &driver.manifest.id, &model.hf_repo_id, model_dir);
+        need_ort |= needs.ort;
+        need_espeak |= needs.espeak;
+        need_sea_g2p |= needs.sea_g2p;
+        need_moss |= needs.moss;
     }
 
     if need_ort && resolve_ort_dylib(&settings).is_none()

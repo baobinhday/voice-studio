@@ -380,6 +380,11 @@ function HuggingFaceIcon({ className = "h-3.5 w-3.5" }: { className?: string }) 
   );
 }
 
+/** Models whose files live in another repository, see `hf_source_repo` in the engine. */
+const HF_SOURCE_REPOS: Record<string, string> = {
+  "pnnbao-ump/VieNeu-TTS-v3-Turbo-q8-gguf": "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+};
+
 function ModelExternalLinks({
   repoId,
   githubUrl,
@@ -388,7 +393,7 @@ function ModelExternalLinks({
   githubUrl?: string | null;
 }) {
   const { t } = useT();
-  const hfUrl = `https://huggingface.co/${repoId}`;
+  const hfUrl = `https://huggingface.co/${HF_SOURCE_REPOS[repoId] ?? repoId}`;
 
   const handleOpen = (url: string) => {
     openExternalUrl(url).catch((err) => {

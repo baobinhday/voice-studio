@@ -9,7 +9,8 @@
       "binaries/voice-studio-engine",
       "binaries/vs-worker-onnx",
       "binaries/vs-worker-whisper",
-      "binaries/vs-worker-gguf"
+      "binaries/vs-worker-gguf",
+      "binaries/vs-worker-vieneu"
     ],
     "resources": {
       "resources/engine": "engine",

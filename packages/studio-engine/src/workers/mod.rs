@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Isolated native Rust and Python worker supervision, runtime lookup, and LRU ModelPool.
 
 pub mod drivers;
@@ -15,8 +16,8 @@ pub use pool::{AcquireRequest, LoadedSlot, ModelPool, SlotMode};
 pub use process::{NotificationCallback, WorkerProcess};
 pub use runtime_downloader::RuntimeProvisioner;
 pub use runtimes::{
-    ModelFormat, build_sanitized_env, detect_local_model_format,
-    is_format_compatible_with_native_binary, is_vieneu_v3_onnx_dir, resolve_espeak_ng_dylib,
+    ModelFormat, NativeRuntimeNeeds, build_sanitized_env, detect_local_model_format,
+    is_format_compatible_with_native_binary, is_vieneu_v3_onnx_dir, is_vieneu_v3_q8_dir, resolve_espeak_ng_dylib,
     resolve_moss_codec_dir, resolve_native_binary, resolve_ort_dylib, resolve_sea_g2p_runtime,
     verify_file_sha256,
 };

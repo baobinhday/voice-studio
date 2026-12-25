@@ -7,7 +7,7 @@ Tauri shell (Rust)  ── spawn, /health ──►  voice-studio-engine (Rust/A
   └─ WebView (React) ── HTTP + SSE ─────►      │
 MCP client ── stdio ─► voice-studio-mcp ─HTTP─►│  /mcp
 OpenAI client ── HTTP ────────────────────────►│  /v1/*
-                                               ├─ JSON-RPC stdio ─► vs-worker-onnx | -gguf | -whisper
+                                               ├─ JSON-RPC stdio ─► vs-worker-onnx | -gguf | -whisper | -vieneu
                                                ├─ JSON-RPC stdio ─► Python adapter (venv `uv` riêng từng driver)
                                                └─ subprocess ─────► ffmpeg / ffprobe
 ```

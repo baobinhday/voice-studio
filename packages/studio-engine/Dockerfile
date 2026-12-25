@@ -22,6 +22,13 @@ WORKDIR /src
 COPY packages/native-worker ./
 RUN cargo build --release --locked
 
+# VieNeu v3 Turbo q8. A stage of its own: its dependencies change independently of the others.
+FROM rust:1-trixie AS vieneu-build
+WORKDIR /src
+COPY packages/native-worker ./native-worker
+COPY packages/vieneu-worker ./vieneu-worker
+RUN cargo build --release --locked --manifest-path vieneu-worker/Cargo.toml
+
 # Vietnamese phonemizer. Upstream has no prebuilt ARM64 library with the C ABI the workers load.
 FROM rust:1-trixie AS g2p-build
 WORKDIR /src
@@ -43,6 +50,7 @@ COPY --from=workers-build \
     /src/target/release/vs-worker-onnx \
     /src/target/release/vs-worker-whisper \
     /opt/voice-studio/workers/
+COPY --from=vieneu-build /src/vieneu-worker/target/release/vs-worker-vieneu /opt/voice-studio/workers/
 COPY --from=g2p-build /src/target/release/libsea_g2p_rs.so /opt/voice-studio/lib/
 COPY --from=g2p-build /src/LICENSE /usr/share/doc/sea-g2p/
 COPY services/engine/drivers /opt/voice-studio/drivers

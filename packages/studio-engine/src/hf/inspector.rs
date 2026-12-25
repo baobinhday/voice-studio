@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Hugging Face Hub Inspector: task detection, driver routing, size estimation, and security.
 
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,7 @@ use crate::error::AppError;
 use crate::hardware::HardwareProfile;
 use crate::hf::catalog::{
     MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility,
-    resolve_catalog_allow_patterns,
+    hf_source_repo, resolve_catalog_allow_patterns,
 };
 use crate::hf::downloader::is_allowed_file;
 
@@ -88,6 +89,7 @@ fn curated_recipe(repo_id: &str) -> Option<(&'static str, &'static str, bool)> {
     match repo_id.to_ascii_lowercase().as_str() {
         "pnnbao-ump/vieneu-tts"
         | "pnnbao-ump/vieneu-tts-v3-turbo"
+        | "pnnbao-ump/vieneu-tts-v3-turbo-q8-gguf"
         | "pnnbao-ump/vieneu-tts-0.3b-q4-gguf"
         | "pnnbao-ump/vieneu-tts-0.3b" => Some(("tts", "vieneu-tts", true)),
         "zeroweight-ai/zerotts" => Some(("tts", "zerotts", false)),
@@ -723,7 +725,8 @@ pub async fn inspect_repo(
         return Ok(cached_res.clone());
     }
 
-    let url = format!("{base}/api/models/{repo_id}?blobs=true");
+    let source_repo = hf_source_repo(&repo_id);
+    let url = format!("{base}/api/models/{source_repo}?blobs=true");
     let backoff_ms = [1000_u64, 2500_u64];
     let mut attempt = 0_usize;
     let resp = loop {
@@ -769,6 +772,7 @@ pub async fn inspect_repo(
     let resolved_id = info
         .get("id")
         .and_then(Value::as_str)
+        .filter(|_| source_repo == repo_id)
         .unwrap_or(&repo_id)
         .to_string();
     let revision_sha = info
@@ -838,7 +842,10 @@ pub async fn inspect_repo(
 
     let mut config_data = json!({});
     if filenames.iter().any(|f| f == "config.json") {
-        let cfg_url = format!("{base}/{resolved_id}/resolve/{revision_sha}/config.json");
+        let cfg_url = format!(
+            "{base}/{}/resolve/{revision_sha}/config.json",
+            hf_source_repo(&resolved_id)
+        );
         let mut cfg_req = client.get(&cfg_url);
         if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
             cfg_req = cfg_req.bearer_auth(tok);

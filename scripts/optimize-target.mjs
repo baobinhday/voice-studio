@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 /**
  * Cross-platform Rust target/ disk optimizer across all Cargo workspaces.
  * Modes:
@@ -8,7 +9,7 @@
  *   --mode=full    Remove selected target/ and legacy nested target/ directories completely.
  *
  * Options:
- *   --only=root,studio-engine,native-worker  Limit optimization to specific Cargo workspaces.
+ *   --only=root,studio-engine,native-worker,vieneu-worker  Limit optimization to specific Cargo workspaces.
  *
  * Optionally wrap a command:
  *   node scripts/optimize-target.mjs --mode=dev -- npx tauri dev
@@ -25,6 +26,7 @@ const WORKSPACE_TARGETS = {
   root: path.join(REPO_ROOT, "target"),
   "studio-engine": path.join(REPO_ROOT, "packages/studio-engine/target"),
   "native-worker": path.join(REPO_ROOT, "packages/native-worker/target"),
+  "vieneu-worker": path.join(REPO_ROOT, "packages/vieneu-worker/target"),
 };
 const LEGACY_TARGETS = [
   path.join(REPO_ROOT, "apps/desktop/src-tauri/target"),

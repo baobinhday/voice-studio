@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 /**
  * Cross-platform Tauri bundle staging script.
  * Stages:
@@ -12,6 +13,7 @@
  *   - apps/desktop/src-tauri/binaries/vs-worker-onnx-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/vs-worker-whisper-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/vs-worker-gguf-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/vs-worker-vieneu-<triple>[.exe]
  */
 
 import { spawnSync } from "node:child_process";
@@ -27,7 +29,11 @@ const TAURI_DIR = path.join(REPO_ROOT, "apps/desktop/src-tauri");
 const BINARIES_DIR = path.join(TAURI_DIR, "binaries");
 const RESOURCES_DIR = path.join(TAURI_DIR, "resources");
 const CACHE_ROOT = path.join(REPO_ROOT, ".cache/bundle-bins");
-const NATIVE_WORKER_BINS = ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"];
+const NATIVE_WORKERS = {
+  "native-worker": ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"],
+  "vieneu-worker": ["vs-worker-vieneu"],
+};
+const NATIVE_WORKER_BINS = Object.values(NATIVE_WORKERS).flat();
 
 const SUPPORTED_TARGETS = new Set([
   "aarch64-apple-darwin",
@@ -447,26 +453,30 @@ function stageNativeWorkers(opts) {
   const isWin = opts.target.includes("windows");
   const ext = isWin ? ".exe" : "";
   console.log(`[prepare-bundle] Building native workers for ${opts.target}`);
-  runOrThrow("cargo", [
-    "build",
-    "--release",
-    "--target",
-    opts.target,
-    "--manifest-path",
-    "packages/native-worker/Cargo.toml",
-  ]);
-  for (const binName of NATIVE_WORKER_BINS) {
-    const builtPath = path.join(
-      REPO_ROOT,
-      "packages/native-worker/target",
+  for (const [pkg, binNames] of Object.entries(NATIVE_WORKERS)) {
+    runOrThrow("cargo", [
+      "build",
+      "--release",
+      "--target",
       opts.target,
-      "release",
-      `${binName}${ext}`,
-    );
-    if (!fs.existsSync(builtPath)) {
-      throw new Error(`Missing built native worker binary at ${builtPath}`);
+      "--manifest-path",
+      `packages/${pkg}/Cargo.toml`,
+    ]);
+    for (const binName of binNames) {
+      const builtPath = path.join(
+        REPO_ROOT,
+        "packages",
+        pkg,
+        "target",
+        opts.target,
+        "release",
+        `${binName}${ext}`,
+      );
+      if (!fs.existsSync(builtPath)) {
+        throw new Error(`Missing built native worker binary at ${builtPath}`);
+      }
+      installBinary(builtPath, binName, opts.target);
     }
-    installBinary(builtPath, binName, opts.target);
   }
 }
 
@@ -514,7 +524,7 @@ async function main() {
       [
         path.join(REPO_ROOT, "scripts/optimize-target.mjs"),
         "--mode=release",
-        "--only=studio-engine,native-worker",
+        "--only=studio-engine,native-worker,vieneu-worker",
       ],
       REPO_ROOT,
     );

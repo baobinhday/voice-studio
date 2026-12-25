@@ -133,7 +133,7 @@ Voice Studio Pro Max includes curated, hardware-aware presets alongside universa
 
 | Model | Highlight Capabilities | Emotions / Tags | Driver / Runtime | Est. RAM |
 | :--- | :--- | :--- | :--- | :--- |
-| **VieNeu-TTS** *(v3 Turbo ONNX, 0.3B Q4 GGUF, Studio)* | ⚡ **Native Rust** (`v3 Turbo` & `0.3B Q4`), **Vietnamese 3-region** + EN, presets & cloning | `[laugh]`, `[sigh]`, `[clear throat]` | `vieneu-tts` (`vs-worker-onnx` / `vs-worker-gguf`) | ~0.9–3.2 GB |
+| **VieNeu-TTS** *(v3 Turbo ONNX, v3 Turbo Q8, 0.3B Q4 GGUF, Studio)* | ⚡ **Native Rust** (`v3 Turbo`, `v3 Turbo Q8` & `0.3B Q4`), **Vietnamese 3-region** + EN, presets & cloning | `[laugh]`, `[sigh]`, `[clear throat]` | `vieneu-tts` (`vs-worker-onnx` / `vs-worker-vieneu` / `vs-worker-gguf`) | ~0.9–3.2 GB |
 | **Supertonic 3 · ONNX** *(`Supertone/supertonic-3`)* | ⚡ **Native Rust**, **31 languages (incl. VI)**, 44.1 kHz, ~383 MB disk, 10 presets (`F1–F5`, `M1–M5`) | `<laugh>`, `<sigh>`, `<breath>` | `supertonic` (`vs-worker-onnx` + Python fallback) | ~0.9 GB |
 | **ZeroTTS** *(`zeroweight-ai/ZeroTTS`)* | ⚡ **Native Rust**, **48 kHz VI** & code-switched EN, pure ONNX CPU (no PyTorch) | — | `zerotts` (`vs-worker-onnx`) | ~1.6 GB |
 | **Kokoro 82M** *(ONNX ~115 MB, MLX, PyTorch)* | ⚡ **Native Rust** (`ONNX`), ultra-fast EN/JA/ZH/ES/FR with rich built-in presets | — | `kokoro` (`vs-worker-onnx`) / `mlx-audio` | ~0.4–1.1 GB |
@@ -493,6 +493,7 @@ voice-studio/
 ├── apps/web/                     # Browser build of the same UI + nginx image (login, API proxy)
 ├── packages/studio-engine/       # Rust Axum Orchestrator (Dual-Slot LRU, Priority Queue, SQLite WAL, HF Hub, API & MCP)
 ├── packages/native-worker/       # Native Rust Workers: vs-worker-onnx, vs-worker-gguf, vs-worker-whisper
+├── packages/vieneu-worker/       # Native Rust Worker for VieNeu v3 Turbo Q8 (vieneu-tts library): vs-worker-vieneu
 ├── services/engine/drivers/      # Isolated uv Python driver adapters (mlx-audio, audio8-tts, fish-speech, orpheus-tts, dia, dia2, etc.)
 ├── packages/adapter-sdk/         # voice-studio-sdk: plugin manifest + JSON-RPC 2.0 isolated worker runner
 └── packages/mcp-bridge/          # Thin Rust stdio-to-HTTP MCP proxy with headless auto-wake

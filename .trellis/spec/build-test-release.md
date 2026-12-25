@@ -39,7 +39,7 @@ npm run dev:desktop
 - `sea-g2p` không phát hành thư viện C cho Linux ARM64, nên Dockerfile của engine tự build từ commit đã ghim. Đổi `SEA_G2P_RELEASE_BASE` trong `runtime_downloader.rs` thì phải đổi commit này theo.
 - Giữ `AWS_LC_SYS_NO_JITTER_ENTROPY=1` khi build engine trong Docker. Mặc định AWS-LC lấy ngẫu nhiên từ độ rung đồng hồ CPU và gọi `abort()` khi đồng hồ quá đều, làm engine chết không để lại log. Đã gặp trên ARM64 giả lập (2026-12-25).
 - `docker-compose.yml` trỏ cố định tới `ghcr.io/baobinhday`; đổi chủ repo thì sửa file này.
-- Build local: `npm run build:release`. `scripts/prepare-bundle.mjs` gom engine, 3 worker, MCP bridge, `uv`, `ffmpeg`, `ffprobe`, driver và SDK.
-- Nâng phiên bản phải sửa đồng bộ `apps/desktop/package.json`, `src-tauri/Cargo.toml`, `tauri.conf.json`, `packages/studio-engine/Cargo.toml`, `packages/mcp-bridge/Cargo.toml`, `packages/native-worker/Cargo.toml`, `services/engine/pyproject.toml`, `services/engine/app/main.py` và các lockfile.
+- Build local: `npm run build:release`. `scripts/prepare-bundle.mjs` gom engine, 4 worker, MCP bridge, `uv`, `ffmpeg`, `ffprobe`, driver và SDK.
+- Nâng phiên bản phải sửa đồng bộ `apps/desktop/package.json`, `src-tauri/Cargo.toml`, `tauri.conf.json`, `packages/studio-engine/Cargo.toml`, `packages/mcp-bridge/Cargo.toml`, `packages/native-worker/Cargo.toml`, `packages/vieneu-worker/Cargo.toml`, `services/engine/pyproject.toml`, `services/engine/app/main.py` và các lockfile.
 
 Commit theo Conventional Commits bằng tiếng Anh.

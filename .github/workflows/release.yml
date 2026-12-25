@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 name: Release Voice Studio
 
 on:
@@ -61,7 +62,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Voice Studio Pro Max v__VERSION__"
           releaseBody: |
-            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`):
+            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-vieneu`):
 
             - **macOS (Apple Silicon M1–M4)**: `.dmg` (`aarch64`)
             - **macOS (Intel x64)**: `.dmg` (`x86_64`, CPU/ONNX/GGUF + PyTorch 2.2.2 fallback)
@@ -81,6 +82,7 @@ jobs:
             "target/${{ matrix.target }}" \
             "packages/studio-engine/target/${{ matrix.target }}" \
             "packages/native-worker/target/${{ matrix.target }}" \
+            "packages/vieneu-worker/target/${{ matrix.target }}" \
             ".cache/bundle-bins/${{ matrix.target }}"
       - name: Stage bundled assets (${{ matrix.secondary_target }})
         if: matrix.secondary_target != ''
@@ -96,7 +98,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Voice Studio Pro Max v__VERSION__"
           releaseBody: |
-            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`):
+            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-vieneu`):
 
             - **macOS (Apple Silicon M1–M4)**: `.dmg` (`aarch64`)
             - **macOS (Intel x64)**: `.dmg` (`x86_64`, CPU/ONNX/GGUF + PyTorch 2.2.2 fallback)

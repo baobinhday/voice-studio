@@ -1,0 +1,34 @@
+# A separate workspace so the dependencies of `vieneu-tts` never affect the other workers.
+[workspace]
+
+[package]
+name = "vs-worker-vieneu"
+version = "1.1.4"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+native-worker-rpc = { path = "../native-worker/crates/native-worker-rpc" }
+# `StdRng` is part of the vieneu-tts API, so this must stay on the version it uses.
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+unicode-normalization = "0.1"
+# v0.2.8. Pinned to a commit: the library is young and not published on crates.io.
+vieneu-tts = { git = "https://github.com/vuisme/VieNeu-TTS-Rust", rev = "ce1050160097a3ce7b9dddb4010910bd7901f3fb" }
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"

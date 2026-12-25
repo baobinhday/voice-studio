@@ -27,8 +27,9 @@ use crate::pcm_stream::{PcmChunk, PcmStreamer};
 use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
-    AcquireRequest, DriverSpec, ModelFormat, NotificationCallback, WorkerProcess,
-    build_sanitized_env, detect_local_model_format, is_vieneu_v3_onnx_dir, load_driver_registry,
+    AcquireRequest, DriverSpec, ModelFormat, NativeRuntimeNeeds, NotificationCallback,
+    WorkerProcess, build_sanitized_env, detect_local_model_format, is_vieneu_v3_onnx_dir,
+    is_vieneu_v3_q8_dir, load_driver_registry, resolve_effective_native_binary_name,
     resolve_espeak_ng_dylib, resolve_moss_codec_dir, resolve_native_binary_for_driver,
     resolve_ort_dylib, resolve_sea_g2p_runtime,
 };
@@ -456,7 +457,8 @@ pub async fn acquire_driver_worker_opts(
     let cfg = state.settings.read().await.clone();
     let model_dir_path = Path::new(&model.local_path);
     let local_fmt = detect_local_model_format(model_dir_path);
-    let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt);
+    let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt)
+        && !is_vieneu_v3_q8_dir(model_dir_path);
     let native_bin = resolve_native_binary_for_driver(driver, Some(model_dir_path), &cfg);
     let initial_stage = if native_bin.is_some()
         || state
@@ -487,27 +489,13 @@ pub async fn acquire_driver_worker_opts(
     }
 
     if let Some(bin) = native_bin {
-        let stem = bin
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.strip_suffix(".exe").unwrap_or(n))
-            .unwrap_or("");
-        let needs_ort = matches!(stem, "vs-worker-onnx" | "vs-worker-gguf");
-        let driver_low = driver.manifest.id.to_ascii_lowercase();
-        let repo_low = model.hf_repo_id.to_ascii_lowercase();
-        let is_vieneu_v3 = stem == "vs-worker-onnx" && is_vieneu_v3_onnx_dir(model_dir_path);
-        let needs_espeak = !is_vieneu_v3
-            && (stem == "vs-worker-gguf"
-                || (stem == "vs-worker-onnx"
-                    && (driver_low.contains("kokoro")
-                        || repo_low.contains("kokoro")
-                        || driver_low.contains("vieneu")
-                        || repo_low.contains("vieneu"))));
+        let needs =
+            NativeRuntimeNeeds::resolve(&bin, &driver.manifest.id, &model.hf_repo_id, model_dir_path);
         let can_fallback_python =
             driver.manifest.runtime == "hybrid" && driver.adapter_path.is_some() && python_compatible;
 
         let mut runtime_err: Option<AppError> = None;
-        if needs_ort
+        if needs.ort
             && resolve_ort_dylib(&cfg).is_none()
             && let Err(err) = state
                 .runtime_provisioner
@@ -517,7 +505,7 @@ pub async fn acquire_driver_worker_opts(
             runtime_err = Some(err);
         }
         if runtime_err.is_none()
-            && needs_espeak
+            && needs.espeak
             && resolve_espeak_ng_dylib(&cfg).0.is_none()
             && let Err(err) = state
                 .runtime_provisioner
@@ -527,7 +515,7 @@ pub async fn acquire_driver_worker_opts(
             runtime_err = Some(err);
         }
         if runtime_err.is_none()
-            && is_vieneu_v3
+            && needs.sea_g2p
             && {
                 let (sl, sd) = resolve_sea_g2p_runtime(&cfg);
                 sl.is_none() || sd.is_none()
@@ -540,7 +528,7 @@ pub async fn acquire_driver_worker_opts(
             runtime_err = Some(err);
         }
         if runtime_err.is_none()
-            && is_vieneu_v3
+            && needs.moss
             && resolve_moss_codec_dir(&cfg).is_none()
             && let Err(err) = state
                 .runtime_provisioner
@@ -587,7 +575,7 @@ pub async fn acquire_driver_worker_opts(
                 .ok()
                 .is_none_or(|v| v.trim().is_empty());
             if let Err(ref err) = res
-                && needs_ort
+                && needs.ort
                 && ort_env_unset
                 && {
                     let msg = err.to_string();
@@ -640,10 +628,7 @@ pub async fn acquire_driver_worker_opts(
             }
         }
     } else if driver.manifest.runtime == "hybrid" && !python_compatible {
-        let bin_label = driver
-            .manifest
-            .native_binary
-            .as_deref()
+        let bin_label = resolve_effective_native_binary_name(driver, Some(model_dir_path))
             .unwrap_or("native worker");
         return Err(AppError::Internal(format!(
             "Model '{}' ({local_fmt:?}) requires native worker binary '{bin_label}', which was not found",

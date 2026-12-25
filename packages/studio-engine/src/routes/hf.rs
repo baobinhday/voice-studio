@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Hugging Face Model Hub inspection, catalog, bundle, search, download, and rescan routes.
 
 use std::cmp::Reverse;
@@ -22,8 +23,8 @@ use crate::hardware::{
 };
 use crate::hf::catalog::{
     catalog_entry_supports_emotions, detect_native_runtime_hint, find_bundle,
-    get_compatible_catalog, repo_id_variants, resolve_feature_readiness, resolve_install_plan,
-    summarize_hardware,
+    get_compatible_catalog, hf_source_repo, repo_id_variants, resolve_feature_readiness,
+    resolve_install_plan, summarize_hardware,
 };
 use crate::hf::downloader::{
     ResumeSpec, check_installed_model_updates, install_bundle_job, install_hf_model_job,
@@ -249,7 +250,7 @@ async fn get_cached_hf_metrics(
                     if rl_flag.load(Ordering::Acquire) {
                         return None;
                     }
-                    let url = format!("{base_url}/api/models/{repo_id}");
+                    let url = format!("{base_url}/api/models/{}", hf_source_repo(&repo_id));
                     let mut req = cli.get(&url).timeout(Duration::from_secs(3));
                     if let Some(t) = tok.as_deref().filter(|s| !s.trim().is_empty()) {
                         req = req.bearer_auth(t.trim());

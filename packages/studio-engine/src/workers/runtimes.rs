@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Local model format detection, native worker binary lookup, and sanitized subprocess env.
 
 use std::collections::HashMap;
@@ -174,6 +175,47 @@ pub fn is_vieneu_v3_onnx_dir(model_dir: &Path) -> bool {
     .any(|rel| model_dir.join(rel).is_file())
 }
 
+/// Return `true` when `model_dir` holds only the q8 GGUF build of VieNeu-TTS v3 Turbo.
+#[must_use]
+pub fn is_vieneu_v3_q8_dir(model_dir: &Path) -> bool {
+    model_dir.join("gguf/vieneu-v3-turbo-q8_0.gguf").is_file() && !is_vieneu_v3_onnx_dir(model_dir)
+}
+
+/// Shared libraries and data files a native worker needs before it can load a model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeRuntimeNeeds {
+    pub ort: bool,
+    pub espeak: bool,
+    pub sea_g2p: bool,
+    pub moss: bool,
+}
+
+impl NativeRuntimeNeeds {
+    /// Work out what `binary` needs to run the model in `model_dir`.
+    #[must_use]
+    pub fn resolve(binary: &Path, driver_id: &str, repo_id: &str, model_dir: &Path) -> Self {
+        let name = binary.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let is_named = |needle: &str| {
+            driver_id.to_ascii_lowercase().contains(needle)
+                || repo_id.to_ascii_lowercase().contains(needle)
+        };
+        match name.strip_suffix(".exe").unwrap_or(name) {
+            // ONNX Runtime is only for voice cloning; the codec is inside the GGUF file.
+            "vs-worker-vieneu" => Self { ort: true, sea_g2p: true, ..Self::default() },
+            "vs-worker-onnx" if is_vieneu_v3_onnx_dir(model_dir) => {
+                Self { ort: true, sea_g2p: true, moss: true, ..Self::default() }
+            }
+            "vs-worker-onnx" => Self {
+                ort: true,
+                espeak: is_named("kokoro") || is_named("vieneu"),
+                ..Self::default()
+            },
+            "vs-worker-gguf" => Self { ort: true, espeak: true, ..Self::default() },
+            _ => Self::default(),
+        }
+    }
+}
+
 fn sea_g2p_platform_lib_names() -> &'static [&'static str] {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -267,12 +309,19 @@ pub fn is_format_compatible_with_native_binary(binary_name: &str, fmt: ModelForm
         "vs-worker-onnx" => fmt == ModelFormat::Onnx,
         "vs-worker-whisper" => fmt == ModelFormat::GgmlWhisper,
         "vs-worker-gguf" => fmt == ModelFormat::Gguf,
+        // Its GGUF is an audiocpp bundle, which format detection skips. What it sees is the
+        // ONNX speaker encoder that is installed next to it.
+        "vs-worker-vieneu" => fmt == ModelFormat::Onnx,
         _ => matches!(
             fmt,
             ModelFormat::Onnx | ModelFormat::Gguf | ModelFormat::GgmlWhisper
         ),
     }
 }
+
+/// Cargo output folders searched when running from a source checkout.
+const WORKER_TARGET_DIRS: [&str; 2] =
+    ["packages/native-worker/target", "packages/vieneu-worker/target"];
 
 fn exe_filename(stem: &str) -> String {
     if cfg!(windows) && !stem.to_ascii_lowercase().ends_with(".exe") {
@@ -323,21 +372,20 @@ pub fn resolve_native_binary(binary_name: &str, settings: &Settings) -> Option<P
     }
     for ancestor in settings.drivers_dir.ancestors().take(4) {
         for profile in ["release", "debug"] {
-            let cand = ancestor
-                .join("packages/native-worker/target")
-                .join(profile)
-                .join(&exe);
-            if cand.is_file() {
-                return Some(cand);
+            for target in WORKER_TARGET_DIRS {
+                let cand = ancestor.join(target).join(profile).join(&exe);
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
     for profile in ["release", "debug"] {
-        let repo_cand = PathBuf::from("packages/native-worker/target")
-            .join(profile)
-            .join(&exe);
-        if repo_cand.is_file() {
-            return Some(repo_cand);
+        for target in WORKER_TARGET_DIRS {
+            let repo_cand = PathBuf::from(target).join(profile).join(&exe);
+            if repo_cand.is_file() {
+                return Some(repo_cand);
+            }
         }
     }
     None
@@ -783,6 +831,40 @@ mod tests {
         let fmt = detect_local_model_format(&v3_dir);
         assert_eq!(fmt, ModelFormat::Onnx);
         assert!(!is_format_compatible_with_native_binary("vs-worker-gguf", fmt));
+
+        assert!(!is_vieneu_v3_q8_dir(&v3_dir));
+
+        let q8_dir = root.join("v3_turbo_q8");
+        fs::create_dir_all(q8_dir.join("gguf")).unwrap();
+        fs::copy(
+            v3_dir.join("gguf").join("vieneu-v3-turbo-q8_0.gguf"),
+            q8_dir.join("gguf").join("vieneu-v3-turbo-q8_0.gguf"),
+        )
+        .unwrap();
+        fs::write(q8_dir.join("speaker_encoder.onnx"), b"onnx").unwrap();
+        assert!(is_vieneu_v3_q8_dir(&q8_dir));
+        assert!(is_format_compatible_with_native_binary(
+            "vs-worker-vieneu",
+            detect_local_model_format(&q8_dir)
+        ));
+
+        let needs = |bin: &str, dir: &Path| {
+            NativeRuntimeNeeds::resolve(Path::new(bin), "vieneu-tts", "pnnbao-ump/VieNeu-TTS", dir)
+        };
+        let ort = NativeRuntimeNeeds { ort: true, ..NativeRuntimeNeeds::default() };
+        assert_eq!(
+            needs("vs-worker-vieneu", &q8_dir),
+            NativeRuntimeNeeds { sea_g2p: true, ..ort }
+        );
+        assert_eq!(
+            needs("vs-worker-onnx.exe", &v3_dir),
+            NativeRuntimeNeeds { sea_g2p: true, moss: true, ..ort }
+        );
+        assert_eq!(
+            needs("vs-worker-gguf", &q8_dir),
+            NativeRuntimeNeeds { espeak: true, ..ort }
+        );
+        assert_eq!(needs("vs-worker-whisper", &q8_dir), NativeRuntimeNeeds::default());
 
         let llama_dir = root.join("llama_gguf");
         fs::create_dir_all(&llama_dir).unwrap();
