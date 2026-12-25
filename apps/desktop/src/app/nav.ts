@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { create } from "zustand";
 
 export type NavTab =
@@ -27,6 +28,7 @@ interface NavState {
   selectedTtsModelId: string;
   pendingStudioVoiceId: string | null;
   pendingOpenCloneCreator: boolean;
+  pendingOpenVoiceDesign: boolean;
   pendingSrtText: string | null;
   pendingTimelineAsset: PendingTimelineAsset | null;
   setActiveTab: (tab: NavTab) => void;
@@ -36,6 +38,8 @@ interface NavState {
   consumeStudioVoiceId: () => string | null;
   openVoiceCloneCreator: () => void;
   consumeOpenCloneCreator: () => boolean;
+  openVoiceDesign: () => void;
+  consumeOpenVoiceDesign: () => boolean;
   sendSrtToDubbing: (srt: string) => void;
   consumePendingSrt: () => string | null;
   sendAudioToTimeline: (asset: PendingTimelineAsset) => void;
@@ -48,6 +52,7 @@ export const useNavStore = create<NavState>((set, get) => ({
   selectedTtsModelId: "",
   pendingStudioVoiceId: null,
   pendingOpenCloneCreator: false,
+  pendingOpenVoiceDesign: false,
   pendingSrtText: null,
   pendingTimelineAsset: null,
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -70,6 +75,12 @@ export const useNavStore = create<NavState>((set, get) => ({
   consumeOpenCloneCreator: () => {
     const open = get().pendingOpenCloneCreator;
     if (open) set({ pendingOpenCloneCreator: false });
+    return open;
+  },
+  openVoiceDesign: () => set({ activeTab: "voices", pendingOpenVoiceDesign: true }),
+  consumeOpenVoiceDesign: () => {
+    const open = get().pendingOpenVoiceDesign;
+    if (open) set({ pendingOpenVoiceDesign: false });
     return open;
   },
   sendSrtToDubbing: (srt) =>

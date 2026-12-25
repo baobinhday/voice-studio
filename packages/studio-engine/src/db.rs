@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! SQLite persistence layer (`sqlx`) matching the 12-table `studio.db` schema.
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +17,7 @@ use uuid::Uuid;
 use crate::error::AppError;
 
 /// Monotonic schema version stored in SQLite `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 /// Aggregate usage counters shown in the desktop tray popover.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -54,6 +55,8 @@ pub struct ModelRow {
     pub status: String,
     pub metadata_json: String,
     pub created_at: String,
+    /// Voice chosen by the user for requests without one: `preset:<vid>` or a saved voice ID.
+    pub default_voice: Option<String>,
 }
 
 /// Input parameters for upserting a `models` row.
@@ -291,7 +294,8 @@ const TABLE_STATEMENTS: &[&str] = &[
         trust_remote_code_approved BOOLEAN NOT NULL DEFAULT 0,
         status VARCHAR(32) NOT NULL DEFAULT 'ready',
         metadata_json TEXT NOT NULL DEFAULT '{}',
-        created_at DATETIME NOT NULL
+        created_at DATETIME NOT NULL,
+        default_voice TEXT
     )"#,
     r#"CREATE TABLE IF NOT EXISTS adapters (
         id VARCHAR(64) PRIMARY KEY,
@@ -424,6 +428,7 @@ const TABLE_STATEMENTS: &[&str] = &[
 /// Additive columns introduced since `v1.0.0`, applied strictly BEFORE `INDEX_STATEMENTS`.
 const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("api_keys", "secret_key", "TEXT"),
+    ("models", "default_voice", "TEXT"),
     (
         "voice_profiles",
         "voice_type",
@@ -791,6 +796,7 @@ impl Database {
             status: row.try_get("status")?,
             metadata_json: row.try_get("metadata_json")?,
             created_at: row.try_get("created_at")?,
+            default_voice: row.try_get("default_voice")?,
         })
     }
 
@@ -833,7 +839,8 @@ impl Database {
     pub async fn list_models(&self) -> Result<Vec<ModelRow>, AppError> {
         let rows = sqlx::query(
             "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
-                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at,
+                    default_voice
              FROM models ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
@@ -845,7 +852,8 @@ impl Database {
     pub async fn get_model(&self, model_id: &str) -> Result<Option<ModelRow>, AppError> {
         let row = sqlx::query(
             "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
-                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at,
+                    default_voice
              FROM models WHERE id = ?1",
         )
         .bind(model_id)
@@ -858,7 +866,8 @@ impl Database {
     pub async fn get_model_by_repo(&self, repo_id: &str) -> Result<Option<ModelRow>, AppError> {
         let row = sqlx::query(
             "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
-                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at,
+                    default_voice
              FROM models WHERE hf_repo_id = ?1",
         )
         .bind(repo_id)
@@ -871,7 +880,8 @@ impl Database {
     pub async fn get_latest_model_for_task(&self, task_type: &str) -> Result<Option<ModelRow>, AppError> {
         let row = sqlx::query(
             "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
-                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at,
+                    default_voice
              FROM models WHERE task_type = ?1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(task_type)
@@ -884,7 +894,8 @@ impl Database {
     pub async fn list_models_by_task(&self, task_type: &str) -> Result<Vec<ModelRow>, AppError> {
         let rows = sqlx::query(
             "SELECT id, hf_repo_id, revision_sha, task_type, driver_id, local_path,
-                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at
+                    size_bytes, trust_remote_code_approved, status, metadata_json, created_at,
+                    default_voice
              FROM models WHERE task_type = ?1 ORDER BY created_at DESC",
         )
         .bind(task_type)
@@ -935,6 +946,7 @@ impl Database {
             status: status.to_string(),
             metadata_json: "{}".to_string(),
             created_at,
+            default_voice: None,
         })
     }
 
@@ -994,6 +1006,20 @@ impl Database {
             .bind(model_id)
             .bind(task_type)
             .bind(driver_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Set or clear the voice a model uses when a request names none.
+    pub async fn set_model_default_voice(
+        &self,
+        model_id: &str,
+        default_voice: Option<&str>,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE models SET default_voice = ?2 WHERE id = ?1")
+            .bind(model_id)
+            .bind(default_voice)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -1187,7 +1213,13 @@ impl Database {
     }
 
     /// Delete a voice profile by ID (cascades `voice_samples`).
+    ///
+    /// Models using it as their default voice go back to their built-in default.
     pub async fn delete_voice_profile(&self, voice_id: &str) -> Result<bool, AppError> {
+        sqlx::query("UPDATE models SET default_voice = NULL WHERE default_voice = ?1")
+            .bind(voice_id)
+            .execute(&self.pool)
+            .await?;
         let res = sqlx::query("DELETE FROM voice_profiles WHERE id = ?1")
             .bind(voice_id)
             .execute(&self.pool)

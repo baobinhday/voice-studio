@@ -270,6 +270,10 @@ export interface InstalledModel {
     models: string[];
     features: string[];
   };
+  /** Voice for requests without one: `preset:<id>`, a saved voice ID, or null for the built-in. */
+  default_voice?: string | null;
+  metadata?: { tags?: string[] };
+  created_at?: string;
 }
 
 export interface DriverSummary {
@@ -306,6 +310,7 @@ export interface VoiceCompatibleModel {
 
 export interface ModelPresetVoice {
   id: string;
+  profile_id?: string;
   name: string;
   description: string;
   language?: string;
@@ -371,6 +376,16 @@ export function updateModelPresetVoiceMeta(
     "PATCH",
     payload,
   );
+}
+
+export function setModelDefaultVoice(
+  modelId: string,
+  voiceId: string | null,
+): Promise<{ model_id: string; default_voice: string | null }> {
+  return apiFetch(`/api/v1/models/${modelId}/default-voice`, {
+    method: "PUT",
+    body: JSON.stringify({ voice_id: voiceId }),
+  });
 }
 
 export function updateVoiceProfileMeta(

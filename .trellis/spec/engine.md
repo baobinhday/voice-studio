@@ -57,7 +57,7 @@ Worker báo thành công nhưng không có file WAV là lỗi, không phải k�
 
 ## SQLite (`db.rs`)
 
-- WAL, bật foreign key, tối đa 8 kết nối, 12 bảng. Phiên bản ở `PRAGMA user_version` (hiện là `2`).
+- WAL, bật foreign key, tối đa 8 kết nối, 12 bảng. Phiên bản ở `PRAGMA user_version` (hiện là `3`).
 - Migration chỉ **thêm cột**: khai báo trong cả `TABLE_STATEMENTS` lẫn `COLUMN_MIGRATIONS` và tăng `CURRENT_SCHEMA_VERSION`. Index tạo sau khi thêm cột. File DB được sao lưu trước khi nâng.
 - Engine FastAPI mở cùng file này; cập nhật `services/engine/app/db/` khi đổi schema.
 

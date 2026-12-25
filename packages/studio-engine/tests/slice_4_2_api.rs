@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use studio_engine::build_router;
 use studio_engine::config::Settings;
-use studio_engine::db::Database;
+use studio_engine::db::{Database, NewModel};
 use studio_engine::events::EventBus;
 use studio_engine::hardware::detect_hardware;
 use studio_engine::hf::downloader::DownloadRegistry;
@@ -58,6 +58,8 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
         out_path = params["output_path"]
+        with open(os.path.join(os.path.dirname(out_path), "last_synthesize.json"), "w") as f:
+            json.dump(params, f)
         if "boom" in params["text"]:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "boom"}}) + "\n")
             sys.stdout.flush()
@@ -617,4 +619,110 @@ async fn tts_streaming_setting_turns_streaming_off() {
     // A complete WAV file with its real length.
     assert_eq!(&audio[40..44], &4800_u32.to_le_bytes());
     state.queue.stop().await;
+}
+
+#[tokio::test]
+async fn model_default_voice_applies_only_when_no_voice_is_requested() {
+    let (tmp, state) = state_with_tts_model().await;
+    fs::write(
+        tmp.path().join("drivers/fake_tts/manifest.yaml"),
+        "id: fake-tts\nname: Fake TTS\nversion: \"1.0.0\"\ntask: tts\nruntime: native\nnative_binary: vs-worker-onnx\ncapabilities:\n  voice_cloning: true\n",
+    )
+    .unwrap();
+    let app = build_router(state.clone());
+    let model = state.db.get_model_by_repo("org/fake-tts").await.unwrap().unwrap();
+    let outputs = state.settings.read().await.outputs_dir();
+
+    let send = |method: &str, uri: String, body: Value| {
+        let app = app.clone();
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:6868")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            (status, read_json(resp).await)
+        }
+    };
+    let set_default =
+        |voice: Value| send("PUT", format!("/api/v1/models/{}/default-voice", model.id), json!({ "voice_id": voice }));
+    // Synthesize and return the parameters the worker received.
+    let synthesize = async |voice: Value, extra: Value| {
+        let (status, body) = send(
+            "POST",
+            "/api/v1/tts/generate".into(),
+            json!({ "model_id": model.id, "voice_id": voice, "text": "xin chao", "extra_params": extra }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_slice::<Value>(&fs::read(outputs.join("last_synthesize.json")).unwrap()).unwrap()
+    };
+
+    // The first run also loads the worker, which is where this model's voice list comes from.
+    let params = synthesize(Value::Null, json!({})).await;
+    assert!(params["extra_params"]["preset_voice_id"].is_null());
+
+    assert_eq!(set_default(json!("preset:nobody")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(set_default(json!("no-such-voice")).await.0, StatusCode::NOT_FOUND);
+    let (status, body) = set_default(json!("preset:maichi")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["default_voice"], "preset:maichi");
+    let (_, listed) = send("GET", "/api/v1/models".into(), json!({})).await;
+    assert_eq!(listed["models"][0]["default_voice"], "preset:maichi");
+
+    let params = synthesize(Value::Null, json!({})).await;
+    assert_eq!(params["extra_params"]["preset_voice_id"], "maichi");
+    let params = synthesize(json!("preset:other"), json!({})).await;
+    assert_eq!(params["extra_params"]["preset_voice_id"], "other");
+
+    // Updating the model keeps the choice.
+    state
+        .db
+        .upsert_model(NewModel {
+            hf_repo_id: "org/fake-tts",
+            revision_sha: "next",
+            task_type: "tts",
+            driver_id: "fake-tts",
+            local_path: &model.local_path,
+            size_bytes: 200,
+            trust_remote_code_approved: false,
+            status: "ready",
+            metadata_json: "{}",
+        })
+        .await
+        .unwrap();
+    let updated = state.db.get_model(&model.id).await.unwrap().unwrap();
+    assert_eq!(updated.default_voice.as_deref(), Some("preset:maichi"));
+
+    // A saved voice needs a sample, and gives way to a voice description.
+    let (_, saved) = send("POST", "/api/v1/voices".into(), json!({ "name": "Saved" })).await;
+    let saved_id = saved["id"].as_str().unwrap().to_string();
+    assert_eq!(set_default(json!(saved_id)).await.0, StatusCode::BAD_REQUEST);
+    let sample = tmp.path().join("ref.wav");
+    fs::write(&sample, build_wav_bytes(24000, 2400)).unwrap();
+    state
+        .db
+        .insert_voice_sample(&saved_id, &sample.to_string_lossy(), "ref", 0.1)
+        .await
+        .unwrap();
+    assert_eq!(set_default(json!(saved_id)).await.0, StatusCode::OK);
+    let params = synthesize(Value::Null, json!({})).await;
+    assert_eq!(params["voice_sample_path"], json!(sample.to_string_lossy()));
+    let params = synthesize(Value::Null, json!({ "voice_design_prompt": "calm" })).await;
+    assert!(params["voice_sample_path"].is_null());
+
+    // Deleting the saved voice restores the model's own default.
+    let (status, _) = send("DELETE", format!("/api/v1/voices/{saved_id}"), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(state.db.get_model(&model.id).await.unwrap().unwrap().default_voice.is_none());
+    let params = synthesize(Value::Null, json!({})).await;
+    assert!(params["voice_sample_path"].is_null());
+
+    state.pool.stop().await;
+    state.queue.stop().await;
+    state.db.close().await;
 }

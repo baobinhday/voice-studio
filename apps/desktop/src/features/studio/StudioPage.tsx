@@ -37,6 +37,7 @@ import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
+import { pickReferenceVoiceId } from "../../components/voice/voiceProfileUtils";
 import {
   apiFetch,
   downloadEngineFile,
@@ -211,11 +212,12 @@ export function StudioPage() {
     const hasValidClone = voices.some((v) => v.id === selectedVoiceId);
     if (hasValidClone) return;
     if (voices.length > 0) {
-      setSelectedVoiceId(voices[0].id);
+      setSelectedVoiceId(pickReferenceVoiceId(voices, activeModel));
     } else if (selectedVoiceId !== "") {
       setSelectedVoiceId("");
     }
   }, [
+    activeModel?.default_voice,
     modelVoicesQuery.isFetching,
     requiresReferenceVoice,
     selectedVoiceId,

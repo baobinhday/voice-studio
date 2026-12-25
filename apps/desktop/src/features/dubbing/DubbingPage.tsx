@@ -38,6 +38,7 @@ import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
+import { pickReferenceVoiceId } from "../../components/voice/voiceProfileUtils";
 import {
   apiFetch,
   bundleDubbingZip,
@@ -511,7 +512,7 @@ export function DubbingPage() {
     if (voicesQuery.isFetching) return;
     if (activeModelId && loadedModelVoiceSet.has(activeModelId) && requiresReferenceVoice) {
       if (!voices.some((v) => v.id === defaultVoiceId)) {
-        const fallback = voices[0]?.id ?? "";
+        const fallback = pickReferenceVoiceId(voices, activeModel);
         if (defaultVoiceId !== fallback) {
           setDefaultVoiceId(fallback);
         }
@@ -532,9 +533,13 @@ export function DubbingPage() {
         const effItemVoice = item.voiceId || inherited;
         if (effItemVoice && voices.some((v) => v.id === effItemVoice)) return item;
         if (voices.length > 0) {
-          if (item.voiceId === voices[0].id) return item;
+          const fallback = pickReferenceVoiceId(
+            voices,
+            ttsModels.find((m) => m.id === effModelId),
+          );
+          if (item.voiceId === fallback) return item;
           changed = true;
-          return { ...item, voiceId: voices[0].id };
+          return { ...item, voiceId: fallback };
         }
         if (item.voiceId && item.voiceId.startsWith("preset:")) {
           changed = true;

@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Tests for smart text chunking, pause/emotion tags, WAV stitching, Voices, and Adapters."""
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
-from app.db.models import ModelRecord
+from app.db.models import ModelRecord, VoiceSample
 from app.main import create_app
 from app.media.audio_ops import StreamingWavWriter, stitch_wav_segments
 from app.media.text_processor import prepare_speech_segments
@@ -1228,3 +1229,87 @@ async def test_database_init_schema_upgrades_legacy_voice_profiles_table(tmp_pat
         assert rows[0].voice_type == "cloned"
         assert rows[0].favorite is False
     await db.close()
+
+
+@pytest.mark.asyncio
+async def test_model_default_voice_applies_only_when_no_voice_is_requested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf"))
+    vixtts_dir = tmp_path / "vixtts"
+    _write_test_wav(vixtts_dir / "samples" / "nu-nhe-nhang.wav", duration_sec=0.3, sr=24000)
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    id="m_vixtts",
+                    hf_repo_id="capleaf/viXTTS",
+                    task_type="tts",
+                    driver_id="coqui-tts",
+                    local_path=str(vixtts_dir),
+                )
+            )
+            await session.commit()
+
+        calls: list[dict[str, object]] = []
+
+        class _FakeWorker:
+            async def call(self, _method: str, params: dict[str, object], timeout: float = 300.0):
+                calls.append(params)
+                _write_test_wav(Path(str(params["output_path"])), duration_sec=0.2, sr=24000)
+                return {"sample_rate": 24000, "duration_sec": 0.2}
+
+        async def _fake_ensure_env(*_args, **_kwargs):
+            return Path(sys.executable)
+
+        async def _fake_acquire(*_args, **_kwargs):
+            return _FakeWorker()
+
+        monkeypatch.setattr(app.state.provisioner, "ensure_env", _fake_ensure_env)
+        monkeypatch.setattr(app.state.pool, "acquire", _fake_acquire)
+
+        async def set_default(voice: str | None) -> int:
+            res = await client.put(
+                "/api/v1/models/m_vixtts/default-voice", json={"voice_id": voice}
+            )
+            return res.status_code
+
+        async def synthesize(voice: str | None, **extra: object) -> dict[str, object]:
+            res = await client.post(
+                "/api/v1/tts/generate",
+                json={
+                    "model_id": "m_vixtts",
+                    "voice_id": voice,
+                    "text": "Xin chào",
+                    "extra_params": extra,
+                },
+            )
+            assert res.status_code == 200, res.text
+            return calls[-1]
+
+        assert await set_default("preset:nobody") == 404
+        assert await set_default("preset:nu-nhe-nhang") == 200
+        listed = (await client.get("/api/v1/models")).json()["models"][0]
+        assert listed["default_voice"] == "preset:nu-nhe-nhang"
+        assert (await synthesize(None))["extra_params"] == {"preset_voice_id": "nu-nhe-nhang"}
+        assert (await synthesize("preset:other"))["extra_params"] == {"preset_voice_id": "other"}
+
+        saved_id = (await client.post("/api/v1/voices", json={"name": "Saved"})).json()["id"]
+        assert await set_default(saved_id) == 400
+        ref = tmp_path / "ref.wav"
+        _write_test_wav(ref, duration_sec=0.2, sr=24000)
+        async with app.state.db.session_factory() as session:
+            session.add(VoiceSample(voice_id=saved_id, audio_path=str(ref), transcript="ref"))
+            await session.commit()
+        assert await set_default(saved_id) == 200
+        assert (await synthesize(None))["voice_sample_path"] == str(ref)
+        assert (await synthesize(None, voice_design_prompt="calm"))["voice_sample_path"] is None
+
+        assert (await client.delete(f"/api/v1/voices/{saved_id}")).status_code == 200
+        listed = (await client.get("/api/v1/models")).json()["models"][0]
+        assert listed["default_voice"] is None

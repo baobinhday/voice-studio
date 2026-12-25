@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Voice Profile Library and Zero-Shot Voice Cloning routes."""
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from uuid import uuid4
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..core.inference import ResourceNotFoundError, run_stt_pipeline, run_tts_pipeline
 from ..core.model_voices import (
@@ -254,6 +255,11 @@ async def delete_voice(voice_id: str, request: Request) -> dict[str, object]:
             await session.execute(select(VoiceSample).where(VoiceSample.voice_id == profile.id))
         ).scalars().all()
         sample_paths = [Path(s.audio_path) for s in samples]
+        await session.execute(
+            update(ModelRecord)
+            .where(ModelRecord.default_voice == profile.id)
+            .values(default_voice=None)
+        )
         await session.delete(profile)
         await session.commit()
 

@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """SQLAlchemy 2.x ORM tables for Voice Studio Engine."""
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ class ModelRecord(Base):
     status: Mapped[str] = mapped_column(String(32), default="ready")
     metadata_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # Voice for requests without one: `preset:<vid>` or a saved voice ID.
+    default_voice: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
 
 class AdapterRecord(Base):

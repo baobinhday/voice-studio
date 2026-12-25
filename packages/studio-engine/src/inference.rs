@@ -217,6 +217,32 @@ pub async fn resolve_voice_reference(
     Ok((None, None, None, None))
 }
 
+/// Turn the default voice the user set for `model` into a voice reference.
+///
+/// Returns `None` when no default is set or the voice has no audio sample left. A saved voice is also
+/// skipped when the request describes a new voice (`has_design_prompt`), since its reference
+/// audio would override the description.
+async fn resolve_model_default_voice(
+    state: &AppState,
+    model: &ModelRow,
+    has_design_prompt: bool,
+) -> Result<Option<(Option<VoiceProfileRow>, Option<VoiceSampleRow>, Option<String>)>, AppError> {
+    let Some(voice) = model.default_voice.as_deref() else {
+        return Ok(None);
+    };
+    if let Some(vid) = voice.strip_prefix("preset:") {
+        return Ok(Some((None, None, Some(vid.to_string()))));
+    }
+    if has_design_prompt {
+        return Ok(None);
+    }
+    let Some(profile) = state.db.get_voice_profile(voice).await? else {
+        return Ok(None);
+    };
+    let sample = state.db.list_voice_samples(&profile.id).await?.into_iter().next();
+    Ok(sample.map(|s| (Some(profile), Some(s), None)))
+}
+
 /// Acquire a warm worker using hybrid native routing with automatic Python fallback.
 pub async fn acquire_driver_worker(
     state: &AppState,
@@ -767,7 +793,7 @@ pub async fn synthesize_to_wav_unlocked(
     if text.is_empty() {
         return Err(AppError::BadRequest("text cannot be empty".into()));
     }
-    let (voice_profile, voice_sample, preset_id, preset_model_id) =
+    let (mut voice_profile, mut voice_sample, mut preset_id, preset_model_id) =
         resolve_voice_reference(&state, params.voice_id_or_name.as_deref()).await?;
 
     let effective_model_ref = preset_model_id
@@ -777,6 +803,22 @@ pub async fn synthesize_to_wav_unlocked(
     let driver = resolve_driver(&state, &model).await?;
 
     let mut extra_map = params.extra_params.as_object().cloned().unwrap_or_default();
+    let mut voice_anchor_path = params.voice_anchor_path;
+    if voice_profile.is_none() && preset_id.is_none() && !extra_map.contains_key("preset_voice_id") {
+        let has_design_prompt = extra_map
+            .get("voice_design_prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|p| !p.trim().is_empty());
+        if let Some((profile, sample, preset)) =
+            resolve_model_default_voice(&state, &model, has_design_prompt).await?
+        {
+            voice_profile = profile;
+            voice_sample = sample;
+            preset_id = preset;
+            // The voice is now fixed, so there is no drifting timbre to anchor.
+            voice_anchor_path = None;
+        }
+    }
     let sentence_pause = extra_map
         .remove("sentence_pause_sec")
         .and_then(|v| v.as_f64())
@@ -895,8 +937,7 @@ pub async fn synthesize_to_wav_unlocked(
         .as_ref()
         .map(|s| s.audio_path.clone())
         .or_else(|| {
-            params
-                .voice_anchor_path
+            voice_anchor_path
                 .as_ref()
                 .filter(|p| p.is_file())
                 .map(|p| p.to_string_lossy().to_string())
@@ -1141,7 +1182,7 @@ pub async fn synthesize_to_wav_unlocked(
     let first_chunk_for_anchor = chunk_files.first().map(|(p, _)| p.clone());
     if exec_res.is_ok()
         && voice_sample.is_none()
-        && let Some(anchor_dst) = params.voice_anchor_path.as_ref()
+        && let Some(anchor_dst) = voice_anchor_path.as_ref()
         && !anchor_dst.is_file()
         && let Some(src_chunk) = first_chunk_for_anchor
     {

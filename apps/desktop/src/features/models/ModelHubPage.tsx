@@ -26,6 +26,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   Globe,
@@ -48,6 +49,7 @@ import {
 
 import { type Locale, useT } from "../../app/i18n";
 import { BundleInstallModal } from "../../components/BundleInstallModal";
+import { CopyableId } from "../../components/CopyableId";
 import {
   MemoryGuardConfirmModal,
   formatMemoryGuardDescription,
@@ -86,6 +88,8 @@ import {
   assessDiskSpace,
   formatDiskGuardMessage,
 } from "../../lib/diskGuard";
+import { InstalledModelDetail } from "./InstalledModelDetail";
+import { capLabelKey, formatCatalogLang, taskLabelKey } from "./modelLabels";
 
 interface CatalogResponse {
   hardware: HardwareSummary;
@@ -181,63 +185,6 @@ function compatReasonKey(code: CompatibilityReasonCode) {
     default:
       return null;
   }
-}
-
-function capLabelKey(cap: string) {
-  switch (cap) {
-    case "voice_cloning":
-      return "capCloning" as const;
-    case "preset_voices":
-      return "capPresetVoices" as const;
-    case "voice_design":
-      return "capVoiceDesign" as const;
-    case "fast":
-      return "capFast" as const;
-    case "emotions":
-      return "capEmotions" as const;
-    case "vocals":
-      return "capVocals" as const;
-    case "instrumental":
-      return "capInstrumental" as const;
-    case "music_cover":
-      return "capMusicCover" as const;
-    case "music_repaint":
-      return "capMusicRepaint" as const;
-    case "stem_2":
-      return "capStem2" as const;
-    case "stem_4":
-      return "capStem4" as const;
-    case "pitch_shift":
-      return "capPitchShift" as const;
-    default:
-      return null;
-  }
-}
-
-function taskLabelKey(task: string) {
-  switch (task) {
-    case "stt":
-      return "modelsTaskStt" as const;
-    case "music":
-    case "music_suite":
-      return "modelsTaskMusic" as const;
-    case "stem":
-      return "modelsTaskStem" as const;
-    case "svc":
-      return "modelsTaskSvc" as const;
-    default:
-      return "modelsTaskTts" as const;
-  }
-}
-
-function formatCatalogLang(tag: string, locale: Locale): string {
-  if (locale !== "vi") return tag;
-  if (tag === "Multilingual") return "Đa ngôn ngữ";
-  if (tag === "VI (Community)") return "VI (Cộng đồng)";
-  if (tag.endsWith(" languages")) {
-    return `${tag.slice(0, -" languages".length)} ngôn ngữ`;
-  }
-  return tag;
 }
 
 type CatalogSortOption = "recommended" | "native" | "emotions" | "downloads" | "usage" | "ram";
@@ -733,6 +680,7 @@ export function ModelHubPage() {
     repoIds: string[];
     title: string;
   } | null>(null);
+  const [detailModelId, setDetailModelId] = useState<string | null>(null);
   const [deleteConfirmModel, setDeleteConfirmModel] = useState<InstalledModel | null>(null);
 
   useEffect(() => {
@@ -1197,6 +1145,7 @@ export function ModelHubPage() {
     return (a.native_supported ? 0 : 1) - (b.native_supported ? 0 : 1);
   });
   const adaptersList = adaptersQuery.data?.adapters ?? [];
+  const detailModel = installedModels.find((m) => m.id === detailModelId);
   const activeCount = installedModels.filter((m) => m.loaded).length;
   const downloads = Object.values(activeDownloads);
   const hardware = catalogQuery.data?.hardware ?? searchQuery.data?.hardware;
@@ -1639,6 +1588,82 @@ export function ModelHubPage() {
   const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
   const installBlockedByDisk =
     installDiskAssessment?.level === "danger" && !diskRiskApproved;
+
+  function renderInstalledModelActions(m: InstalledModel) {
+    const catalogMatch = catalogByRepo.get(m.hf_repo_id.toLowerCase());
+    const displayName = catalogMatch?.name ?? shortRepoName(m.hf_repo_id);
+    const updateInfo = updatesByModelId.get(m.id);
+    const hasUpdate = Boolean(updateInfo?.has_update);
+    const isUpdatingRepo = Boolean(findDownloadState(m.hf_repo_id, catalogMatch?.aliases));
+    return (
+      <div className="flex items-center gap-2">
+        {hasUpdate && updateInfo && !isUpdatingRepo && (
+          <Button
+            size="sm"
+            variant="secondary"
+            isPending={
+              updateModelMut.isPending &&
+              updateModelMut.variables?.model_id === m.id
+            }
+            onPress={() => {
+              if (updateInfo.requires_new_trust_approval) {
+                openInstallModal({
+                  repoId: m.hf_repo_id,
+                  displayName,
+                });
+              } else {
+                requestUpdateModels([
+                  {
+                    model_id: m.id,
+                    repo_id: m.hf_repo_id,
+                    total_bytes: updateInfo.delta_download_bytes,
+                  },
+                ]);
+              }
+            }}
+          >
+            <ArrowUpCircle className="h-3.5 w-3.5" />
+            {t("modelsUpdateBtn")}
+          </Button>
+        )}
+        {m.loaded ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            isPending={activatingId === m.id}
+            onPress={() => unloadModel.mutate(m.id)}
+          >
+            <Square className="h-3.5 w-3.5" />
+            {t("unloadModel")}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="primary"
+            isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
+            onPress={() => requestLoadModel(m, catalogMatch?.estimated_ram_bytes)}
+          >
+            {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
+            {activeModelLoads[m.id]?.stage === "provisioning"
+              ? t("modelsProvisioningEnv")
+              : activeModelLoads[m.id]
+                ? t("modelsLoadingWeights")
+                : t("loadModel")}
+          </Button>
+        )}
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          aria-label={t("deleteBtn")}
+          onPress={() => handleRequestDeleteModel(m)}
+          className="text-danger"
+        >
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-6xl pb-6">
@@ -2415,6 +2440,15 @@ export function ModelHubPage() {
             </div>
           )}
 
+          {detailModel ? (
+            <InstalledModelDetail
+              key={detailModel.id}
+              model={detailModel}
+              catalogItem={catalogByRepo.get(detailModel.hf_repo_id.toLowerCase())}
+              actions={renderInstalledModelActions(detailModel)}
+              onBack={() => setDetailModelId(null)}
+            />
+          ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{t("installedModels")}</h2>
@@ -2458,7 +2492,6 @@ export function ModelHubPage() {
                   const displayName = catalogMatch?.name ?? shortRepoName(m.hf_repo_id);
                   const updateInfo = updatesByModelId.get(m.id);
                   const hasUpdate = Boolean(updateInfo?.has_update);
-                  const isUpdatingRepo = Boolean(findDownloadState(m.hf_repo_id, catalogMatch?.aliases));
                   return (
                     <div
                       key={m.id}
@@ -2466,9 +2499,15 @@ export function ModelHubPage() {
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-foreground">
-                            {displayName}
-                          </span>
+                          <button
+                            type="button"
+                            aria-label={t("modelDetailOpen").replace("{name}", displayName)}
+                            onClick={() => setDetailModelId(m.id)}
+                            className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-sm font-semibold text-foreground hover:text-accent"
+                          >
+                            <span className="truncate">{displayName}</span>
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          </button>
                           {m.native_supported && <NativeBadge />}
                           {m.loaded && (
                             <Chip size="sm" variant="soft" color="success">
@@ -2506,74 +2545,10 @@ export function ModelHubPage() {
                           {formatBytes(m.size_bytes)} ·{" "}
                           <span className="font-mono">{m.hf_repo_id}</span>
                         </div>
+                        <CopyableId label={t("modelDetailAppId")} value={m.id} />
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {hasUpdate && updateInfo && !isUpdatingRepo && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            isPending={
-                              updateModelMut.isPending &&
-                              updateModelMut.variables?.model_id === m.id
-                            }
-                            onPress={() => {
-                              if (updateInfo.requires_new_trust_approval) {
-                                openInstallModal({
-                                  repoId: m.hf_repo_id,
-                                  displayName,
-                                });
-                              } else {
-                                requestUpdateModels([
-                                  {
-                                    model_id: m.id,
-                                    repo_id: m.hf_repo_id,
-                                    total_bytes: updateInfo.delta_download_bytes,
-                                  },
-                                ]);
-                              }
-                            }}
-                          >
-                            <ArrowUpCircle className="h-3.5 w-3.5" />
-                            {t("modelsUpdateBtn")}
-                          </Button>
-                        )}
-                        {m.loaded ? (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            isPending={activatingId === m.id}
-                            onPress={() => unloadModel.mutate(m.id)}
-                          >
-                            <Square className="h-3.5 w-3.5" />
-                            {t("unloadModel")}
-                          </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            isPending={activatingId === m.id || Boolean(activeModelLoads[m.id])}
-                            onPress={() => requestLoadModel(m, catalogMatch?.estimated_ram_bytes)}
-                          >
-                            {!activeModelLoads[m.id] && <Play className="h-3.5 w-3.5" />}
-                            {activeModelLoads[m.id]?.stage === "provisioning"
-                              ? t("modelsProvisioningEnv")
-                              : activeModelLoads[m.id]
-                                ? t("modelsLoadingWeights")
-                                : t("loadModel")}
-                          </Button>
-                        )}
-                        <Button
-                          isIconOnly
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t("deleteBtn")}
-                          onPress={() => handleRequestDeleteModel(m)}
-                          className="text-danger"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
+                      {renderInstalledModelActions(m)}
                     </div>
                   );
                 })}
@@ -2582,6 +2557,7 @@ export function ModelHubPage() {
               <p className="py-4 text-sm text-muted">{t("noModels")}</p>
             )}
           </div>
+          )}
         </Tabs.Panel>
 
         {/* Runtime Engines Tab */}
