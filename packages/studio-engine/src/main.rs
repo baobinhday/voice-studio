@@ -95,7 +95,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         cfg.hf_token = Some(tok.to_string());
     }
     if let Some(idle) = saved.get("idle_unload_sec").and_then(|v| v.as_u64()) {
-        cfg.idle_unload_sec = idle.clamp(30, 86_400);
+        cfg.idle_unload_sec = idle.min(86_400);
     }
     if let Some(flag) = saved.get("tts_streaming").and_then(|v| v.as_bool()) {
         cfg.tts_streaming = flag;

@@ -42,7 +42,7 @@ Release build đặt `panic = "abort"`: một panic làm sập cả engine. Khô
 - `dual`: mỗi `task_type` một slot. `single`: một slot `shared`. Mặc định `dual` khi VRAM (NVIDIA) hoặc tổng RAM từ 16 GiB, ngược lại `single` (`hardware.rs`).
 - Nạp `music`, hoặc yêu cầu `exclusive`, sẽ đuổi mọi slot khác. Nạp model khác sẽ đuổi `music`.
 - Trước khi nạp, pool đuổi theo LRU khi RAM ≥ 82% hoặc thiếu chỗ (ước lượng + 1 GiB; `stem`/`svc` + 2 GiB, tối thiểu 8 GiB). Slot `pinned` bị đuổi sau cùng.
-- Reaper gỡ model nhàn rỗi (mặc định 300 giây, `0` là tắt nhưng chỉ có hiệu lực đến lần khởi động sau) và đuổi thêm khi RAM ≥ 85%. STT chạy native được `pinned`, giữ lại khi RAM < 75%.
+- Reaper gỡ model nhàn rỗi (mặc định 300 giây, `0` là tắt, giữ nguyên sau khi khởi động lại) và đuổi thêm khi RAM ≥ 85%. STT chạy native được `pinned`, giữ lại khi RAM < 75%.
 - Worker Python được tái tạo sau 50 đoạn; mọi worker được tái tạo khi RAM ≥ 85% (từ đoạn thứ 5).
 
 ## Pipeline TTS
