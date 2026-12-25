@@ -114,5 +114,6 @@ Chạy bằng `docker-compose.yml` trên Linux x86_64, không GPU, qua cổng we
 - Sau Traefik v3 với HTTPS: đăng nhập được, cookie có `Secure`.
 - Giao diện: đủ các trạng thái ở 390px và 1280px, sáng và tối; đổi mật khẩu khi trang đang mở thì trang tự về đăng nhập.
 - ARM64: chỉ kiểm tra image nginx có sẵn module njs, chưa chạy.
+- Tag `v1.1.3` đẩy cả hai image cho x64 và ARM64. Đã chạy bản x64 tải từ GHCR: đăng nhập, chặn truy cập, Bearer và `Origin` lạ đều đúng.
 
 Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn). Lỗi cắt chuỗi theo byte làm sập engine đã được sửa sau đợt rà này.
