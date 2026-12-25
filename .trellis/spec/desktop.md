@@ -17,8 +17,15 @@
 - `MissingModelsError` (HTTP 424) mở luồng cài bundle. HTTP 499 là huỷ, không báo lỗi.
 - Mỗi tính năng một thư mục trong `features/`. Component dùng chung ở `components/`.
 
+## Bản web (`apps/web`)
+
+- Build từ chính `src` này với `VITE_WEB_APP="true"`; không tạo component riêng cho web.
+- `isTauriRuntime()` quyết định tính năng cần hệ điều hành; `useServerMode()` quyết định phần mạng và lưu trữ. Không suy cái này từ cái kia: `npm run dev:web` là trình duyệt với engine thường.
+- `navigator.clipboard`, `crypto.randomUUID`, `navigator.mediaDevices` không có ngoài HTTPS/`localhost`. Dùng `lib/webCompat.ts`, `useMicRecorder`, `MicUnavailableAlert`.
+- Cửa sổ desktop rộng tối thiểu 960px, nhưng trình duyệt có thể là 390px. Trang mới phải kiểm tra ở cả hai.
+
 ## i18n
 
-7 ngôn ngữ: `en`, `vi`, `zh`, `ja`, `ko`, `es`, `fr`. `en.ts` là gốc; kiểu `LocaleDict` khiến `tsc` báo lỗi nếu thiếu khoá, nên chuỗi mới phải thêm vào cả 7 file.
+7 ngôn ngữ: `en`, `vi`, `zh`, `ja`, `ko`, `es`, `fr`. `en.ts` là gốc; kiểu `LocaleDict` khiến `tsc` báo lỗi nếu thiếu khoá, nên chuỗi mới phải thêm vào cả 7 file. Bản web chỉ đóng gói `en` và `vi`.
 
-Kiểm chứng: `npm run build:desktop`, `npm run check:rust`.
+Kiểm chứng: `npm run build:desktop`, `npm run build:web`, `npm run check:rust`.

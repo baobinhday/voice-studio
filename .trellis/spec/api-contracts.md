@@ -5,7 +5,7 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
 ## Quy ước chung
 
 - JSON dùng `snake_case`; lỗi là `{"detail": string | object}`.
-- Giới hạn body 512 MiB (`lib.rs`).
+- Giới hạn body 512 MiB (`lib.rs`); riêng `/api/v1/dubbing/video` nhận video 2 GiB và ghi thẳng ra đĩa.
 - Model nhận UUID nội bộ hoặc `org/repo` của Hugging Face; bỏ trống thì lấy model mới cài nhất của task.
 - Audio trả qua `audio_url` = `/api/v1/outputs/<filename>`. Client không tự ghép đường dẫn hệ thống.
 - `speed` bị kẹp về 0.5–2.0.
@@ -24,6 +24,14 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
 | `production.rs` | `/api/v1/tts/dialogue`, `/api/v1/dubbing/*`, `/api/v1/batch`, `/api/v1/audiobook/*` |
 | `timeline.rs`, `music.rs` | `/api/v1/projects*`, `/api/v1/music/*` |
 | `openai.rs`, `mcp.rs` | `/v1/*`, `/mcp` |
+
+## Video từ client không ở cùng máy
+
+`POST /api/v1/dubbing/video` (multipart `file`) trả `video_upload_id`. Dùng id đó cho `POST /api/v1/dubbing/srt` hoặc `POST /api/v1/stt/transcribe` (thay cho `file`). `video_path` chỉ dành cho loopback; gửi cả hai thì 400. Id hết hạn sau 24 giờ không dùng và trả 404.
+
+## Server mode
+
+`GET /settings` có `server_mode`. Khi bật, `PATCH /settings` chứa `lan_mode`, `port` hoặc `hf_home` trả 400, và `lan_url` luôn rỗng.
 
 ## Tương thích OpenAI
 
@@ -44,4 +52,4 @@ Payload: `{"type", "timestamp", "data"}`, tên event trùng `type`. Các event: 
 
 ## Khi đổi hợp đồng
 
-Sửa cùng lúc: route Rust, bản FastAPI tương ứng, kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.
+Sửa cùng lúc: route Rust, bản FastAPI tương ứng (trừ upload video và server mode, chỉ có ở engine Rust), kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.

@@ -32,7 +32,7 @@ Mục 3 và 6 đã tái hiện trên engine Rust chạy với thư mục dữ li
 ## Rủi ro bảo mật cần quyết định
 
 - `api_keys.secret_key` lưu key dạng rõ để UI hiện nút sao chép; HF token cũng dạng rõ trong bảng `settings`.
-- `adapters/import` và các tool MCP `clone_voice`, `transcribe_audio` nhận đường dẫn trên máy chủ mà không chặn client LAN đã có key.
+- `adapters/import` và các tool MCP `clone_voice`, `transcribe_audio` nhận đường dẫn trên máy chủ mà không chặn client LAN đã có key. Trên bản Docker, client có key cũng gọi được qua cổng web. Đã thử `transcribe_audio` với `/etc/passwd` và `studio.db`: FFmpeg từ chối, không lộ nội dung; file audio/video trong container thì đọc được.
 
 ## Kiểm thử
 

@@ -110,7 +110,7 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 
 ### 2.7. Workflow
 
-- Trigger: tag `v*.*.*` và `workflow_dispatch`. Matrix hai image, `linux/amd64`, cache GitHub Actions.
+- Trigger: tag `v*.*.*` và `workflow_dispatch`. Matrix hai image, `linux/amd64`. Không dùng cache: mỗi release đổi phiên bản trong `Cargo.toml` nên phần Rust luôn phải build lại, và cache của tag này không dùng được cho tag khác.
 - Quyền tối thiểu: `contents: read`, `packages: write`. Đăng nhập GHCR bằng `GITHUB_TOKEN`.
 - Chỉ đẩy khi ref là tag. Tag prerelease không cập nhật `latest`.
 

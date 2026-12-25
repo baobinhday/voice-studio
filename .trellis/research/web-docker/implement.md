@@ -1,6 +1,6 @@
 # Implementation Plan: Bản web và Docker
 
-**Status:** In Progress
+**Status:** Verification
 **PRD Reference:** [prd.md](./prd.md)
 **Design Reference:** [design.md](./design.md)
 
@@ -30,16 +30,16 @@
   - [x] `docker-compose.yml`, `docker-compose.gpu.yml`, `.env.example`
   - *Kiểm chứng:* `docker compose config`, build cả hai image, chạy AC-1 đến AC-11
 
-- [ ] **Phase 4: Phát hành tự động**
-  - [ ] `.github/workflows/docker.yml`
-  - [ ] Thêm build web vào `ci.yml`
-  - [ ] Phần chạy Docker trong `README.md`: đăng nhập, HTTPS cho mic, GPU, sao lưu volume, nâng cấp
+- [x] **Phase 4: Phát hành tự động**
+  - [x] `.github/workflows/docker.yml`
+  - [x] Thêm build web vào `ci.yml`
+  - [x] Phần chạy Docker trong `README.md`: đăng nhập, HTTPS cho mic, GPU, sao lưu volume, nâng cấp
   - *Kiểm chứng:* kiểm tra cú pháp workflow bằng `actionlint`
 
-- [ ] **Phase 5: Rà soát**
-  - [ ] Rà bảo mật: auth, CSRF, path traversal, secret trong log và môi trường worker
-  - [ ] Cập nhật `.trellis/spec/` (architecture, api-contracts, security, desktop, build-test-release)
-  - [ ] Đối chiếu từng Acceptance Criterion, ghi rõ mục nào chưa kiểm chứng được
+- [x] **Phase 5: Rà soát**
+  - [x] Rà bảo mật: auth, CSRF, path traversal, secret trong log và môi trường worker
+  - [x] Cập nhật `.trellis/spec/` (architecture, api-contracts, security, desktop, build-test-release)
+  - [x] Đối chiếu từng Acceptance Criterion, ghi rõ mục nào chưa kiểm chứng được
 
 ---
 
@@ -70,3 +70,28 @@ docker compose build
 - `release.yml` chạy cùng tag và tạo release nháp; hai workflow độc lập nên một bên có thể lỗi riêng.
 - AC-13 (đẩy image) chỉ kiểm chứng được khi người dùng push; AC-14 cần máy có GPU NVIDIA.
 - Phiên bản action, base image và cú pháp nginx/Vite phải tra tài liệu mới nhất lúc viết.
+
+---
+
+## 4. Kết quả đối chiếu Acceptance Criteria (2026-12-25)
+
+Chạy bằng `docker-compose.yml` trên Linux x86_64, không GPU, qua cổng web.
+
+| AC | Kết quả | Bằng chứng |
+| :--- | :--- | :--- |
+| AC-1 | Đạt | Hai service `healthy`; trang trả 401 khi chưa đăng nhập, mở được sau khi đăng nhập |
+| AC-2 | Đạt | Compose dừng và nêu tên biến thiếu; chạy image trực tiếp cũng dừng |
+| AC-3 | Đạt | Cổng 6868 không mở trên host; 401 khi thiếu mật khẩu; 403 với `Origin` lạ, `null`, tiền tố, hậu tố, khác cổng |
+| AC-4 | Đạt, mic giả lập | Cài Kokoro, tạo giọng, ghi mic và chép lời trên giao diện. Mic là luồng âm thanh thay thế, chưa thử micro thật |
+| AC-5 | Đạt | Upload, xuất và phát MP4 trên giao diện; file sai định dạng bị báo lỗi; quá 2 GiB trả 413 |
+| AC-6 | Đạt | Upload 1 GiB: RSS engine từ 16 lên 18 MB |
+| AC-7 | Đạt | Tiến độ tải hiện trực tiếp; request 630 giây qua nginx trả 200 (upstream giả lập) |
+| AC-8 | Đạt | `down` rồi `up`: còn giọng, lịch sử, model; venv faster-whisper không cài lại |
+| AC-9 | Đạt | 0,8 giây khi trang đang mở, cả hai mã thoát 0 |
+| AC-10 | Đạt | `PATCH` ba trường trả 400; xoá output và chẩn đoán trả 200 |
+| AC-11 | Đạt | `/v1/audio/speech` và `/mcp` trả 200 với key, 401 khi thiếu |
+| AC-12 | Đạt | Desktop build được (chưa mở app Tauri); engine 90 test đạt, 1 lỗi có từ trước |
+| AC-13 | **Chưa kiểm chứng** | Cần push lên GitHub. Mới kiểm tra bằng `actionlint` và build cả hai image ở máy |
+| AC-14 | **Chưa kiểm chứng** | Cần máy có GPU NVIDIA. Mới kiểm tra bằng `docker compose config` |
+
+Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền, không giới hạn số lần đăng nhập sai) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn, mục 2 có thể làm sập engine khi cài driver lỗi).

@@ -24,6 +24,10 @@ Handler trả `Result<_, AppError>` (`error.rs`), không tự dựng response l�
 
 Release build đặt `panic = "abort"`: một panic làm sập cả engine. Không `unwrap`, và không cắt `&str` theo số byte trên dữ liệu bên ngoài; dùng `chars()` hoặc kiểm tra `is_char_boundary`.
 
+## Tắt êm (`main.rs`)
+
+`SIGINT`, `SIGTERM`, `/system/shutdown` và mất tiến trình cha cùng bật `AppState.shutdown` (`watch`). Request đang chạy có thêm 3 giây, dọn job/worker/DB thêm 5 giây; tổng phải dưới 10 giây vì Docker sẽ kill sau đó. Stream không tự kết thúc (như SSE) phải dừng theo `shutdown`, nếu không engine không tắt được.
+
 ## Hàng đợi (`queue.rs`)
 
 - Một worker loop chạy tuần tự. Số ưu tiên nhỏ chạy trước, cùng mức thì FIFO: `0` dictation/STT tức thời, `1` tương tác, `2` batch.

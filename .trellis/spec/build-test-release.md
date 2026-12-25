@@ -12,6 +12,8 @@ cargo build --manifest-path packages/native-worker/Cargo.toml
 npm run dev:desktop
 ```
 
+`npm run dev:web` mở bản trình duyệt ở cổng 1421, proxy tới engine ở `VOICE_STUDIO_ENGINE_URL` (mặc định `127.0.0.1:6868`). Nó dùng `node_modules` của `apps/desktop`.
+
 `npm run dev:engine` chạy bản FastAPI, không phải engine Rust. Desktop dùng lại engine nào đã trả lời `/health` ở cổng mặc định.
 
 ## Kiểm thử theo phần đã sửa
@@ -21,7 +23,8 @@ npm run dev:desktop
 | `packages/studio-engine` | `cargo test --manifest-path packages/studio-engine/Cargo.toml` |
 | `packages/native-worker` | `cargo test --manifest-path packages/native-worker/Cargo.toml` |
 | `packages/mcp-bridge` | `npm run check:mcp-bridge` |
-| `apps/desktop/src` | `npm run build:desktop` |
+| `apps/desktop/src`, `apps/web` | `npm run build:desktop`, `npm run build:web` |
+| Dockerfile, nginx, compose | `docker compose build`, `docker compose up -d`, rồi thử đăng nhập, Bearer và `Origin` lạ qua cổng web |
 | `apps/desktop/src-tauri` | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` |
 | `services/engine/app` | `npm run test:engine`, `npm run lint:engine` |
 | `services/engine/drivers`, `adapter-sdk` | `scripts/verify_drivers.py` |
@@ -31,6 +34,9 @@ npm run dev:desktop
 ## Phát hành
 
 - Push tag `vX.Y.Z` chạy `release.yml`, tạo **draft** release: macOS arm64 và x64 (`.dmg`), Windows (NSIS), Linux (AppImage, deb). Bản build chưa ký.
+- Cùng tag đó chạy `docker.yml`, đẩy `ghcr.io/<chủ repo>/voice-studio-{engine,web}` (`linux/amd64`) với tag `X.Y.Z`, `X.Y`, `latest`; prerelease chỉ có tag phiên bản. Chạy tay thì chỉ build thử. Image được đẩy ngay, không chờ release nháp được công bố.
+- Image build cho CPU có AVX2. Giữ các biến `GGML_*` trong `packages/studio-engine/Dockerfile`: mặc định whisper.cpp biên dịch theo CPU của runner và sẽ chết trên máy khác.
+- `docker-compose.yml` trỏ cố định tới `ghcr.io/baobinhday`; đổi chủ repo thì sửa file này.
 - Build local: `npm run build:release`. `scripts/prepare-bundle.mjs` gom engine, 3 worker, MCP bridge, `uv`, `ffmpeg`, `ffprobe`, driver và SDK.
 - Nâng phiên bản phải sửa đồng bộ `apps/desktop/package.json`, `src-tauri/Cargo.toml`, `tauri.conf.json`, `packages/studio-engine/Cargo.toml`, `packages/mcp-bridge/Cargo.toml`, `packages/native-worker/Cargo.toml`, `services/engine/pyproject.toml`, `services/engine/app/main.py` và các lockfile.
 

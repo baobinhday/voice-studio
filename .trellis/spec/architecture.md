@@ -12,12 +12,19 @@ OpenAI client ── HTTP ──────────────────
                                                └─ subprocess ─────► ffmpeg / ffprobe
 ```
 
+Bản Docker thay Tauri shell bằng nginx; engine chạy ở **server mode** và không mở cổng ra máy chủ:
+
+```text
+Trình duyệt / client API ──► nginx (mật khẩu, chặn Origin lạ, file tĩnh) ──► voice-studio-engine (server mode)
+```
+
 ## Mỗi thư mục sở hữu gì
 
 | Đường dẫn | Sở hữu | Không được làm |
 |---|---|---|
 | `apps/desktop/src-tauri` | Hotkey, dictation, thu âm, tray, hộp thoại file, vòng đời sidecar | Suy luận ML, DSP/FFmpeg |
 | `apps/desktop/src` | UI, preview timeline bằng Web Audio | DSP nặng trên main thread |
+| `apps/web` | Điểm vào Vite cho trình duyệt, image nginx | Chứa tính năng hoặc bản sao UI: mọi UI nằm ở `apps/desktop/src` |
 | `packages/studio-engine` | **Engine chính**: HTTP, hàng đợi, model pool, SQLite, Hugging Face, MCP, gọi FFmpeg | Nạp thư viện ML vào tiến trình engine |
 | `packages/native-worker` | Suy luận ONNX, GGUF, Whisper bằng Rust | Biết về HTTP, DB hay hàng đợi |
 | `services/engine/drivers` | Adapter Python + `manifest.yaml`, dùng chung cho cả hai engine | Import lẫn nhau giữa các driver |
@@ -40,11 +47,14 @@ OpenAI client ── HTTP ──────────────────
 |---|---|
 | `studio.db`, `backups/` | SQLite và tối đa 3 bản sao lưu trước migration |
 | `voices/`, `outputs/` | Mẫu giọng; audio, video, zip đã tạo |
+| `uploads/` | Video client tải lên để lồng tiếng; tự xoá sau 24 giờ không dùng |
 | `envs/<driver-id>/` | venv `uv` của từng driver |
 | `runtimes/` | ONNX Runtime, eSpeak NG, sea-g2p, codec MOSS tải theo nhu cầu |
 | `adapters/<id>/` | Plugin người dùng nhập |
 | `network.json` | `lan_mode`, `port` **mong muốn**; sidecar và bridge đọc lúc khởi động |
 | `runtime.json` | `host`, `port`, `pid` **đang chạy**; bị xoá khi engine tắt êm |
 | `engine.log` | stdout/stderr của lần chạy gần nhất từ desktop (ghi đè mỗi lần) |
+
+Trong Docker, data dir là `/data/studio`; `HOME=/data` để Python do `uv` tải nằm cùng volume với các venv trỏ tới nó.
 
 Nguồn: `packages/studio-engine/src/config.rs`, `packages/studio-engine/src/db.rs`, `apps/desktop/src-tauri/src/sidecar.rs`.

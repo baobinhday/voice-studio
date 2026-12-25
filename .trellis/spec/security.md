@@ -10,11 +10,20 @@ Mô hình tin cậy: người dùng trên máy cục bộ được tin; trang we
 - `Origin` nếu có phải thuộc danh sách cho phép. `/health` không qua kiểm tra.
 - So khớp key bằng hash SHA-256 với so sánh thời gian hằng.
 
+## Server mode và Docker
+
+- `VOICE_STUDIO_SERVER_MODE=true` buộc bật LAN và không khởi động nếu thiếu `VOICE_STUDIO_API_KEY_HASH`. Chỉ nới quyền theo cờ này cho endpoint không đọc đường dẫn tuỳ ý; middleware đã kiểm tra key trước đó.
+- Không publish cổng engine. nginx (`apps/web/nginx/default.conf.template`) là ranh giới: xoá `Origin` trước khi chuyển tiếp nên **phải tự chặn** `Origin` khác `Host`.
+- `/api/v1/` nhận mật khẩu web (nginx gắn key nội bộ) hoặc Bearer của client. Hai `map` theo `$http_authorization` phải dùng cùng biểu thức, nếu không key nội bộ có thể gắn cho request chưa đăng nhập. `/v1/`, `/mcp` chỉ nhận Bearer và không bao giờ được gắn key nội bộ.
+- Entrypoint engine băm rồi `unset` key trước khi `exec tini`, vì worker thừa hưởng môi trường và đọc được `/proc/1/environ`. Không dùng `init: true` của Compose.
+- Mọi API key và mật khẩu web đều có **toàn quyền** trên bản Docker, kể cả tạo key và duyệt chạy mã từ Hugging Face. Chưa có phân quyền hay khoá sau nhiều lần nhập sai.
+- `.dockerignore` là danh sách cho phép; thêm thư mục mới vào image thì phải khai báo ở đó.
+
 ## Endpoint nhận đường dẫn trên máy
 
-Endpoint đọc file theo đường dẫn client gửi phải chặn client ngoài loopback bằng `ConnectInfo`, `canonicalize`, kiểm tra là file và kiểm tra phần mở rộng. Mẫu: `transcribe_stt_local_path` (`routes/inference.rs`), `dub_srt` (`routes/production.rs`). `system/shutdown` và `system/clear-outputs` cũng chỉ cho loopback.
+Endpoint đọc file theo đường dẫn client gửi phải chặn client ngoài loopback bằng `ConnectInfo`, `canonicalize`, kiểm tra là file và kiểm tra phần mở rộng. Mẫu: `transcribe_stt_local_path` (`routes/inference.rs`), `resolve_dub_video` (`routes/production.rs`). `system/shutdown` cũng chỉ cho loopback; `system/clear-outputs` và `system/diagnostics` cho thêm client đã qua key khi ở server mode.
 
-File đầu ra lấy theo tên, không theo đường dẫn: dùng `resolve_output_child` (`media_production.rs`).
+File đầu ra và video tải lên lấy theo tên, không theo đường dẫn: dùng `resolve_output_child` (`media_production.rs`), `resolve_video_upload` (`uploads.rs`). Tên file trên đĩa do engine sinh.
 
 ## Mã và trọng số từ bên ngoài
 

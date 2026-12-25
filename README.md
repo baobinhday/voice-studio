@@ -226,11 +226,87 @@ npm run dev:desktop
 cargo test --manifest-path packages/studio-engine/Cargo.toml     # Test Rust studio-engine orchestrator
 cargo test --manifest-path packages/native-worker/Cargo.toml     # Test Native Rust ONNX/GGUF/Whisper workers
 npm run build:desktop                                            # Type-check & build React frontend
+npm run build:web                                                # Build the browser version (apps/web)
 npm run check:rust                                               # Check Tauri Rust crate
 npm run check:mcp-bridge                                         # Test Rust stdio MCP bridge
 npm run build:release                                            # Build production Tauri desktop bundle
 npm run build:mcp                                                # Build release voice-studio-mcp CLI binary
 ```
+
+### Option C: In the Browser with Docker (Self-Hosted)
+
+Run the studio on one machine and use it from any browser. Everyone signs in with the same password and shares the same models, voices, and outputs.
+
+**Requirements:** Docker with Compose, an x64 CPU (Whisper and GGUF models need AVX2: Intel Haswell, AMD Zen, or newer), 8 GB RAM, and free disk space for the models you install.
+
+```bash
+git clone https://github.com/baobinhday/voice-studio.git
+cd voice-studio
+cp .env.example .env    # then set WEB_PASSWORD and ENGINE_API_KEY
+docker compose up -d
+```
+
+Open **http://localhost:8080** and sign in as `admin` with your `WEB_PASSWORD`. To build the images from source instead of downloading them, run `docker compose up -d --build`.
+
+The browser version has the same studio pages in English and Vietnamese. Features that need the operating system stay in the desktop app: Global Dictation, system audio capture, and opening local folders.
+
+<details>
+<summary><strong>Open it to other devices (HTTPS)</strong></summary>
+
+By default the page is reachable only from the machine that runs Docker. For other devices, put an HTTPS reverse proxy in front: without HTTPS the password travels unencrypted, and browsers block microphone recording.
+
+Example with [Caddy](https://caddyserver.com/) on the same machine, which obtains the certificate for you:
+
+```text
+voice.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+With another proxy, keep the original `Host` header (otherwise requests are rejected with `403`), allow 2 GB uploads, disable response buffering, and raise the read timeout, because long jobs answer only when they finish.
+
+</details>
+
+<details>
+<summary><strong>Use an NVIDIA GPU</strong></summary>
+
+Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then add the GPU file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+```
+
+The GPU is used by models that run on Python workers. The bundled native ONNX, GGUF, and Whisper workers run on the CPU.
+
+</details>
+
+<details>
+<summary><strong>Connect API and MCP clients</strong></summary>
+
+Create a key in **API & MCP**, then use `http://localhost:8080/v1` as the OpenAI base URL or `http://localhost:8080/mcp` as the MCP URL with `Authorization: Bearer <key>`. The web password does not work for these two paths. Treat every key like the password: it gives full access to the studio, and you can revoke it on the same page.
+
+</details>
+
+<details>
+<summary><strong>Back up, restore, and upgrade</strong></summary>
+
+Everything is stored in the `voice-studio-data` volume. Stop the stack before copying it:
+
+```bash
+docker compose stop
+docker run --rm -v voice-studio-data:/data:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/voice-studio-data.tar.gz -C /data .
+docker compose start
+```
+
+Restore into an empty volume, before the first `docker compose up` on the new machine. Compose then warns that it did not create the volume, which is expected:
+
+```bash
+docker run --rm -v voice-studio-data:/data -v "$PWD":/backup:ro debian:trixie-slim tar xzpf /backup/voice-studio-data.tar.gz -C /data
+```
+
+To upgrade, back up, set `VOICE_STUDIO_VERSION` in `.env` to the new release, then run `docker compose pull` and `docker compose up -d`. `docker compose down` keeps your data; `docker compose down -v` deletes it.
+
+</details>
 
 ---
 
@@ -410,6 +486,7 @@ voice-studio/
 ├── apps/desktop/                 # Tauri v2 (Rust OS I/O) + React 19 / TypeScript / HeroUI v3 UI
 │   ├── src-tauri/                # Global hotkeys, Dictation auto-paste, Audio Loopback, sidecar, Tray
 │   └── src/                      # Studio UI, Web Audio API timeline preview, 7-language i18n
+├── apps/web/                     # Browser build of the same UI + nginx image (login, API proxy)
 ├── packages/studio-engine/       # Rust Axum Orchestrator (Dual-Slot LRU, Priority Queue, SQLite WAL, HF Hub, API & MCP)
 ├── packages/native-worker/       # Native Rust Workers: vs-worker-onnx, vs-worker-gguf, vs-worker-whisper
 ├── services/engine/drivers/      # Isolated uv Python driver adapters (mlx-audio, audio8-tts, fish-speech, orpheus-tts, dia, dia2, etc.)
@@ -464,6 +541,7 @@ Import from **Models → Engines / Runtime → Import Adapter Plugin** (or `POST
 
 - **Localhost-Only by Default:** Binds strictly to `127.0.0.1` with Host/Origin validation to prevent DNS-rebinding attacks.
 - **Authenticated LAN Access:** Opt-in LAN sharing (`0.0.0.0`) requires an active SHA-256 hashed **Bearer API Key** and automatically locks down if the last key is revoked.
+- **Docker Deployment:** The engine port is never published. nginx requires the shared password, rejects cross-site requests, and listens on `127.0.0.1` until you change `WEB_BIND`.
 - **Remote Code Gate:** Any Hugging Face repository containing executable Python (`trust_remote_code=True`), unsafe serialization weights, or custom `adapter.py` code requires explicit user inspection and approval before download or execution.
 - **Isolated Execution:** Model runtimes never import into the main FastAPI orchestrator process, isolating dependencies and protecting system stability.
 - **Zero Telemetry:** No analytics, no usage tracking, and no cloud sync.
