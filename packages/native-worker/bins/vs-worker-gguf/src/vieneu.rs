@@ -193,6 +193,24 @@ fn find_neucodec_in_dir(dir: &Path) -> Option<PathBuf> {
     onnx_files.into_iter().next()
 }
 
+fn find_neucodec_in_hf_home(hf_home: &Path) -> Option<PathBuf> {
+    let hub_dir = hf_home.join("hub");
+    for repo_dir in [
+        "models--neuphonic--neucodec-onnx-decoder-int8",
+        "models--neuphonic--neucodec-onnx-decoder",
+    ] {
+        let snaps = hub_dir.join(repo_dir).join("snapshots");
+        if let Ok(entries) = fs::read_dir(snaps) {
+            for entry in entries.flatten() {
+                if let Some(found) = find_neucodec_in_dir(&entry.path()) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Locate the NeuCodec ONNX decoder required to turn discrete speech codes into 24 kHz audio.
 #[must_use]
 pub fn find_neucodec_onnx_file(
@@ -214,18 +232,10 @@ pub fn find_neucodec_onnx_file(
             return Some(found);
         }
     }
-    if let Ok(hf_home) = std::env::var("HF_HOME") {
-        let snaps = PathBuf::from(hf_home.trim())
-            .join("hub")
-            .join("models--neuphonic--neucodec-onnx-decoder")
-            .join("snapshots");
-        if let Ok(entries) = fs::read_dir(snaps) {
-            for entry in entries.flatten() {
-                if let Some(found) = find_neucodec_in_dir(&entry.path()) {
-                    return Some(found);
-                }
-            }
-        }
+    if let Ok(hf_home) = std::env::var("HF_HOME")
+        && let Some(found) = find_neucodec_in_hf_home(Path::new(hf_home.trim()))
+    {
+        return Some(found);
     }
     None
 }
@@ -797,5 +807,32 @@ mod tests {
             p,
             "user: Convert the text to speech:<|TEXT_PROMPT_START|>sɪn tʃaːw viɛt nam<|TEXT_PROMPT_END|>\nassistant:<|SPEECH_GENERATION_START|><|speech_10|><|speech_20|>"
         );
+    }
+
+    #[test]
+    fn finds_int8_and_fp32_neucodec_in_hf_home_cache() {
+        let hf_home = make_temp_dir("neucodec_cache");
+        let fp32_dir = hf_home
+            .join("hub")
+            .join("models--neuphonic--neucodec-onnx-decoder")
+            .join("snapshots")
+            .join("abc123");
+        fs::create_dir_all(&fp32_dir).unwrap();
+        let fp32_file = fp32_dir.join("model.onnx");
+        fs::write(&fp32_file, b"fp32").unwrap();
+        assert_eq!(find_neucodec_in_hf_home(&hf_home), Some(fp32_file));
+
+        let int8_dir = hf_home
+            .join("hub")
+            .join("models--neuphonic--neucodec-onnx-decoder-int8")
+            .join("snapshots")
+            .join("main");
+        fs::create_dir_all(&int8_dir).unwrap();
+        let int8_file = int8_dir.join("model.onnx");
+        fs::write(&int8_file, b"int8").unwrap();
+        // Int8 cache takes priority over FP32 cache.
+        assert_eq!(find_neucodec_in_hf_home(&hf_home), Some(int8_file));
+
+        let _ = fs::remove_dir_all(&hf_home);
     }
 }

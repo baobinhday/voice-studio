@@ -18,6 +18,17 @@ use crate::error::AppError;
 /// Monotonic schema version stored in SQLite `PRAGMA user_version`.
 pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
+/// Aggregate usage counters shown in the desktop tray popover.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct UsageSummary {
+    pub installed_models_count: i64,
+    pub total_generations: i64,
+    pub total_audio_seconds: f64,
+    pub total_music_tracks: i64,
+    pub total_voices: i64,
+    pub stt_jobs_completed: i64,
+}
+
 /// Active API key row returned by [`Database::list_active_api_keys`].
 #[derive(Debug, Clone)]
 pub struct ApiKeyRow {
@@ -1769,6 +1780,29 @@ impl Database {
             names.push(row.try_get("name")?);
         }
         Ok(names)
+    }
+
+    /// Return lightweight aggregate counts for status displays.
+    pub async fn usage_summary(&self) -> Result<UsageSummary, AppError> {
+        let row = sqlx::query(
+            "SELECT
+               (SELECT COUNT(*) FROM models WHERE status = 'ready') AS installed_models_count,
+               (SELECT COUNT(*) FROM generations) AS total_generations,
+               (SELECT COALESCE(SUM(duration_sec), 0.0) FROM generations) AS total_audio_seconds,
+               (SELECT COUNT(*) FROM music_tracks) AS total_music_tracks,
+               (SELECT COUNT(*) FROM voice_profiles) AS total_voices,
+               (SELECT COUNT(*) FROM jobs WHERE job_type = 'stt_transcribe' AND status = 'completed') AS stt_jobs_completed",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(UsageSummary {
+            installed_models_count: row.try_get("installed_models_count")?,
+            total_generations: row.try_get("total_generations")?,
+            total_audio_seconds: row.try_get("total_audio_seconds")?,
+            total_music_tracks: row.try_get("total_music_tracks")?,
+            total_voices: row.try_get("total_voices")?,
+            stt_jobs_completed: row.try_get("stt_jobs_completed")?,
+        })
     }
 
     /// Close pool connections gracefully.

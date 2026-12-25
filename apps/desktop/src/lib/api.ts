@@ -42,6 +42,20 @@ export interface SystemStatus {
   cpu?: {
     percent: number;
   };
+  stats?: {
+    installed_models_count: number;
+    total_generations: number;
+    total_audio_seconds: number;
+    total_music_tracks: number;
+    total_voices: number;
+    stt_jobs_completed: number;
+  };
+  config?: {
+    hf_home: string;
+    data_dir: string;
+    lan_mode: boolean;
+    idle_unload_sec: number;
+  };
   pool: {
     slot_mode: "dual" | "single";
     idle_unload_sec: number;
@@ -967,6 +981,20 @@ export async function getDesktopSidecarStatus(): Promise<SidecarStatus | null> {
   } catch {
     return null;
   }
+}
+
+export interface DesktopPrefs {
+  close_to_tray: boolean;
+  start_minimized: boolean;
+  launch_at_login: boolean;
+}
+
+export async function getDesktopPrefs(): Promise<DesktopPrefs> {
+  return tauriInvoke<DesktopPrefs>("get_desktop_prefs");
+}
+
+export async function updateDesktopPrefs(prefs: DesktopPrefs): Promise<DesktopPrefs> {
+  return tauriInvoke<DesktopPrefs>("update_desktop_prefs", { prefs });
 }
 
 export async function restartDesktopEngine(): Promise<string> {

@@ -1,14 +1,33 @@
 //! Tauri v2 desktop application setup and IPC commands for Voice Studio.
 
 pub mod audio;
+pub mod desktop_prefs;
 pub mod dictation;
 pub mod sidecar;
 pub mod tray;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use audio::{AudioCaptureState, AudioDeviceInfo, CaptureMode, CaptureResult};
+use desktop_prefs::{DesktopPrefs, DesktopPrefsState};
 use dictation::{DictationConfig, DictationSnapshot, DictationState};
 use sidecar::{BackendState, SidecarStatus};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tray::PopoverLifecycleState;
+
+#[derive(Clone, Default)]
+struct AppExitGuard(Arc<AtomicBool>);
+
+impl AppExitGuard {
+    fn allow_exit(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    fn is_exiting(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 #[derive(Debug, serde::Serialize)]
 struct EngineHttpResponse {
@@ -1079,13 +1098,81 @@ async fn toggle_dictation_cmd(
     .await
 }
 
-pub(crate) fn show_main_and_open_about(app_handle: &tauri::AppHandle) {
+#[tauri::command]
+fn get_desktop_prefs(state: tauri::State<'_, DesktopPrefsState>) -> DesktopPrefs {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn update_desktop_prefs(
+    prefs: DesktopPrefs,
+    state: tauri::State<'_, DesktopPrefsState>,
+) -> Result<DesktopPrefs, String> {
+    state.update(prefs)
+}
+
+#[tauri::command]
+fn open_main_window(app: tauri::AppHandle) {
+    open_or_focus_main_window(&app);
+}
+
+#[tauri::command]
+fn hide_tray_popover_cmd(app: tauri::AppHandle) {
+    tray::hide_tray_popover(&app, false);
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    request_quit(&app);
+}
+
+pub(crate) fn open_or_focus_main_window(app_handle: &tauri::AppHandle) -> bool {
+    tray::hide_tray_popover(app_handle, false);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     if let Some(win) = app_handle.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        return false;
     }
+    if let Ok(win) = WebviewWindowBuilder::new(
+        app_handle,
+        "main",
+        WebviewUrl::App("index.html".into()),
+    )
+    .title("Voice Studio Pro Max")
+    .inner_size(1280.0, 820.0)
+    .min_inner_size(960.0, 640.0)
+    .resizable(true)
+    .center()
+    .build()
+    {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    true
+}
+
+pub(crate) fn request_quit(app_handle: &tauri::AppHandle) {
+    if let Some(guard) = app_handle.try_state::<AppExitGuard>() {
+        guard.allow_exit();
+    }
+    app_handle.exit(0);
+}
+
+pub(crate) fn show_main_and_open_about(app_handle: &tauri::AppHandle) {
+    let created = open_or_focus_main_window(app_handle);
     let _ = app_handle.emit("open-about", ());
+    if created {
+        let app_c = app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            let _ = app_c.emit("open-about", ());
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1112,7 +1199,13 @@ fn setup_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
             &PredefinedMenuItem::hide_others(app, None)?,
             &PredefinedMenuItem::show_all(app, None)?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
+            &MenuItem::with_id(
+                app,
+                "menu-quit",
+                "Quit Voice Studio Pro Max",
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?,
         ],
     )?;
 
@@ -1154,17 +1247,24 @@ pub fn run() {
     let backend_state = BackendState::new();
     let audio_state = AudioCaptureState::default();
     let dictation_state = DictationState::new();
+    let prefs_state = DesktopPrefsState::load();
+    let popover_state = PopoverLifecycleState::new();
+    let exit_guard = AppExitGuard::default();
 
     let startup_backend = backend_state.clone();
     let setup_backend = backend_state.clone();
     let setup_audio = audio_state.clone();
     let setup_dictation = dictation_state.clone();
+    let setup_prefs = prefs_state.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(backend_state)
         .manage(audio_state)
         .manage(dictation_state)
+        .manage(prefs_state)
+        .manage(popover_state)
+        .manage(exit_guard)
         .setup(move |app| {
             if let Ok(res_dir) = app.path().resource_dir() {
                 setup_backend.set_resource_dir(res_dir);
@@ -1174,6 +1274,20 @@ pub fn run() {
                 let _ = setup_macos_app_menu(app);
             }
             let _ = tray::setup_system_tray(app);
+            let start_minimized = setup_prefs.snapshot().start_minimized
+                || std::env::args().any(|a| a == "--minimized");
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.destroy();
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                }
+            } else if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
             let default_cfg = DictationConfig::default();
             let _ = dictation::register_hotkey(
                 app.handle(),
@@ -1189,10 +1303,33 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_menu_event(|app_handle, event| {
-            if event.id().as_ref() == "menu-about" {
-                show_main_and_open_about(app_handle);
+        .on_window_event(|window, event| match (window.label(), event) {
+            ("main", tauri::WindowEvent::CloseRequested { .. }) => {
+                let app_handle = window.app_handle();
+                let exiting = app_handle
+                    .try_state::<AppExitGuard>()
+                    .is_some_and(|g| g.is_exiting());
+                let close_to_tray = app_handle
+                    .try_state::<DesktopPrefsState>()
+                    .is_some_and(|p| p.snapshot().close_to_tray);
+                if close_to_tray && !exiting {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    }
+                } else if let Some(guard) = app_handle.try_state::<AppExitGuard>() {
+                    guard.allow_exit();
+                }
             }
+            (tray::TRAY_POPOVER_LABEL, tauri::WindowEvent::Focused(false)) => {
+                tray::hide_tray_popover(window.app_handle(), true);
+            }
+            _ => {}
+        })
+        .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            "menu-about" => show_main_and_open_about(app_handle),
+            "menu-quit" => request_quit(app_handle),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_url,
@@ -1213,18 +1350,42 @@ pub fn run() {
             save_text_file,
             get_dictation_state,
             update_dictation_config,
-            toggle_dictation_cmd
+            toggle_dictation_cmd,
+            get_desktop_prefs,
+            update_desktop_prefs,
+            open_main_window,
+            hide_tray_popover_cmd,
+            quit_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Studio Tauri application");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            let exiting = app_handle
+                .try_state::<AppExitGuard>()
+                .is_some_and(|g| g.is_exiting());
+            let close_to_tray = app_handle
+                .try_state::<DesktopPrefsState>()
+                .is_some_and(|p| p.snapshot().close_to_tray);
+            if close_to_tray && !exiting {
+                api.prevent_exit();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            open_or_focus_main_window(app_handle);
+        }
+        tauri::RunEvent::Exit => {
             let state = app_handle.state::<BackendState>().inner().clone();
             tauri::async_runtime::block_on(async move {
                 state.shutdown().await;
             });
         }
+        _ => {}
     });
 }
 

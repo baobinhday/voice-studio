@@ -77,6 +77,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     jobs.truncate(20);
 
     let cpu_percent = cpu_usage_percent();
+    let stats = state.db.usage_summary().await.unwrap_or_default();
 
     Json(json!({
         "status": "ok",
@@ -93,6 +94,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         },
         "pool": pool_status,
         "jobs": jobs,
+        "stats": stats,
         "config": {
             "hf_home": cfg.hf_home.to_string_lossy(),
             "data_dir": cfg.data_dir.to_string_lossy(),

@@ -1029,4 +1029,40 @@ export const esDict: LocaleDict = {
   serverUrlLabel: "URL del servidor",
   noApiKeysServerHint: "Aún no hay claves. Crea una para usar la API o MCP desde otra aplicación.",
   revealedKeyOnceHint: "Cópiala ahora. No podrás volver a verla.",
+
+  desktopCardTitle: "Escritorio y barra de menú",
+  desktopCardSubtitle:
+    "Mantén el motor local, API/MCP y dictado global funcionando en segundo plano.",
+  desktopCloseToTrayLabel: "Minimizar a la barra de menú al cerrar",
+  desktopCloseToTrayDesc:
+    "Cerrar la ventana destruye el WebView para liberar ~150–400 MB de RAM manteniendo el motor activo.",
+  desktopStartMinimizedLabel: "Iniciar minimizado en la barra de menú",
+  desktopStartMinimizedDesc:
+    "Inicia directamente en el icono de la barra de menú sin abrir la ventana principal.",
+  desktopLaunchAtLoginLabel: "Iniciar al iniciar sesión",
+  desktopLaunchAtLoginDesc:
+    "Abre Voice Studio Pro Max automáticamente al iniciar sesión en tu equipo.",
+
+  traySectionResources: "Recursos",
+  trayEngineRamLabel: "RAM del motor",
+  trayIdleLabel: "Descarga inactiva",
+  traySectionModels: "Modelos cargados",
+  trayNoModelsLoaded: "No hay modelos cargados en memoria.",
+  traySectionStats: "Cola y estadísticas",
+  trayStatModels: "Modelos",
+  trayStatGenerations: "Generaciones",
+  trayStatJobs: "Activos",
+  traySectionStorage: "Almacenamiento",
+  trayStorageModelsLabel: "Modelos",
+  trayStorageOutputsLabel: "Generados",
+  trayOpenOutputs: "Salidas",
+  trayDiskFreeLabel: "Espacio libre",
+  trayDictationLabel: "Dictado",
+  trayDictationIdle: "Listo",
+  trayDictationRecording: "Grabando...",
+  trayDictationTranscribing: "Transcribiendo...",
+  trayDictationStart: "Iniciar",
+  trayDictationStop: "Detener",
+  trayOpenStudio: "Abrir Studio",
+  trayQuit: "Salir",
 };

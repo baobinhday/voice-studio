@@ -1475,7 +1475,7 @@ wheels = [
 
 [[package]]
 name = "voice-studio-engine"
-version = "1.1.0"
+version = "1.1.1"
 source = { virtual = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -1526,7 +1526,7 @@ dev = [
 
 [[package]]
 name = "voice-studio-sdk"
-version = "1.1.0"
+version = "1.1.1"
 source = { editable = "../../packages/adapter-sdk" }
 dependencies = [
     { name = "pydantic" },
