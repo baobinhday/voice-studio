@@ -91,7 +91,7 @@ Chạy bằng `docker-compose.yml` trên Linux x86_64, không GPU, qua cổng we
 | AC-10 | Đạt | `PATCH` ba trường trả 400; xoá output và chẩn đoán trả 200 |
 | AC-11 | Đạt | `/v1/audio/speech` và `/mcp` trả 200 với key, 401 khi thiếu |
 | AC-12 | Đạt | Desktop build được (chưa mở app Tauri); engine 90 test đạt, 1 lỗi có từ trước |
-| AC-13 | **Chưa kiểm chứng** | Cần push lên GitHub. Mới kiểm tra bằng `actionlint` và build cả hai image ở máy |
+| AC-13 | Đạt | Tag `v1.1.1` đẩy cả hai image lên GHCR (`1.1.1`, `1.1`, `latest`), tải công khai được. Đã chạy bản này: đăng nhập, chặn truy cập, mở các trang, tạo giọng |
 | AC-14 | **Chưa kiểm chứng** | Cần máy có GPU NVIDIA. Mới kiểm tra bằng `docker compose config` |
 
 Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền, không giới hạn số lần đăng nhập sai) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn). Lỗi cắt chuỗi theo byte làm sập engine đã được sửa sau đợt rà này.
