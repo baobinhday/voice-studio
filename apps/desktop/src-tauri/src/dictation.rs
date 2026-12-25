@@ -73,6 +73,14 @@ impl DictationState {
         }
     }
 
+    /// Set the status and return the resulting snapshot.
+    ///
+    /// The lock is released before `snapshot` runs: the Tokio mutex is not re-entrant.
+    async fn set_status(&self, status: &str) -> DictationSnapshot {
+        self.inner.lock().await.status = status.to_string();
+        self.snapshot().await
+    }
+
     pub async fn update_config(&self, config: DictationConfig) {
         let mut guard = self.inner.lock().await;
         guard.config = config;
@@ -179,22 +187,15 @@ pub async fn toggle_dictation(
 
     if current_status == "idle" {
         audio_state.start(CaptureMode::Mic)?;
-        {
-            let mut guard = dictation_state.inner.lock().await;
-            guard.status = "recording".to_string();
-        }
-        let snap = dictation_state.snapshot().await;
+        let snap = dictation_state.set_status("recording").await;
         let _ = app.emit("dictation://state", &snap);
         return Ok(snap);
     }
 
     // Stop recording and transcribe on P0 STT endpoint
     let captured = audio_state.stop()?;
-    {
-        let mut guard = dictation_state.inner.lock().await;
-        guard.status = "transcribing".to_string();
-    }
-    let _ = app.emit("dictation://state", dictation_state.snapshot().await);
+    let snap = dictation_state.set_status("transcribing").await;
+    let _ = app.emit("dictation://state", &snap);
 
     let stt_res = upload_to_stt(
         &backend_state.base_url(),
@@ -207,9 +208,8 @@ pub async fn toggle_dictation(
     let text = match stt_res {
         Ok(txt) => txt,
         Err(err) => {
-            let mut guard = dictation_state.inner.lock().await;
-            guard.status = "idle".to_string();
-            let _ = app.emit("dictation://state", dictation_state.snapshot().await);
+            let snap = dictation_state.set_status("idle").await;
+            let _ = app.emit("dictation://state", &snap);
             return Err(err);
         }
     };
@@ -287,5 +287,16 @@ mod tests {
         assert_eq!(cfg.hotkey, "CommandOrControl+Shift+Space");
         assert!(cfg.auto_paste);
         assert_eq!(cfg.language, "vi");
+    }
+
+    #[tokio::test]
+    async fn set_status_releases_the_lock() {
+        let state = DictationState::new();
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            state.set_status("transcribing").await;
+            state.set_status("idle").await
+        })
+        .await;
+        assert_eq!(result.expect("set_status deadlocked").status, "idle");
     }
 }
