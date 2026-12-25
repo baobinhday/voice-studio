@@ -27,6 +27,7 @@ import {
   Film,
   KeyRound,
   Mic,
+  Play,
   Plug,
   Radio,
   Sparkles,
@@ -35,6 +36,7 @@ import {
   Volume2,
   Wifi,
   Wrench,
+  X,
 } from "lucide-react";
 
 import { useT } from "../../app/i18n";
@@ -49,12 +51,14 @@ import {
 import {
   API_GROUPS,
   type ApiGroupDoc,
+  buildEndpointSnippet,
   buildMcpInstallSnippet,
   type CodeLang,
   type DocContext,
   MCP_TOOLS_REFERENCE,
   type McpInstallTarget,
 } from "./apiDocsData";
+import { ApiTryPanel } from "./ApiTryPanel";
 import { copyText } from "../../lib/webCompat";
 
 interface EngineSettingsNetwork {
@@ -152,6 +156,8 @@ export function IntegrationsPage() {
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
   const [codeLang, setCodeLang] = useState<CodeLang>("javascript");
   const [mcpInstallTarget, setMcpInstallTarget] = useState<McpInstallTarget>("prompt");
+  const [openTryIds, setOpenTryIds] = useState<Record<string, boolean>>({});
+  const [tryAccessKey, setTryAccessKey] = useState("");
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -249,6 +255,7 @@ export function IntegrationsPage() {
     onSuccess: (res) => {
       setNewKeyName("");
       setRevealedNewKey(res.api_key);
+      setTryAccessKey(res.api_key);
       queryClient.invalidateQueries({ queryKey: ["api-keys"] });
       queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(t("toastKeyCreated"));
@@ -305,6 +312,7 @@ export function IntegrationsPage() {
     apiKeys.find((k) => Boolean(k.secret_key))?.secret_key ??
     revealedNewKey ??
     (serverMode ? "YOUR_ACCESS_KEY" : null);
+  const canTryApi = !isTauriRuntime();
   const activeBaseUrl = !serverMode && lanMode && lanUrl ? lanUrl : baseUrl;
   const docCtx: DocContext = {
     baseUrl: activeBaseUrl,
@@ -726,7 +734,7 @@ export function IntegrationsPage() {
                       <Accordion.Panel>
                         <Accordion.Body className="space-y-4 pb-4 pt-1">
                           {group.endpoints.map((ep) => {
-                            const snippet = ep.buildSnippet(codeLang, docCtx);
+                            const snippet = buildEndpointSnippet(ep, codeLang, docCtx);
                             return (
                               <div
                                 key={ep.id}
@@ -758,8 +766,40 @@ export function IntegrationsPage() {
                                       {locale === "vi" ? ep.descVi : ep.descEn}
                                     </p>
                                   </div>
-                                  <CopyInlineButton text={snippet} />
+                                  <div className="flex items-center gap-1.5">
+                                    {canTryApi && (
+                                      <Button
+                                        size="sm"
+                                        variant={openTryIds[ep.id] ? "secondary" : "primary"}
+                                        aria-expanded={Boolean(openTryIds[ep.id])}
+                                        onPress={() =>
+                                          setOpenTryIds((prev) => ({
+                                            ...prev,
+                                            [ep.id]: !prev[ep.id],
+                                          }))
+                                        }
+                                      >
+                                        {openTryIds[ep.id] ? (
+                                          <X className="h-3.5 w-3.5" />
+                                        ) : (
+                                          <Play className="h-3.5 w-3.5" />
+                                        )}
+                                        {t(openTryIds[ep.id] ? "apiTryCloseBtn" : "apiTryBtn")}
+                                      </Button>
+                                    )}
+                                    <CopyInlineButton text={snippet} />
+                                  </div>
                                 </div>
+
+                                {openTryIds[ep.id] && (
+                                  <ApiTryPanel
+                                    endpoint={ep}
+                                    ctx={docCtx}
+                                    serverMode={serverMode}
+                                    accessKey={tryAccessKey}
+                                    onAccessKeyChange={setTryAccessKey}
+                                  />
+                                )}
 
                                 {ep.params && ep.params.length > 0 && (
                                   <div className="rounded-md bg-surface-secondary px-3 py-2">

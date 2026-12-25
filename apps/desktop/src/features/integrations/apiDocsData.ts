@@ -21,7 +21,7 @@ export interface ApiParamDoc {
 
 export interface ApiEndpointDoc {
   id: string;
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "POST";
   path: string;
   titleEn: string;
   titleVi: string;
@@ -29,7 +29,17 @@ export interface ApiEndpointDoc {
   descVi: string;
   openaiSupported?: boolean;
   params?: ApiParamDoc[];
-  buildSnippet: (lang: CodeLang, ctx: DocContext) => string;
+  /** Example values for `{name}` parts of `path`. */
+  pathValues?: Record<string, string>;
+  /** Example JSON body. */
+  json?: (ctx: DocContext) => Record<string, unknown>;
+  /** Example upload: `file` plus text fields. */
+  multipart?: (ctx: DocContext) => { fileName: string; fields: Array<[string, string]> };
+  /** File name for endpoints that answer with bytes instead of JSON. */
+  binaryOut?: string;
+  noAuth?: boolean;
+  /** Replaces the generated snippet when the endpoint is not a plain request. */
+  buildSnippet?: (lang: CodeLang, ctx: DocContext) => string;
 }
 
 export interface ApiGroupDoc {
@@ -262,6 +272,25 @@ if (!res.ok) throw new Error(\`HTTP \${res.status}: \${await res.text()}\`);
 console.log(await res.json());`;
 }
 
+export function fillPath(path: string, value: (name: string) => string): string {
+  return path.replace(/\{(\w+)\}/g, (_, name: string) => value(name));
+}
+
+export function buildEndpointSnippet(
+  ep: ApiEndpointDoc,
+  lang: CodeLang,
+  baseCtx: DocContext,
+): string {
+  if (ep.buildSnippet) return ep.buildSnippet(lang, baseCtx);
+  const ctx = ep.noAuth ? { ...baseCtx, includeAuthHeader: false } : baseCtx;
+  const path = fillPath(ep.path, (name) => ep.pathValues?.[name] ?? name.toUpperCase());
+  if (ep.multipart) {
+    const { fileName, fields } = ep.multipart(ctx);
+    return multipartSnippet(lang, ctx, path, "file", fileName, fields);
+  }
+  return jsonRequestSnippet(lang, ctx, ep.method, path, ep.json?.(ctx), ep.binaryOut);
+}
+
 export const API_GROUPS: ApiGroupDoc[] = [
   {
     id: "tts",
@@ -286,21 +315,14 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "speed", type: "number", descEn: "0.5 to 2.0 (default 1.0)", descVi: "0.5 đến 2.0 (mặc định 1.0)" },
           { name: "stream", type: "boolean", descEn: "Send wav or pcm audio while it is generated (default false). Can be turned off in Settings", descVi: "Gửi dần âm thanh wav hoặc pcm trong lúc tạo (mặc định false). Có thể tắt trong Cài đặt" },
         ],
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(
-            lang,
-            ctx,
-            "POST",
-            "/v1/audio/speech",
-            {
-              model: ctx.ttsModel,
-              input: "Xin chào! Đây là Voice Studio.",
-              voice: "default",
-              response_format: "mp3",
-              speed: 1.0,
-            },
-            "speech.mp3",
-          ),
+        json: (ctx) => ({
+          model: ctx.ttsModel,
+          input: "Xin chào! Đây là Voice Studio.",
+          voice: "default",
+          response_format: "mp3",
+          speed: 1.0,
+        }),
+        binaryOut: "speech.mp3",
       },
       {
         id: "openai-voices",
@@ -314,7 +336,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         params: [
           { name: "model", type: "string", descEn: "Optional model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
         ],
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/v1/audio/voices"),
       },
       {
         id: "native-tts-generate",
@@ -331,13 +352,12 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "speed", type: "number", descEn: "0.5 – 2.0 (default 1.0)", descVi: "0.5 – 2.0 (mặc định 1.0)" },
           { name: "language", type: "string", descEn: "ISO language code or omit for auto", descVi: "Mã ngôn ngữ hoặc bỏ trống để tự động" },
         ],
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/tts/generate", {
-            model_id: ctx.ttsModel,
-            text: "Xin chào! [pause 0.5s] Đây là giọng đọc thử nghiệm.",
-            speed: 1.0,
-            language: "vi",
-          }),
+        json: (ctx) => ({
+          model_id: ctx.ttsModel,
+          text: "Xin chào! [pause 0.5s] Đây là giọng đọc thử nghiệm.",
+          speed: 1.0,
+          language: "vi",
+        }),
       },
       {
         id: "tts-expression-tags",
@@ -350,7 +370,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         params: [
           { name: "model_id", type: "string", descEn: "Optional model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
         ],
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/tts/tags"),
       },
       {
         id: "list-generations",
@@ -360,7 +379,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Lịch sử bản thu & Tải file",
         descEn: "Fetch the latest 50 generated clips; download WAV files via /api/v1/outputs/{filename}.",
         descVi: "Lấy 50 bản thu gần nhất; tải âm thanh trực tiếp qua /api/v1/outputs/{filename}.",
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/generations"),
       },
     ],
   },
@@ -385,11 +403,13 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "language", type: "string", descEn: "Optional language code (e.g. vi, en)", descVi: "Mã ngôn ngữ tùy chọn (vd: vi, en)" },
           { name: "response_format", type: "string", descEn: "json | verbose_json | text | srt | vtt", descVi: "json | verbose_json | text | srt | vtt" },
         ],
-        buildSnippet: (lang, ctx) =>
-          multipartSnippet(lang, ctx, "/v1/audio/transcriptions", "file", "audio.mp3", [
+        multipart: (ctx) => ({
+          fileName: "audio.mp3",
+          fields: [
             ["model", ctx.sttModel],
             ["response_format", "verbose_json"],
-          ]),
+          ],
+        }),
       },
       {
         id: "native-stt-transcribe",
@@ -405,12 +425,14 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "language", type: "string", descEn: "auto or ISO language code", descVi: "auto hoặc mã ngôn ngữ" },
           { name: "task", type: "string", descEn: "transcribe (default) or translate", descVi: "transcribe (mặc định) hoặc translate" },
         ],
-        buildSnippet: (lang, ctx) =>
-          multipartSnippet(lang, ctx, "/api/v1/stt/transcribe", "file", "video.mp4", [
+        multipart: (ctx) => ({
+          fileName: "video.mp4",
+          fields: [
             ["model_id", ctx.sttModel],
             ["language", "auto"],
             ["task", "transcribe"],
-          ]),
+          ],
+        }),
       },
     ],
   },
@@ -433,7 +455,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "model_id", type: "string", descEn: "Optional TTS model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
           { name: "favorite", type: "boolean", descEn: "Filter by favorite voices (true/false)", descVi: "Lọc theo giọng yêu thích (true/false)" },
         ],
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/voices"),
       },
       {
         id: "get-voice",
@@ -447,7 +468,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "voice_id", type: "string", required: true, descEn: "Voice UUID, name, preset_voice_id, or preset:...", descVi: "UUID, tên giọng, preset_voice_id hoặc preset:..." },
           { name: "model_id", type: "string", descEn: "Optional target TTS model for cloned voices", descVi: "Tùy chọn model TTS đích cho giọng clone" },
         ],
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/voices/Heart"),
+        pathValues: { voice_id: "Heart" },
       },
       {
         id: "create-voice",
@@ -462,12 +483,11 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "language", type: "string", descEn: "Language code (default vi)", descVi: "Mã ngôn ngữ (mặc định vi)" },
           { name: "description", type: "string", descEn: "Optional short notes", descVi: "Mô tả ngắn" },
         ],
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/voices", {
-            name: "Minh Anh Clone",
-            language: "vi",
-            description: "Warm storytelling voice",
-          }),
+        json: () => ({
+          name: "Minh Anh Clone",
+          language: "vi",
+          description: "Warm storytelling voice",
+        }),
       },
       {
         id: "upload-voice-sample",
@@ -483,20 +503,15 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "trim_end_sec", type: "number", descEn: "Optional clip end (sec)", descVi: "Giây kết thúc cắt" },
           { name: "clean_audio", type: "boolean", descEn: "Apply speech denoise & silence trim", descVi: "Lọc tạp âm & cắt khoảng lặng" },
         ],
-        buildSnippet: (lang, ctx) =>
-          multipartSnippet(
-            lang,
-            ctx,
-            "/api/v1/voices/VOICE_ID/samples",
-            "file",
-            "sample.wav",
-            [
-              ["trim_start_sec", "0"],
-              ["trim_end_sec", "10"],
-              ["clean_audio", "true"],
-              ["auto_transcribe", "true"],
-            ],
-          ),
+        multipart: () => ({
+          fileName: "sample.wav",
+          fields: [
+            ["trim_start_sec", "0"],
+            ["trim_end_sec", "10"],
+            ["clean_audio", "true"],
+            ["auto_transcribe", "true"],
+          ],
+        }),
       },
       {
         id: "preview-voice",
@@ -506,12 +521,11 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Nghe thử giọng vừa nhân bản",
         descEn: "Synthesizes a short test clip using the specified cloned voice profile.",
         descVi: "Tạo nhanh một đoạn âm thanh ngắn để kiểm tra chất lượng giọng nhân bản.",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/voices/VOICE_ID/preview", {
-            text: "Xin chào! Đây là giọng nhân bản thử nghiệm.",
-            model_id: ctx.ttsModel,
-            speed: 1.0,
-          }),
+        json: (ctx) => ({
+          text: "Xin chào! Đây là giọng nhân bản thử nghiệm.",
+          model_id: ctx.ttsModel,
+          speed: 1.0,
+        }),
       },
     ],
   },
@@ -530,7 +544,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         descEn: "Returns all locally installed TTS/STT models formatted in standard /v1/models schema. Use GET /api/v1/models for capabilities and supported_tags.",
         descVi: "Trả về các mô hình TTS/STT đã cài theo chuẩn /v1/models. Dùng GET /api/v1/models để xem capabilities và supported_tags.",
         openaiSupported: true,
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/v1/models"),
       },
       {
         id: "model-preset-voices",
@@ -540,8 +553,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Lấy giọng đọc có sẵn của mô hình",
         descEn: "Discovers built-in preset voices provided by models such as VieNeu-TTS or Kokoro.",
         descVi: "Trả về các giọng đọc tích hợp sẵn bên trong mô hình (vd: VieNeu-TTS, Kokoro).",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "GET", "/api/v1/models/MODEL_ID/voices"),
       },
       {
         id: "model-load-unload",
@@ -551,8 +562,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Nạp sẵn hoặc giải phóng toàn bộ mô hình",
         descEn: "Warm a model in memory via /load, or free all slots via POST /api/v1/models/unload-all.",
         descVi: "Nạp trước mô hình vào RAM/VRAM qua /load, hoặc giải phóng hết bằng POST /api/v1/models/unload-all.",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/models/MODEL_ID/load"),
       },
     ],
   },
@@ -570,16 +579,15 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Tạo hội thoại nhiều người nói",
         descEn: "Synthesizes speaker turns sequentially, mixes pauses, normalizes LUFS, and outputs audio.",
         descVi: "Đọc từng lượt hội thoại theo giọng riêng, ghép khoảng nghỉ và cân bằng âm lượng LUFS.",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/tts/dialogue", {
-            default_model_id: ctx.ttsModel,
-            pause_between_sec: 0.35,
-            output_format: "mp3",
-            lines: [
-              { speaker: "Host", text: "Chào mừng đến với podcast hôm nay.", speed: 1.0 },
-              { speaker: "Guest", text: "Rất vui được trò chuyện cùng bạn!", speed: 1.0 },
-            ],
-          }),
+        json: (ctx) => ({
+          default_model_id: ctx.ttsModel,
+          pause_between_sec: 0.35,
+          output_format: "mp3",
+          lines: [
+            { speaker: "Host", text: "Chào mừng đến với podcast hôm nay.", speed: 1.0 },
+            { speaker: "Guest", text: "Rất vui được trò chuyện cùng bạn!", speed: 1.0 },
+          ],
+        }),
       },
       {
         id: "dub-video-upload",
@@ -591,8 +599,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
           "Uploads a video (MP4, MOV, MKV, WEBM, AVI, M4V, TS; up to 2 GB) and returns video_upload_id. Uploads expire after 24 hours without use.",
         descVi:
           "Tải lên video (MP4, MOV, MKV, WEBM, AVI, M4V, TS; tối đa 2 GB) và trả về video_upload_id. File tự xóa sau 24 giờ không dùng.",
-        buildSnippet: (lang, ctx) =>
-          multipartSnippet(lang, ctx, "/api/v1/dubbing/video", "file", "video.mp4", []),
+        multipart: () => ({ fileName: "video.mp4", fields: [] }),
       },
       {
         id: "dub-srt",
@@ -610,13 +617,12 @@ export const API_GROUPS: ApiGroupDoc[] = [
             descVi: "Video từ /api/v1/dubbing/video. Dùng với output_format \"mp4\".",
           },
         ],
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/dubbing/srt", {
-            default_model_id: ctx.ttsModel,
-            time_stretch: true,
-            output_format: "wav",
-            srt_text: "1\n00:00:00,000 --> 00:00:02,500\nXin chào mọi người.",
-          }),
+        json: (ctx) => ({
+          default_model_id: ctx.ttsModel,
+          time_stretch: true,
+          output_format: "wav",
+          srt_text: "1\n00:00:00,000 --> 00:00:02,500\nXin chào mọi người.",
+        }),
       },
       {
         id: "batch-tts",
@@ -626,16 +632,15 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Tạo hàng loạt & Đóng gói ZIP",
         descEn: "Synthesizes multiple items or CSV rows and bundles generated files into a downloadable archive.",
         descVi: "Tạo nhiều file âm thanh cùng lúc từ danh sách JSON/CSV và nén thành file ZIP.",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/batch", {
-            default_model_id: ctx.ttsModel,
-            output_format: "wav",
-            bundle_zip: true,
-            items: [
-              { id: "line_01", text: "Câu mở đầu.", speed: 1.0 },
-              { id: "line_02", text: "Câu kết thúc.", speed: 1.05 },
-            ],
-          }),
+        json: (ctx) => ({
+          default_model_id: ctx.ttsModel,
+          output_format: "wav",
+          bundle_zip: true,
+          items: [
+            { id: "line_01", text: "Câu mở đầu.", speed: 1.0 },
+            { id: "line_02", text: "Câu kết thúc.", speed: 1.05 },
+          ],
+        }),
       },
       {
         id: "audiobook-export",
@@ -645,13 +650,12 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Xuất sách nói theo chương (.M4B)",
         descEn: "Renders chapters and embeds chapter markers into an .m4b audiobook container.",
         descVi: "Tổng hợp từng chương và gắn mục lục chương hoàn chỉnh vào file sách nói .m4b.",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, ctx, "POST", "/api/v1/audiobook/export", {
-            title: "Voice Studio Guide",
-            author: "Studio",
-            default_model_id: ctx.ttsModel,
-            chapters: [{ title: "Chapter 1", text: "Nội dung chương một.", speed: 1.0 }],
-          }),
+        json: (ctx) => ({
+          title: "Voice Studio Guide",
+          author: "Studio",
+          default_model_id: ctx.ttsModel,
+          chapters: [{ title: "Chapter 1", text: "Nội dung chương một.", speed: 1.0 }],
+        }),
       },
     ],
   },
@@ -669,8 +673,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Kiểm tra máy chủ (Health)",
         descEn: "Lightweight liveness probe (exempt from Bearer auth).",
         descVi: "Kiểm tra nhanh trạng thái hoạt động của engine (không cần Bearer token).",
-        buildSnippet: (lang, ctx) =>
-          jsonRequestSnippet(lang, { ...ctx, includeAuthHeader: false }, "GET", "/health"),
+        noAuth: true,
       },
       {
         id: "system-status",
@@ -680,7 +683,6 @@ export const API_GROUPS: ApiGroupDoc[] = [
         titleVi: "Thông số hệ thống, RAM & Model đang bật",
         descEn: "Returns host hardware profile, memory usage, loaded model slots, and recent queue jobs.",
         descVi: "Trả về cấu hình phần cứng, RAM/VRAM, các model đang giữ nóng và tác vụ đang chạy.",
-        buildSnippet: (lang, ctx) => jsonRequestSnippet(lang, ctx, "GET", "/api/v1/system/status"),
       },
       {
         id: "events-sse",
