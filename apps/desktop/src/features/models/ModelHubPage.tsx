@@ -493,6 +493,24 @@ interface CatalogFamilySection {
   items: CatalogModelItem[];
 }
 
+function searchWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+/** Match when every word of the query appears in the model's name, id, or family. */
+function matchesCatalogSearch(item: CatalogModelItem, query: string): boolean {
+  const words = searchWords(query);
+  const haystack = searchWords(
+    [item.name, item.repo_id, item.model_family_label ?? "", ...(item.aliases ?? [])].join(" "),
+  ).join(" ");
+  return words.length > 0 && words.every((word) => haystack.includes(word));
+}
+
 function groupCatalogByFamily(
   items: CatalogModelItem[],
   otherLabel: string,
@@ -1189,7 +1207,10 @@ export function ModelHubPage() {
     .filter(
       (item) =>
         matchesTaskFilter(item.task_type, taskFilter) &&
-        matchesCatalogLanguage(item.languages, langFilter) &&
+        // The language filter is hidden while search results are shown.
+        (submittedSearch === null
+          ? matchesCatalogLanguage(item.languages, langFilter)
+          : matchesCatalogSearch(item, submittedSearch)) &&
         (sortBy !== "native" || Boolean(item.native_supported)) &&
         (sortBy !== "emotions" ||
           Boolean(item.supports_emotions || item.capabilities.includes("emotions"))),
@@ -1227,8 +1248,10 @@ export function ModelHubPage() {
       catalogByRepo.set(alias.toLowerCase(), item);
     }
   }
+  const shownCatalogItems = new Set(filteredCatalogItems);
   const searchItems = (searchQuery.data?.items ?? []).filter(
     (item) =>
+      !shownCatalogItems.has(catalogByRepo.get(item.repo_id.toLowerCase())!) &&
       (sortBy !== "native" || Boolean(item.native_supported)) &&
       (sortBy !== "emotions" ||
         Boolean(
@@ -1979,6 +2002,25 @@ export function ModelHubPage() {
                 </Button>
               </div>
 
+              {filteredCatalogItems.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-sm font-semibold text-foreground">{t("curatedPresets")}</h2>
+                  {viewMode === "grid" ? (
+                    <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {filteredCatalogItems.map(renderCatalogGridCard)}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      {filteredCatalogItems.map(renderCatalogListRow)}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {filteredCatalogItems.length > 0 && searchItems.length > 0 && (
+                <h2 className="text-sm font-semibold text-foreground">Hugging Face</h2>
+              )}
+
               {searchQuery.isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Spinner />
@@ -1999,6 +2041,7 @@ export function ModelHubPage() {
                   </Button>
                 </div>
               ) : searchItems.length === 0 ? (
+                filteredCatalogItems.length > 0 ? null : (
                 <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-separator bg-surface-secondary/20 px-4 py-10 text-center">
                   <Search className="h-6 w-6 text-muted" />
                   <div className="space-y-1">
@@ -2013,6 +2056,7 @@ export function ModelHubPage() {
                     </Button>
                   )}
                 </div>
+                )
               ) : viewMode === "grid" ? (
                 <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {searchItems.map((item) => {
