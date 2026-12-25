@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import pkg from "../../package.json";
 
 export const APP_VERSION: string = pkg.version;

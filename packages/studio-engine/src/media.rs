@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Pure-Rust WAV inspection/stitching, speech chunking, SRT/VTT formatting, and FFmpeg helpers.
 
 use std::env;

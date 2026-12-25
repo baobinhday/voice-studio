@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Shared Axum application state.
 
 use std::sync::atomic::AtomicU16;

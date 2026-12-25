@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Production, timeline mixing, music audio, SRT, e-book, and ZIP helpers.
 
 use std::collections::{HashMap, HashSet};

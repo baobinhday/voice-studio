@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Binary entrypoint for the Voice Studio Pro Max Rust Axum orchestrator (`voice-studio-engine`).
 
 use std::collections::HashSet;

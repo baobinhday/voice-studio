@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """FastAPI application entrypoint, routers, MCP mount, and lifespan manager."""
 
 from __future__ import annotations

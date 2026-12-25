@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import type { DictKey, Locale } from "../../app/i18n";
 
 export type CodeLang = "javascript" | "python" | "curl" | "rust";

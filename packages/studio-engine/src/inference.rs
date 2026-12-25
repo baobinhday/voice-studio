@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Shared TTS & STT inference pipelines reused by Native, OpenAI, and Voices endpoints.
 
 use std::fs;

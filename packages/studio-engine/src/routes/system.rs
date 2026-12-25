@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! System status, health check, job queue, storage, SSE events, and model unload routes.
 
 use std::convert::Infallible;

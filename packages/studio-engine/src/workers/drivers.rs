@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Driver manifest registry, hybrid native routing, and isolated `uv` EnvProvisioner.
 
 use std::collections::{BTreeMap, HashMap};

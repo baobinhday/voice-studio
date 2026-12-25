@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Dynamic Settings (`HF_HOME`, `HF_TOKEN`, slot mode, LAN mode) & Bearer API Key routes.
 
 use std::net::{SocketAddr, TcpListener, UdpSocket};

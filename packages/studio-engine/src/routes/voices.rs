@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Voice profile and reference sample management routes (`/api/v1/voices`).
 
 use std::collections::{HashMap, HashSet};

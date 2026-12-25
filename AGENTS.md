@@ -12,6 +12,7 @@ Record a session with the `lean-trellis-remember` skill, `/lean-trellis-remember
 For a confirmed update, follow this short order: read the existing topic; edit that file; read it back and check the new rule; run `python3 ./.trellis/scripts/add_session.py --title "..." --summary "..." --topic <actual-topic-path>`.
 <!-- TRELLIS:END -->
 
+<!-- Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE. -->
 # Voice Studio Pro Max — AGENTS.md
 
 ## 1. Overview & 3-Tier Architecture (Strict Boundaries)

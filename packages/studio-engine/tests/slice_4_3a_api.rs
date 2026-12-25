@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Integration tests for Phase 4 Slice 4.3A (Timeline, Production, Music, and Streamable HTTP `/mcp`).
 
 use std::collections::HashSet;

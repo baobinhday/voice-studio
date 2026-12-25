@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Native Rust VieNeu-TTS v3 Turbo ONNX inference engine (48 kHz, 16-VQ RVQ, MOSS codec, sea-g2p).
 
 use std::borrow::Cow;

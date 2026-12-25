@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Domain errors mapped to FastAPI-compatible JSON `{"detail": "..."}` HTTP responses.
 
 use axum::Json;

@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Engine runtime settings and persistent directory layout matching Python `app/config.py`.
 
 use std::env;

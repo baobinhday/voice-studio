@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Integration tests for Phase 4 Slice 4.2 (adapters, models, voices, TTS/STT, OpenAI `/v1/*`).
 
 use std::collections::HashSet;

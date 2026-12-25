@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! PCM16 mono WAV I/O and pure-Rust in-process WSOLA pitch-preserving time-stretch.
 
 use std::fs;

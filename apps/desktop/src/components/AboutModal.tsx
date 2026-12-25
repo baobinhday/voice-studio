@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { useEffect, useState } from "react";
 import { Button, Chip, Modal, Spinner, toast } from "@heroui/react";
 import { Bug, Coffee, ExternalLink, RefreshCw } from "lucide-react";

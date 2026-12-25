@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! JSON-RPC 2.0 wire types matching `voice_studio_sdk` schemas.
 
 use std::collections::BTreeMap;

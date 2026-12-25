@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Inference routes (`/api/v1/tts/generate`, `/api/v1/stt/transcribe*`, `/api/v1/generations`, `/api/v1/outputs/*`).
 
 use std::collections::HashSet;

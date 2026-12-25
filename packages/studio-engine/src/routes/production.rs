@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Production suite routes: multi-speaker dialogue, SRT dubbing, batch TTS, and M4B audiobooks.
 
 use std::collections::{HashMap, HashSet};

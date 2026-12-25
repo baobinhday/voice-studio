@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (`/mcp`).
 
 use std::collections::HashSet;

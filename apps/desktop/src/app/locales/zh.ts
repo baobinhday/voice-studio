@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import type { LocaleDict } from "./en";
 
 export const zhDict: LocaleDict = {

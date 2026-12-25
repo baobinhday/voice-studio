@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 export const enDict = {
   appTitle: "Voice Studio Pro Max",
   navStudio: "Text to Speech",

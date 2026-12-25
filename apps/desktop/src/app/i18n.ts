@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { create } from "zustand";
 
 import { type DictKey, enDict, type LocaleDict } from "./locales/en";

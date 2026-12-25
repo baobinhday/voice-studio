@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Installed model management and preset voice routes (`/api/v1/models`).
 
 use std::collections::HashSet;

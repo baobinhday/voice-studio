@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Integration tests for Phase 4 Slice 4.1 (`studio-engine` Rust Axum foundation).
 
 use std::collections::HashSet;

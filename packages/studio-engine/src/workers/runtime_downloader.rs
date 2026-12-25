@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! On-demand downloader for dynamic `libonnxruntime` and `libespeak-ng` (+ `espeak-ng-data`).
 
 use std::env;

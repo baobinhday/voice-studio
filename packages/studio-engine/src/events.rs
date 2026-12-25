@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Broadcast event bus powering Server-Sent Events (`/api/v1/events`).
 
 use std::convert::Infallible;

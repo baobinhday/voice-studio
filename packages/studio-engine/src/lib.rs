@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Voice Studio Pro Max Rust Axum Orchestrator (`studio-engine`).
 
 pub mod config;

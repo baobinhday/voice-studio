@@ -34,6 +34,8 @@
   </p>
 </div>
 
+> **Unofficial fork:** This is a modified version of [nasa8x/voice-studio](https://github.com/nasa8x/voice-studio) by NASA NGUYEN, based on version 1.1.1. It is not affiliated with or endorsed by the original author. It adds a browser build, Docker images, a server mode, and streaming speech output. See [`NOTICE`](./NOTICE).
+
 ---
 
 ## Why Voice Studio Pro Max?
@@ -578,6 +580,8 @@ Contributions are welcome! Whether it's a new driver adapter, UI polish, bug fix
 Copyright 2026 **NASA NGUYEN** ([github.com/nasa8x](https://github.com/nasa8x)).
 
 Licensed under the **Apache License 2.0** — see [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE) for full terms, attribution rules, and trademark restrictions regarding the **Voice Studio Pro Max** name and brand assets.
+
+This repository contains a modified version of the original work. The changes are described in [`NOTICE`](./NOTICE) and in the git history.
 
 > **Third-Party AI Models Disclaimer:** Voice Studio Pro Max is a local execution workstation and does not distribute model weights. Models downloaded by users from Hugging Face or external registries remain governed by their respective upstream licenses.
 

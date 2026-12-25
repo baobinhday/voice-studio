@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { type ReactNode } from "react";
 import { Button, Chip, ListBox, Select, Spinner } from "@heroui/react";
 import {

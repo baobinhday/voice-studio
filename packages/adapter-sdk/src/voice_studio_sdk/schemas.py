@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Pydantic schemas shared between Voice Studio Orchestrator and isolated worker adapters."""
 
 from typing import Any, Literal

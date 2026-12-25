@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! OpenAI-compatible audio endpoints (`/v1/models`, `/v1/audio/voices`, `/v1/audio/speech`, `/v1/audio/transcriptions`).
 
 use std::fs;
