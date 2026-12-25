@@ -224,14 +224,73 @@ pub fn evaluate_driver_host_status(
     (env_ready, compatible, supported_accelerators)
 }
 
+/// Check whether `git` executable is available on `PATH`.
+fn has_git_binary() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Rewrite GitHub `git+https://` dependencies into direct HTTPS `.zip` archive URLs
+/// so `uv pip install` works cleanly on Windows PCs without `git.exe`.
+pub(crate) fn rewrite_github_git_dep_to_archive(pkg: &str) -> String {
+    let trimmed = pkg.trim();
+    let (prefix, url_part) = if let Some((name, rest)) = trimmed.split_once(" @ ") {
+        (Some(name.trim()), rest.trim())
+    } else {
+        (None, trimmed)
+    };
+    let Some(without_git) = url_part.strip_prefix("git+https://github.com/") else {
+        return pkg.to_string();
+    };
+    let (path_and_ref, fragment) = match without_git.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (without_git, None),
+    };
+    let (repo_path, git_ref) = match path_and_ref.split_once('@') {
+        Some((r, rf)) if !rf.trim().is_empty() => (r, rf.trim()),
+        _ => (path_and_ref, "HEAD"),
+    };
+    let clean_repo = repo_path.trim_matches('/').strip_suffix(".git").unwrap_or(repo_path.trim_matches('/'));
+    let mut parts = clean_repo.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return pkg.to_string();
+    };
+    let mut zip_url = format!("https://github.com/{owner}/{repo}/archive/{git_ref}.zip");
+    if let Some(frag) = fragment
+        && !frag.trim().is_empty()
+    {
+        zip_url.push('#');
+        zip_url.push_str(frag.trim());
+    }
+    match prefix {
+        Some(name) => format!("{name} @ {zip_url}"),
+        None => zip_url,
+    }
+}
+
+fn is_legacy_cuda_gpu(hardware: &HardwareProfile) -> bool {
+    hardware
+        .accelerators
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("cuda"))
+        && hardware
+            .cuda_compute_cap
+            .is_some_and(|(major, _)| major < 7)
+}
+
 /// Compute the `.provisioned` marker string scoped to CUDA/ROCm wheel revisions.
 ///
-/// Non-darwin CUDA/ROCm hosts receive a `-v2` suffix so legacy venvs installed
-/// against the stale `cu124`/`rocm6.2` indices automatically re-provision with
-/// GPU-enabled PyTorch wheels; macOS and CPU-only hosts keep plain versions.
+/// Non-darwin CUDA/ROCm hosts receive a `-v2` suffix (or `cuda-sm6` on pre-Volta GPUs)
+/// so legacy venvs installed against incompatible wheel indices automatically re-provision;
+/// macOS and CPU-only hosts keep plain versions.
 #[must_use]
 pub fn env_provision_marker_value(manifest_version: &str, hardware: &HardwareProfile) -> String {
     if !hardware.os.eq_ignore_ascii_case("darwin") {
+        if is_legacy_cuda_gpu(hardware) {
+            return format!("{manifest_version}|cuda-sm6");
+        }
         if hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("cuda")) {
             return format!("{manifest_version}|cuda-v2");
         }
@@ -260,7 +319,13 @@ fn build_uv_pip_install_args(
     if !hardware.os.eq_ignore_ascii_case("darwin") {
         let has_cuda = hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("cuda"));
         let has_rocm = hardware.accelerators.iter().any(|a| a.eq_ignore_ascii_case("rocm"));
-        if has_cuda || has_rocm {
+        if has_cuda && is_legacy_cuda_gpu(hardware) {
+            // Pre-Volta GPUs (e.g. GTX 1060 sm_61) were dropped from PyTorch 2.7+ cu128 wheels.
+            install_args.push("--extra-index-url".to_string());
+            install_args.push("https://download.pytorch.org/whl/cu124".to_string());
+            install_args.push("--index-strategy".to_string());
+            install_args.push("unsafe-best-match".to_string());
+        } else if has_cuda || has_rocm {
             if use_torch_backend {
                 install_args.push("--torch-backend".to_string());
                 install_args.push("auto".to_string());
@@ -360,33 +425,52 @@ async fn run_cmd(program: &Path, args: &[String]) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Adjust driver dependency specs for platform constraints (e.g. macOS Intel PyTorch).
+/// Adjust driver dependency specs for platform constraints (macOS Intel, legacy CUDA, missing git).
 #[must_use]
 pub fn adapt_packages_for_hardware(
     packages: Vec<String>,
     hardware: &HardwareProfile,
 ) -> Vec<String> {
+    adapt_packages_for_hardware_with_git(packages, hardware, true)
+}
+
+/// Adjust driver dependency specs for platform constraints and optional missing `git` binary.
+#[must_use]
+pub fn adapt_packages_for_hardware_with_git(
+    packages: Vec<String>,
+    hardware: &HardwareProfile,
+    git_available: bool,
+) -> Vec<String> {
     let is_macos_intel = hardware.os.eq_ignore_ascii_case("darwin")
         && matches!(hardware.arch.to_ascii_lowercase().as_str(), "x86_64" | "amd64");
-    if !is_macos_intel {
-        return packages;
-    }
+    let legacy_cuda = is_legacy_cuda_gpu(hardware);
 
     let mut adapted = Vec::with_capacity(packages.len() + 1);
     let mut has_torch = false;
     let mut has_numpy = false;
     for pkg in packages {
-        let stripped = pkg.trim();
+        let rewritten = if !git_available {
+            rewrite_github_git_dep_to_archive(&pkg)
+        } else {
+            pkg
+        };
+        let stripped = rewritten.trim();
         let lowered = stripped.to_ascii_lowercase();
-        if lowered == "torch" {
+        if is_macos_intel && lowered == "torch" {
             adapted.push("torch==2.2.2".to_string());
             has_torch = true;
-        } else if lowered == "torchaudio" {
+        } else if is_macos_intel && lowered == "torchaudio" {
             adapted.push("torchaudio==2.2.2".to_string());
             has_torch = true;
-        } else if lowered == "numpy" {
+        } else if is_macos_intel && lowered == "numpy" {
             adapted.push("numpy<2".to_string());
             has_numpy = true;
+        } else if legacy_cuda && lowered == "torch" {
+            adapted.push("torch>=2.4,<2.7".to_string());
+            has_torch = true;
+        } else if legacy_cuda && lowered == "torchaudio" {
+            adapted.push("torchaudio>=2.4,<2.7".to_string());
+            has_torch = true;
         } else {
             if lowered.starts_with("torch==")
                 || lowered.starts_with("torch>=")
@@ -401,7 +485,7 @@ pub fn adapt_packages_for_hardware(
             adapted.push(stripped.to_string());
         }
     }
-    if has_torch && !has_numpy {
+    if is_macos_intel && has_torch && !has_numpy {
         adapted.push("numpy<2".to_string());
     }
     adapted
@@ -501,7 +585,7 @@ impl EnvProvisioner {
                 break;
             }
         }
-        let packages = adapt_packages_for_hardware(packages, hardware);
+        let packages = adapt_packages_for_hardware_with_git(packages, hardware, has_git_binary());
 
         let install_args =
             build_uv_pip_install_args(&python_exe, driver, hardware, settings, &packages, true);
@@ -539,6 +623,7 @@ mod tests {
             total_ram_bytes: 16 * 1024 * 1024 * 1024,
             available_ram_bytes: 8 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         }
     }
@@ -626,5 +711,56 @@ mod tests {
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu126"));
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu124"));
         assert!(legacy.windows(2).any(|w| w == ["--index-strategy", "unsafe-best-match"]));
+
+        let mut pascal = win_cuda.clone();
+        pascal.cuda_compute_cap = Some((6, 1));
+        assert_eq!(env_provision_marker_value("1.0.0", &pascal), "1.0.0|cuda-sm6");
+        let pascal_args = build_uv_pip_install_args(
+            Path::new("python.exe"),
+            &driver,
+            &pascal,
+            &cfg,
+            &pkgs,
+            true,
+        );
+        assert!(!pascal_args.iter().any(|a| a == "--torch-backend"));
+        assert!(pascal_args.iter().any(|a| a == "https://download.pytorch.org/whl/cu124"));
+        let pascal_pkgs = adapt_packages_for_hardware(
+            vec!["torch".into(), "torchaudio".into(), "soundfile".into()],
+            &pascal,
+        );
+        assert_eq!(
+            pascal_pkgs,
+            vec!["torch>=2.4,<2.7", "torchaudio>=2.4,<2.7", "soundfile"]
+        );
+    }
+
+    #[test]
+    fn rewrites_github_git_deps_to_archive_zip_when_git_missing() {
+        assert_eq!(
+            rewrite_github_git_dep_to_archive("git+https://github.com/ACE-Music/ACE-Step-1.5.git"),
+            "https://github.com/ACE-Music/ACE-Step-1.5/archive/HEAD.zip"
+        );
+        assert_eq!(
+            rewrite_github_git_dep_to_archive("libra-tts @ git+https://github.com/ekambrar100/Libra-TTS.git"),
+            "libra-tts @ https://github.com/ekambrar100/Libra-TTS/archive/HEAD.zip"
+        );
+        assert_eq!(
+            rewrite_github_git_dep_to_archive("git+https://github.com/org/repo.git@v1.2.3#subdirectory=pkg"),
+            "https://github.com/org/repo/archive/v1.2.3.zip#subdirectory=pkg"
+        );
+        assert_eq!(
+            rewrite_github_git_dep_to_archive("soundfile>=0.12"),
+            "soundfile>=0.12"
+        );
+
+        let pkgs = vec![
+            "git+https://github.com/nari-labs/dia.git".to_string(),
+            "soundfile".to_string(),
+        ];
+        assert_eq!(
+            adapt_packages_for_hardware_with_git(pkgs, &hw("windows", "x86_64"), false),
+            vec!["https://github.com/nari-labs/dia/archive/HEAD.zip", "soundfile"]
+        );
     }
 }

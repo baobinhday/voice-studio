@@ -2610,6 +2610,7 @@ mod tests {
             total_ram_bytes: 32 * 1024 * 1024 * 1024,
             available_ram_bytes: 24 * 1024 * 1024 * 1024,
             vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let compat = evaluate_compatibility(
@@ -2638,6 +2639,7 @@ mod tests {
             total_ram_bytes: 16 * 1024 * 1024 * 1024,
             available_ram_bytes: 10 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let cuda_hw = HardwareProfile {
@@ -2739,6 +2741,7 @@ mod tests {
             total_ram_bytes: 24 * 1024 * 1024 * 1024,
             available_ram_bytes: 16 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let items = get_compatible_catalog(&hw, None, false);

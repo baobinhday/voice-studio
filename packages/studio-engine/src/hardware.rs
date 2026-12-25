@@ -27,6 +27,8 @@ pub struct HardwareProfile {
     pub total_ram_bytes: u64,
     pub available_ram_bytes: u64,
     pub vram_bytes: Option<u64>,
+    #[serde(default)]
+    pub cuda_compute_cap: Option<(u32, u32)>,
     pub recommended_slot_mode: String,
 }
 
@@ -69,7 +71,9 @@ pub fn disk_space_for_path(target: &Path) -> Option<DiskSpaceSnapshot> {
     while !probe.exists() {
         probe = probe.parent()?;
     }
-    let resolved = std::fs::canonicalize(probe).unwrap_or_else(|_| probe.to_path_buf());
+    let resolved = crate::config::strip_windows_verbatim_prefix(
+        std::fs::canonicalize(probe).unwrap_or_else(|_| probe.to_path_buf()),
+    );
     let disks = Disks::new_with_refreshed_list();
 
     let mut best: Option<(usize, &sysinfo::Disk)> = None;
@@ -144,6 +148,25 @@ fn detect_nvidia_vram_bytes() -> Option<u64> {
         .filter_map(|line| line.split_whitespace().next()?.parse::<u64>().ok())
         .max()?;
     Some(max_mib * 1024 * 1024)
+}
+
+fn parse_compute_cap_output(output: &str) -> Option<(u32, u32)> {
+    output.lines().filter_map(|line| {
+        let trimmed = line.trim();
+        let (maj, min) = trimmed.split_once('.')?;
+        Some((maj.trim().parse::<u32>().ok()?, min.trim().parse::<u32>().ok()?))
+    }).min()
+}
+
+fn detect_nvidia_compute_cap() -> Option<(u32, u32)> {
+    let output = Command::new("nvidia-smi")
+        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_compute_cap_output(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn has_rocm() -> bool {
@@ -286,6 +309,7 @@ pub fn detect_hardware() -> HardwareProfile {
     let mut preferred_device = "cpu".to_string();
     let mut preferred_drivers = vec!["onnx-gguf".to_string(), "transformers".to_string()];
     let mut vram_bytes: Option<u64> = None;
+    let mut cuda_compute_cap: Option<(u32, u32)> = None;
 
     let effective_memory = if os_name == "darwin" && arch == "arm64" {
         accelerators = vec!["mlx".into(), "mps".into(), "cpu".into()];
@@ -305,6 +329,7 @@ pub fn detect_hardware() -> HardwareProfile {
     } else {
         vram_bytes = detect_nvidia_vram_bytes();
         if let Some(vram) = vram_bytes {
+            cuda_compute_cap = detect_nvidia_compute_cap();
             accelerators = vec!["cuda".into(), "cpu".into()];
             preferred_device = "cuda".into();
             preferred_drivers = vec!["transformers".into(), "onnx-gguf".into()];
@@ -335,6 +360,7 @@ pub fn detect_hardware() -> HardwareProfile {
         total_ram_bytes: mem.total_bytes,
         available_ram_bytes: mem.available_bytes,
         vram_bytes,
+        cuda_compute_cap,
         recommended_slot_mode,
     }
 }
@@ -490,5 +516,13 @@ mod tests {
         let overflow = assess_disk_space(&base, 11 * gib, 0);
         assert_eq!(overflow.level, "danger");
         assert_eq!(overflow.remaining_after_bytes, -(gib as i64));
+    }
+
+    #[test]
+    fn parse_compute_cap_output_parses_single_and_multi_gpu() {
+        assert_eq!(super::parse_compute_cap_output("6.1\n"), Some((6, 1)));
+        assert_eq!(super::parse_compute_cap_output("8.9\n6.1\n"), Some((6, 1)));
+        assert_eq!(super::parse_compute_cap_output("N/A\n"), None);
+        assert_eq!(super::parse_compute_cap_output(""), None);
     }
 }

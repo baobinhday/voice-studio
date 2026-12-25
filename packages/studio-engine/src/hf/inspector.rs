@@ -735,10 +735,21 @@ pub async fn inspect_repo(
         if let Some(tok) = clean_token {
             req = req.bearer_auth(tok);
         }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("HF inspect request failed: {e}")))?;
+        let res = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt < backoff_ms.len() {
+                    let wait = Duration::from_millis(backoff_ms[attempt]);
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                return Err(AppError::Internal(format!(
+                    "Unable to reach Hugging Face ({base}) after {} attempts. Check your internet connection, firewall, or proxy settings. Details: {e}",
+                    attempt + 1
+                )));
+            }
+        };
         if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             if attempt < backoff_ms.len() {
                 let wait = parse_retry_after_secs(res.headers())
@@ -1212,6 +1223,7 @@ mod tests {
             total_ram_bytes: 16 * 1024 * 1024 * 1024,
             available_ram_bytes: 10 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let files = vec![
@@ -1237,6 +1249,7 @@ mod tests {
             total_ram_bytes: 32 * 1024 * 1024 * 1024,
             available_ram_bytes: 24 * 1024 * 1024 * 1024,
             vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
 
@@ -1322,6 +1335,7 @@ mod tests {
             total_ram_bytes: 16 * 1024 * 1024 * 1024,
             available_ram_bytes: 12 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let empty_cfg = serde_json::json!({});
@@ -1380,6 +1394,7 @@ mod tests {
             total_ram_bytes: 16 * 1024 * 1024 * 1024,
             available_ram_bytes: 12 * 1024 * 1024 * 1024,
             vram_bytes: None,
+            cuda_compute_cap: None,
             recommended_slot_mode: "dual".to_string(),
         };
         let (d_pocket_mlx, _) = super::select_driver(

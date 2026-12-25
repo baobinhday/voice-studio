@@ -503,17 +503,62 @@ struct PickedMediaFile {
     size: u64,
 }
 
+const WIN_RESERVED_FILENAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 fn sanitize_download_filename(raw: &str) -> String {
     let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
     let cleaned: String = base
         .chars()
-        .filter(|&c| !c.is_control() && c != '/' && c != '\\')
+        .filter(|&c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
-    let cleaned = cleaned.trim_matches('.').trim();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
     if cleaned.is_empty() {
-        "voice-studio-audio.wav".to_string()
+        return "voice-studio-audio.wav".to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or(cleaned).trim();
+    if WIN_RESERVED_FILENAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
+        format!("_{cleaned}")
     } else {
         cleaned.to_string()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_dialog_stdout_path(stdout: &[u8]) -> Option<std::path::PathBuf> {
+    let raw = String::from_utf8_lossy(stdout);
+    let cleaned = raw.trim_start_matches('\u{feff}');
+    let chosen = cleaned
+        .lines()
+        .map(|line| line.trim().trim_start_matches('\u{feff}').trim())
+        .filter(|line| !line.is_empty())
+        .next_back()?;
+    Some(desktop_prefs::strip_windows_verbatim_prefix(
+        std::path::PathBuf::from(chosen),
+    ))
+}
+
+fn sanitize_save_dest_path(dest: std::path::PathBuf) -> std::path::PathBuf {
+    let clean = desktop_prefs::strip_windows_verbatim_prefix(dest);
+    let Some(file_name) = clean.file_name().and_then(|n| n.to_str()) else {
+        return clean;
+    };
+    let safe_name = sanitize_download_filename(file_name);
+    match clean.parent() {
+        Some(parent) => parent.join(safe_name),
+        None => std::path::PathBuf::from(safe_name),
     }
 }
 
@@ -831,11 +876,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if chosen.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(std::path::PathBuf::from(chosen)));
+        return Ok(parse_dialog_stdout_path(&out.stdout));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -908,11 +949,19 @@ async fn save_file_from_url(
         .await
         .map_err(|err| format!("failed to read download body: {err}"))?;
 
+    let dest = sanitize_save_dest_path(dest);
     let dest_str = dest.to_string_lossy().to_string();
-    tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| format!("failed to write file: {err}"))?;
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, &bytes)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| format!("failed to write file: {err}"))?;
 
     Ok(SaveFileResult {
         saved: true,
@@ -959,11 +1008,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if chosen.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(std::path::PathBuf::from(chosen)));
+        return Ok(parse_dialog_stdout_path(&out.stdout));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1245,11 +1290,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if chosen.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(std::path::PathBuf::from(chosen)));
+        return Ok(parse_dialog_stdout_path(&out.stdout));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1320,11 +1361,19 @@ async fn save_text_file(content: String, filename: String) -> Result<SaveFileRes
         });
     };
 
+    let dest = sanitize_save_dest_path(dest);
     let dest_str = dest.to_string_lossy().to_string();
-    tokio::task::spawn_blocking(move || std::fs::write(&dest, content.as_bytes()))
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| format!("failed to write file: {err}"))?;
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, content.as_bytes())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| format!("failed to write file: {err}"))?;
 
     Ok(SaveFileResult {
         saved: true,
@@ -1682,8 +1731,8 @@ mod tests {
 
     use super::{
         deduplicate_batch_filename, extract_zip_bytes_to_folder, is_loopback_http_url,
-        is_safe_engine_path, is_safe_external_url, paths_overlap_check, relocate_data_dir_files,
-        sanitize_download_filename,
+        is_safe_engine_path, is_safe_external_url, parse_dialog_stdout_path, paths_overlap_check,
+        relocate_data_dir_files, sanitize_download_filename, sanitize_save_dest_path,
     };
 
     #[test]
@@ -1718,6 +1767,33 @@ mod tests {
         assert_eq!(sanitize_download_filename("../../etc/clip.wav"), "clip.wav");
         assert_eq!(sanitize_download_filename("   "), "voice-studio-audio.wav");
         assert_eq!(sanitize_download_filename("my-voice.mp3"), "my-voice.mp3");
+        assert_eq!(
+            sanitize_download_filename("00:01:23_clip?.wav"),
+            "00_01_23_clip_.wav"
+        );
+        assert_eq!(
+            sanitize_download_filename("a<b>c:\"d|e*f.wav.  "),
+            "a_b_c__d_e_f.wav"
+        );
+        assert_eq!(sanitize_download_filename("CON.wav"), "_CON.wav");
+        assert_eq!(sanitize_download_filename("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_download_filename("com1"), "_com1");
+    }
+
+    #[test]
+    fn parses_dialog_stdout_with_bom_and_banner_lines() {
+        let raw = "\u{feff}Profile loaded\r\n\r\n\\\\?\\D:\\Audio\\out.wav\r\n".as_bytes();
+        assert_eq!(
+            parse_dialog_stdout_path(raw),
+            Some(std::path::PathBuf::from(r"D:\Audio\out.wav"))
+        );
+        assert_eq!(parse_dialog_stdout_path(b"   \r\n\t "), None);
+
+        let sanitized = sanitize_save_dest_path(std::path::PathBuf::from("/tmp/00:01:23?.wav"));
+        assert_eq!(
+            sanitized.file_name().and_then(|n| n.to_str()),
+            Some("00_01_23_.wav")
+        );
     }
 
     #[test]
