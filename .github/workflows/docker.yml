@@ -8,7 +8,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  # A tag belongs to a commit, not a branch: publish only commits that dev contains.
+  branch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: check
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ] || git merge-base --is-ancestor HEAD origin/dev; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$GITHUB_REF_NAME is not on dev, so no images are published."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   image:
+    needs: branch
+    if: needs.branch.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:

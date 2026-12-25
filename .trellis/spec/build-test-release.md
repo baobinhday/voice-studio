@@ -34,7 +34,7 @@ npm run dev:desktop
 ## Phát hành
 
 - Push tag `vX.Y.Z` chạy `release.yml`, tạo **draft** release: macOS arm64 và x64 (`.dmg`), Windows (NSIS), Linux (AppImage, deb). Bản build chưa ký.
-- Cùng tag đó chạy `docker.yml`, đẩy `ghcr.io/<chủ repo>/voice-studio-{engine,web}` (`linux/amd64`) với tag `X.Y.Z`, `X.Y`, `latest`; prerelease chỉ có tag phiên bản. Chạy tay thì chỉ build thử. Image được đẩy ngay, không chờ release nháp được công bố.
+- Cùng tag đó chạy `docker.yml`. Chỉ khi commit được tag đã nằm trong `dev` thì nó mới đẩy `ghcr.io/<chủ repo>/voice-studio-{engine,web}` (`linux/amd64`) với tag `X.Y.Z`, `X.Y`, `latest`; prerelease chỉ có tag phiên bản. Chạy tay thì chỉ build thử. Image được đẩy ngay, không chờ release nháp được công bố.
 - Image build cho CPU có AVX2. Giữ các biến `GGML_*` trong `packages/studio-engine/Dockerfile`: mặc định whisper.cpp biên dịch theo CPU của runner và sẽ chết trên máy khác.
 - `docker-compose.yml` trỏ cố định tới `ghcr.io/baobinhday`; đổi chủ repo thì sửa file này.
 - Build local: `npm run build:release`. `scripts/prepare-bundle.mjs` gom engine, 3 worker, MCP bridge, `uv`, `ffmpeg`, `ffprobe`, driver và SDK.
