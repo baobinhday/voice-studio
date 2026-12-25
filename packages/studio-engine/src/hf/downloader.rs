@@ -477,6 +477,49 @@ fn try_reuse_from_previous_snapshot(
     link_or_copy_file(&prev_path, dst).is_ok()
 }
 
+fn replace_file_atomically(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "windows")]
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            let _ = fs::remove_file(dst);
+            fs::rename(src, dst)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn emit_download_failed(
+    event_bus: &EventBus,
+    repo_id: &str,
+    revision_sha: &str,
+    error: &str,
+    bundle_meta: Option<&Value>,
+) {
+    let mut payload = json!({
+        "repo_id": repo_id,
+        "revision_sha": revision_sha,
+        "status": "failed",
+        "progress": 0.0,
+        "error": error,
+    });
+    if let (Some(obj), Some(Value::Object(meta))) = (payload.as_object_mut(), bundle_meta) {
+        for (k, v) in meta {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    event_bus.publish("download.progress", payload);
+}
+
 /// Download repository snapshot files into `<hf_home>/hub/models--<owner>--<repo>/snapshots/<sha>/`.
 #[allow(clippy::too_many_arguments)]
 pub async fn download_repo_snapshot(
@@ -583,22 +626,32 @@ pub async fn download_repo_snapshot(
         }
 
         let incomplete = PathBuf::from(format!("{}.incomplete", target.display()));
-        let existing_len = incomplete.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut effective_existing_len = incomplete.metadata().map(|m| m.len()).unwrap_or(0);
         let url = format!(
             "{base}/{}/resolve/{}/{}",
             inspect.repo_id, inspect.revision_sha, sib.rfilename
         );
-        let mut req = client.get(&url);
-        if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.bearer_auth(tok);
-        }
-        if existing_len > 0 {
-            req = req.header(RANGE, format!("bytes={existing_len}-"));
-        }
-        let resp = req
+        let build_req = |range_start: u64| {
+            let mut r = client.get(&url);
+            if let Some(tok) = hf_token.map(str::trim).filter(|s| !s.is_empty()) {
+                r = r.bearer_auth(tok);
+            }
+            if range_start > 0 {
+                r = r.header(RANGE, format!("bytes={range_start}-"));
+            }
+            r
+        };
+        let mut resp = build_req(effective_existing_len)
             .send()
             .await
             .map_err(|e| AppError::Internal(format!("Download failed for {}: {e}", sib.rfilename)))?;
+        if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && effective_existing_len > 0 {
+            let _ = fs::remove_file(&incomplete);
+            effective_existing_len = 0;
+            resp = build_req(0).send().await.map_err(|e| {
+                AppError::Internal(format!("Download retry failed for {}: {e}", sib.rfilename))
+            })?;
+        }
         let status = resp.status();
         if !status.is_success() {
             return Err(AppError::Internal(format!(
@@ -607,8 +660,9 @@ pub async fn download_repo_snapshot(
             )));
         }
 
-        let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0 {
-            downloaded_total = downloaded_total.saturating_add(existing_len);
+        let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT && effective_existing_len > 0
+        {
+            downloaded_total = downloaded_total.saturating_add(effective_existing_len);
             fs::OpenOptions::new().append(true).open(&incomplete)?
         } else {
             File::create(&incomplete)?
@@ -646,7 +700,7 @@ pub async fn download_repo_snapshot(
         }
         file.flush()?;
         drop(file);
-        fs::rename(&incomplete, &target)?;
+        replace_file_atomically(&incomplete, &target)?;
     }
 
     fs::write(refs_dir.join("main"), &inspect.revision_sha)?;
@@ -894,7 +948,14 @@ pub async fn install_hf_model_job(
                 if let Some(reason) = cancel_reason {
                     return Err(format!("Download {reason}"));
                 }
-                let (snap_dir, size_bytes) = outcome.map_err(|e| e.to_string())?;
+                let (snap_dir, size_bytes) = match outcome {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        emit_download_failed(&bus, &inspect.repo_id, &inspect.revision_sha, &msg, None);
+                        return Err(msg);
+                    }
+                };
                 let file_hashes = build_file_hashes_map(&inspect.siblings, &allow_patterns);
                 let meta_json = json!({
                     "pipeline_tag": inspect.pipeline_tag,
@@ -904,7 +965,7 @@ pub async fn install_hf_model_job(
                     "last_modified": inspect.last_modified,
                 })
                 .to_string();
-                let saved = db
+                let saved = match db
                     .upsert_model(NewModel {
                         hf_repo_id: &inspect.repo_id,
                         revision_sha: &inspect.revision_sha,
@@ -921,7 +982,14 @@ pub async fn install_hf_model_job(
                         metadata_json: &meta_json,
                     })
                     .await
-                    .map_err(|e| e.to_string())?;
+                {
+                    Ok(m) => m,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        emit_download_failed(&bus, &inspect.repo_id, &inspect.revision_sha, &msg, None);
+                        return Err(msg);
+                    }
+                };
 
                 provision_model_runtime_after_download(
                     &inspect.repo_id,
@@ -1055,7 +1123,7 @@ pub async fn install_bundle_job(
                             "bundle_step": idx + 1,
                             "bundle_total": total,
                         });
-                        let (snap_dir, size_bytes) = download_repo_snapshot(
+                        let (snap_dir, size_bytes) = match download_repo_snapshot(
                             &http_client,
                             &endpoint,
                             &inspect,
@@ -1068,7 +1136,22 @@ pub async fn install_bundle_job(
                             None,
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        {
+                            Ok(v) => v,
+                            Err(err) => {
+                                let msg = err.to_string();
+                                if dl_reg.cancel_reason(&inspect.repo_id).await.is_none() {
+                                    emit_download_failed(
+                                        &bus,
+                                        &inspect.repo_id,
+                                        &inspect.revision_sha,
+                                        &msg,
+                                        Some(&bmeta),
+                                    );
+                                }
+                                return Err(msg);
+                            }
+                        };
                         let file_hashes = build_file_hashes_map(&inspect.siblings, &allow_patterns);
                         let meta_json = json!({
                             "pipeline_tag": inspect.pipeline_tag,
@@ -1583,7 +1666,20 @@ pub async fn update_installed_model_job(
                 if let Some(reason) = cancel_reason {
                     return Err(format!("Update {reason}"));
                 }
-                let (snap_dir, size_bytes) = outcome.map_err(|e| e.to_string())?;
+                let (snap_dir, size_bytes) = match outcome {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        emit_download_failed(
+                            &st.event_bus,
+                            &repo_for_job,
+                            &inspect.revision_sha,
+                            &msg,
+                            None,
+                        );
+                        return Err(msg);
+                    }
+                };
 
                 let was_loaded = st
                     .pool
@@ -1949,5 +2045,17 @@ mod tests {
             &next_dir.join("config.json"),
         ));
         assert!(!next_dir.join("config.json").exists());
+    }
+
+    #[test]
+    fn replace_file_atomically_overwrites_existing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("file.incomplete");
+        let dst = dir.path().join("file.onnx");
+        fs::write(&dst, b"old-content").unwrap();
+        fs::write(&src, b"new-content").unwrap();
+        replace_file_atomically(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"new-content");
     }
 }

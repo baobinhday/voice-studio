@@ -31,6 +31,7 @@ import {
   HardDrive,
   LayoutGrid,
   List,
+  Lock,
   Pause,
   Play,
   Plug,
@@ -46,6 +47,7 @@ import {
 } from "lucide-react";
 
 import { type Locale, useT } from "../../app/i18n";
+import { useNavStore } from "../../app/nav";
 import { BundleInstallModal } from "../../components/BundleInstallModal";
 import {
   MemoryGuardConfirmModal,
@@ -607,6 +609,26 @@ function NativeBadge() {
   );
 }
 
+function GatedTokenBadge({ gatedRepoId }: { gatedRepoId?: string | null }) {
+  const { t } = useT();
+  return (
+    <Tooltip delay={150}>
+      <Chip size="sm" variant="soft" color="warning" className="shrink-0 gap-1">
+        <Lock className="h-3 w-3" />
+        {t("catalogHfTokenBadge")}
+      </Chip>
+      <Tooltip.Content placement="top">
+        <p>
+          {t("installModalGatedMissingTokenDesc").replace(
+            "{repo}",
+            gatedRepoId || "Hugging Face",
+          )}
+        </p>
+      </Tooltip.Content>
+    </Tooltip>
+  );
+}
+
 function CompatDot({
   tier,
   reasonCode,
@@ -727,6 +749,7 @@ export function ModelHubPage() {
   const [driverChoice, setDriverChoice] = useState("");
   const [remoteApproved, setRemoteApproved] = useState(false);
   const [diskRiskApproved, setDiskRiskApproved] = useState(false);
+  const [gatedApproved, setGatedApproved] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [activatingId, setActivatingId] = useState<string | null>(null);
@@ -814,6 +837,7 @@ export function ModelHubPage() {
       setDriverChoice(res.recommended_driver);
       setRemoteApproved(false);
       setDiskRiskApproved(false);
+      setGatedApproved(false);
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
@@ -1136,6 +1160,7 @@ export function ModelHubPage() {
     setDriverChoice("");
     setRemoteApproved(false);
     setDiskRiskApproved(false);
+    setGatedApproved(false);
     setAdvancedOpen(false);
     inspectMutation.mutate(target.repoId);
   }
@@ -1145,6 +1170,7 @@ export function ModelHubPage() {
     setInspected(null);
     setRemoteApproved(false);
     setDiskRiskApproved(false);
+    setGatedApproved(false);
     setAdvancedOpen(false);
   }
 
@@ -1383,6 +1409,7 @@ export function ModelHubPage() {
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {item.native_supported && <NativeBadge />}
+              {item.requires_hf_token && <GatedTokenBadge gatedRepoId={item.gated_repo_id} />}
               {showWarnTier && (
                 <Chip
                   size="sm"
@@ -1495,6 +1522,7 @@ export function ModelHubPage() {
               )}
             </div>
             {item.native_supported && <NativeBadge />}
+            {item.requires_hf_token && <GatedTokenBadge gatedRepoId={item.gated_repo_id} />}
             {showWarnTier && (
               <Chip
                 size="sm"
@@ -1608,6 +1636,11 @@ export function ModelHubPage() {
   const installBlockedByCompat = inspected?.compatibility?.tier === "incompatible";
   const installBlockedByDisk =
     installDiskAssessment?.level === "danger" && !diskRiskApproved;
+  const installBlockedByGated = Boolean(
+    inspected?.gated_requirement &&
+      !inspected.gated_requirement.token_configured &&
+      !gatedApproved,
+  );
 
   return (
     <div className="mx-auto max-w-6xl pb-6">
@@ -2904,6 +2937,79 @@ export function ModelHubPage() {
                     </Alert>
                   )}
 
+                  {/* Gated Hugging Face Repository Warning */}
+                  {inspected.gated_requirement && (
+                    <Alert
+                      status={inspected.gated_requirement.token_configured ? "warning" : "danger"}
+                    >
+                      <Alert.Indicator />
+                      <Alert.Content className="space-y-2">
+                        <Alert.Title className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Lock className="h-4 w-4" />
+                          {t("installModalGatedTitle")}
+                        </Alert.Title>
+                        <Alert.Description className="text-xs">
+                          {(inspected.gated_requirement.token_configured
+                            ? t("installModalGatedTokenReadyDesc")
+                            : t("installModalGatedMissingTokenDesc")
+                          ).replace("{repo}", inspected.gated_requirement.gated_repo_id)}{" "}
+                          <button
+                            type="button"
+                            className="underline underline-offset-2 hover:text-foreground"
+                            onClick={() =>
+                              void openExternalUrl(inspected.gated_requirement!.gated_repo_url)
+                            }
+                          >
+                            {inspected.gated_requirement.gated_repo_id}
+                          </button>
+                        </Alert.Description>
+                        {!inspected.gated_requirement.token_configured && (
+                          <div className="space-y-2 pt-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {inspected.gated_requirement.recommended_ungated_repo_id && (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  onPress={() =>
+                                    openInstallModal({
+                                      repoId:
+                                        inspected.gated_requirement!.recommended_ungated_repo_id!,
+                                    })
+                                  }
+                                >
+                                  {t("installModalGatedSwitchUngated").replace(
+                                    "{name}",
+                                    shortRepoName(
+                                      inspected.gated_requirement.recommended_ungated_repo_id,
+                                    ),
+                                  )}
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onPress={() => {
+                                  closeInstallModal();
+                                  useNavStore.getState().setActiveTab("settings");
+                                }}
+                              >
+                                {t("installModalGatedOpenSettings")}
+                              </Button>
+                            </div>
+                            <Checkbox isSelected={gatedApproved} onChange={setGatedApproved}>
+                              <Checkbox.Content>
+                                <Checkbox.Control>
+                                  <Checkbox.Indicator />
+                                </Checkbox.Control>
+                                {t("installModalGatedAck")}
+                              </Checkbox.Content>
+                            </Checkbox>
+                          </div>
+                        )}
+                      </Alert.Content>
+                    </Alert>
+                  )}
+
                   {/* Security Assessment */}
                   {inspected.security.requires_trust_remote_code ? (
                     <Alert status="danger">
@@ -3017,7 +3123,8 @@ export function ModelHubPage() {
                   inspectMutation.isPending ||
                   installBlockedBySecurity ||
                   installBlockedByCompat ||
-                  installBlockedByDisk
+                  installBlockedByDisk ||
+                  installBlockedByGated
                 }
                 isPending={installMutation.isPending}
                 onPress={() => installMutation.mutate()}

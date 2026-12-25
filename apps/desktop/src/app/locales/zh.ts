@@ -1036,4 +1036,14 @@ export const zhDict: LocaleDict = {
   trayDictationStop: "停止",
   trayOpenStudio: "打开 Studio",
   trayQuit: "退出",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "需要 Hugging Face Token",
+  installModalGatedMissingTokenDesc:
+    "此模型需先在 Hugging Face 同意 {repo} 的访问条款，并在 设置 -> 存储 中添加 HF Token 后才能加载。",
+  installModalGatedTokenReadyDesc:
+    "此模型依赖受限仓库 {repo}，请确保你的 Hugging Face 账号已同意其访问条款。",
+  installModalGatedOpenSettings: "打开设置",
+  installModalGatedSwitchUngated: "改用 {name}（无需 Token）",
+  installModalGatedAck: "我了解此模型需要 Hugging Face Token 并需同意条款",
 };

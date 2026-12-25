@@ -1053,6 +1053,16 @@ export const enDict = {
   trayDictationStop: "Stop",
   trayOpenStudio: "Open Studio",
   trayQuit: "Quit",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Hugging Face Token Required",
+  installModalGatedMissingTokenDesc:
+    "This model requires accepting access terms on Hugging Face for {repo} and adding your Hugging Face Token in Settings -> Storage before loading.",
+  installModalGatedTokenReadyDesc:
+    "This model depends on gated repository {repo}. Make sure your Hugging Face account has accepted its access terms.",
+  installModalGatedOpenSettings: "Open Settings",
+  installModalGatedSwitchUngated: "Use {name} (No Token)",
+  installModalGatedAck: "I understand this model requires a Hugging Face Token and accepted terms",
 } as const;
 
 export type DictKey = keyof typeof enDict;

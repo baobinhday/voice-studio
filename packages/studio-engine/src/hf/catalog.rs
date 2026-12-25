@@ -2089,6 +2089,22 @@ pub fn resolve_model_family(repo_id: &str, driver_id: &str) -> (&'static str, &'
     }
 }
 
+/// Return `(gated_repo_id, recommended_ungated_repo_id)` for catalog models requiring an HF token.
+#[must_use]
+pub fn catalog_gated_requirement(repo_id: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match repo_id.trim().to_ascii_lowercase().as_str() {
+        "pnnbao-ump/vieneu-tts" | "pnnbao-ump/vieneu-tts-0.3b-q4-gguf" => Some((
+            "neuphonic/neucodec-onnx-decoder-int8",
+            Some("pnnbao-ump/VieNeu-TTS-v3-Turbo"),
+        )),
+        "g-group-ai-lab/g-omnivoice" => Some((
+            "g-group-ai-lab/g-omnivoice",
+            Some("splendor1811/omnivoice-vietnamese"),
+        )),
+        _ => None,
+    }
+}
+
 /// Return `true` when a model supports inline emotion/sound tags or Emotion & Tone presets.
 #[must_use]
 pub fn catalog_entry_supports_emotions(repo_id: &str, driver_id: &str, task_type: &str) -> bool {
@@ -2152,6 +2168,7 @@ pub fn get_compatible_catalog(
         );
         let (model_family, model_family_label) =
             resolve_model_family(entry.repo_id, entry.recommended_driver);
+        let gated_req = catalog_gated_requirement(entry.repo_id);
         let mut capabilities: Vec<&str> = entry.capabilities.to_vec();
         if supports_emotions && !capabilities.contains(&"emotions") {
             capabilities.push("emotions");
@@ -2181,6 +2198,9 @@ pub fn get_compatible_catalog(
                 "native_supported": native_supported,
                 "native_runtime": native_runtime,
                 "supports_emotions": supports_emotions,
+                "requires_hf_token": gated_req.is_some(),
+                "gated_repo_id": gated_req.map(|g| g.0),
+                "recommended_ungated_repo_id": gated_req.and_then(|g| g.1),
                 "model_family": model_family,
                 "model_family_label": model_family_label,
                 "github_url": entry.github_url,
@@ -2852,5 +2872,32 @@ mod tests {
             resolve_model_family("microsoft/VibeVoice-ASR-HF", "vibevoice-asr").0,
             "vibevoice"
         );
+    }
+
+    #[test]
+    fn catalog_gated_requirement_identifies_legacy_vieneu_and_g_omnivoice() {
+        use super::catalog_gated_requirement;
+        assert_eq!(
+            catalog_gated_requirement("pnnbao-ump/VieNeu-TTS"),
+            Some((
+                "neuphonic/neucodec-onnx-decoder-int8",
+                Some("pnnbao-ump/VieNeu-TTS-v3-Turbo"),
+            ))
+        );
+        assert_eq!(
+            catalog_gated_requirement("pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf"),
+            Some((
+                "neuphonic/neucodec-onnx-decoder-int8",
+                Some("pnnbao-ump/VieNeu-TTS-v3-Turbo"),
+            ))
+        );
+        assert_eq!(
+            catalog_gated_requirement("g-group-ai-lab/g-omnivoice"),
+            Some((
+                "g-group-ai-lab/g-omnivoice",
+                Some("splendor1811/omnivoice-vietnamese"),
+            ))
+        );
+        assert_eq!(catalog_gated_requirement("pnnbao-ump/VieNeu-TTS-v3-Turbo"), None);
     }
 }

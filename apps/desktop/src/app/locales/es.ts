@@ -1051,4 +1051,14 @@ export const esDict: LocaleDict = {
   trayDictationStop: "Detener",
   trayOpenStudio: "Abrir Studio",
   trayQuit: "Salir",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Se requiere token de Hugging Face",
+  installModalGatedMissingTokenDesc:
+    "Este modelo requiere aceptar los términos de {repo} en Hugging Face y agregar tu token en Ajustes -> Almacenamiento antes de cargarlo.",
+  installModalGatedTokenReadyDesc:
+    "Este modelo depende del repositorio restringido {repo}. Asegúrate de haber aceptado sus términos.",
+  installModalGatedOpenSettings: "Abrir Ajustes",
+  installModalGatedSwitchUngated: "Usar {name} (Sin token)",
+  installModalGatedAck: "Entiendo que este modelo requiere token de Hugging Face y aceptar términos",
 };

@@ -1051,4 +1051,14 @@ export const frDict: LocaleDict = {
   trayDictationStop: "Arrêter",
   trayOpenStudio: "Ouvrir Studio",
   trayQuit: "Quitter",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Jeton Hugging Face requis",
+  installModalGatedMissingTokenDesc:
+    "Ce modèle nécessite d'accepter les conditions de {repo} sur Hugging Face et d'ajouter votre jeton dans Paramètres -> Stockage.",
+  installModalGatedTokenReadyDesc:
+    "Ce modèle dépend du dépôt restreint {repo}. Vérifiez que votre compte a accepté ses conditions.",
+  installModalGatedOpenSettings: "Ouvrir Paramètres",
+  installModalGatedSwitchUngated: "Utiliser {name} (Sans jeton)",
+  installModalGatedAck: "Je comprends que ce modèle nécessite un jeton Hugging Face et l'acceptation des conditions",
 };

@@ -134,6 +134,9 @@ export interface CatalogModelItem {
   featured: boolean;
   native_supported?: boolean;
   native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  requires_hf_token?: boolean;
+  gated_repo_id?: string | null;
+  recommended_ungated_repo_id?: string | null;
   github_url?: string | null;
   compatibility: ModelCompatibility;
   installed: boolean;
@@ -230,6 +233,12 @@ export interface HFInspectResult {
   };
   compatibility?: ModelCompatibility;
   disk_space?: DiskSpaceAssessment | null;
+  gated_requirement?: {
+    gated_repo_id: string;
+    gated_repo_url: string;
+    token_configured: boolean;
+    recommended_ungated_repo_id?: string | null;
+  } | null;
   driver_venv_bytes_map?: Record<string, number>;
   tags: string[];
 }

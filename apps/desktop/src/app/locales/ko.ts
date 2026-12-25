@@ -1038,4 +1038,14 @@ export const koDict: LocaleDict = {
   trayDictationStop: "중지",
   trayOpenStudio: "Studio 열기",
   trayQuit: "종료",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Hugging Face Token 필요",
+  installModalGatedMissingTokenDesc:
+    "이 모델은 {repo} 약관 동의와 설정 -> 저장소의 HF Token 등록이 필요합니다.",
+  installModalGatedTokenReadyDesc:
+    "이 모델은 제한된 저장소 {repo}에 의존합니다. 계정이 약관에 동의했는지 확인하세요.",
+  installModalGatedOpenSettings: "설정 열기",
+  installModalGatedSwitchUngated: "{name} 사용 (토큰 불필요)",
+  installModalGatedAck: "이 모델에 HF Token과 약관 동의가 필요함을 이해했습니다",
 };

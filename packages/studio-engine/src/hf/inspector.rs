@@ -11,8 +11,8 @@ use tokio::sync::RwLock;
 use crate::error::AppError;
 use crate::hardware::HardwareProfile;
 use crate::hf::catalog::{
-    MIB, ModelCompatibility, estimate_ram_from_metadata, evaluate_compatibility,
-    resolve_catalog_allow_patterns,
+    MIB, ModelCompatibility, catalog_gated_requirement, estimate_ram_from_metadata,
+    evaluate_compatibility, resolve_catalog_allow_patterns,
 };
 use crate::hf::downloader::is_allowed_file;
 
@@ -224,6 +224,10 @@ pub struct HFInspectResult {
     pub files_count: usize,
     pub security: HFSecurityReport,
     pub compatibility: Option<ModelCompatibility>,
+    #[serde(default)]
+    pub gated_repo_id: Option<String>,
+    #[serde(default)]
+    pub recommended_ungated_repo_id: Option<String>,
     pub tags: Vec<String>,
     #[serde(skip_serializing)]
     pub siblings: Vec<HFSibling>,
@@ -880,6 +884,23 @@ pub async fn inspect_repo(
         &[],
     );
     let cloning = curated_recipe(&repo_id).is_some_and(|(_, _, c)| c);
+    let hf_api_gated = match info.get("gated") {
+        Some(Value::Bool(true)) => true,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("false")
+        }
+        _ => false,
+    };
+    let catalog_gated =
+        catalog_gated_requirement(&resolved_id).or_else(|| catalog_gated_requirement(&repo_id));
+    let (gated_repo_id, recommended_ungated_repo_id) = if let Some((g_repo, alt)) = catalog_gated {
+        (Some(g_repo.to_string()), alt.map(str::to_string))
+    } else if hf_api_gated {
+        (Some(resolved_id.clone()), None)
+    } else {
+        (None, None)
+    };
 
     let result = HFInspectResult {
         repo_id: resolved_id,
@@ -898,6 +919,8 @@ pub async fn inspect_repo(
         files_count: filenames.len(),
         security,
         compatibility: Some(compatibility),
+        gated_repo_id,
+        recommended_ungated_repo_id,
         tags: tags.into_iter().take(15).collect(),
         siblings,
     };

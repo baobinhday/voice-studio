@@ -1068,4 +1068,14 @@ export const viDict: LocaleDict = {
   trayDictationStop: "Dừng",
   trayOpenStudio: "Mở Studio",
   trayQuit: "Thoát",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Cần Hugging Face Token",
+  installModalGatedMissingTokenDesc:
+    "Model này yêu cầu chấp nhận điều khoản truy cập trên Hugging Face cho {repo} và thêm HF Token trong Cài đặt -> Lưu trữ trước khi nạp.",
+  installModalGatedTokenReadyDesc:
+    "Model này phụ thuộc vào repo gated {repo}. Hãy chắc chắn tài khoản Hugging Face của bạn đã chấp nhận điều khoản.",
+  installModalGatedOpenSettings: "Mở Cài đặt",
+  installModalGatedSwitchUngated: "Dùng {name} (Không cần Token)",
+  installModalGatedAck: "Tôi hiểu model này cần Hugging Face Token và đã accept điều khoản",
 };

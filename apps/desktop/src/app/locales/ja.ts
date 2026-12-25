@@ -1038,4 +1038,14 @@ export const jaDict: LocaleDict = {
   trayDictationStop: "停止",
   trayOpenStudio: "Studio を開く",
   trayQuit: "終了",
+
+  catalogHfTokenBadge: "HF Token",
+  installModalGatedTitle: "Hugging Face Token が必要です",
+  installModalGatedMissingTokenDesc:
+    "このモデルは {repo} の利用規約への同意と、設定 -> ストレージ への HF Token 登録が必要です。",
+  installModalGatedTokenReadyDesc:
+    "このモデルは制限付きリポジトリ {repo} に依存します。アカウントで規約に同意済みか確認してください。",
+  installModalGatedOpenSettings: "設定を開く",
+  installModalGatedSwitchUngated: "{name} を使用（Token 不要）",
+  installModalGatedAck: "このモデルには HF Token と規約同意が必要なことを理解しました",
 };
