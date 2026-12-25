@@ -1,18 +1,17 @@
 import { type ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Popover, Tooltip } from "@heroui/react";
+import { Button, Chip, Popover, Tooltip, toast } from "@heroui/react";
 import {
   AudioWaveform,
   BookOpen,
   Box,
   Captions,
   Film,
-  Languages,
+  Gauge,
+  Leaf,
   MemoryStick,
   MessageSquare,
   Mic,
-  Monitor,
-  Moon,
   Music2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -20,13 +19,14 @@ import {
   RotateCw,
   Settings as SettingsIcon,
   Sliders,
-  Sun,
+  Zap,
 } from "lucide-react";
 
 import {
   apiFetch,
   formatBytes,
   isTauriRuntime,
+  type PerformanceMode,
   restartDesktopEngine,
   type SystemStatus,
   useDownloadStore,
@@ -36,10 +36,9 @@ import {
   useTtsProgressStore,
 } from "../lib/api";
 import { useDubbingStore } from "../features/dubbing/dubbingStore";
-import { SUPPORTED_LOCALES, useT } from "./i18n";
+import { useT } from "./i18n";
 import { TopNavBar } from "../components/TopNavBar";
 import { type NavTab, useNavStore } from "./nav";
-import { type ThemeMode, useThemeStore } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "voice-studio-sidebar-collapsed";
 
@@ -54,9 +53,8 @@ interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   useEngineEvents();
-  const { locale, setLocale, t } = useT();
+  const { t } = useT();
   const { activeTab, setActiveTab } = useNavStore();
-  const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
   const activeDownloads = useDownloadStore((s) => s.active);
   const ttsActive = useTtsProgressStore((s) => Boolean(s.active));
   const sttActive = useSttProgressStore((s) => Boolean(s.active));
@@ -100,6 +98,35 @@ export function AppShell({ children }: AppShellProps) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["system-status"] });
       queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+
+  const setPerfModeMut = useMutation({
+    mutationFn: (mode: PerformanceMode) =>
+      apiFetch("/api/v1/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ performance_mode: mode }),
+      }),
+    onMutate: async (mode) => {
+      await queryClient.cancelQueries({ queryKey: ["system-status"] });
+      const prev = queryClient.getQueryData<SystemStatus>(["system-status"]);
+      if (prev?.config) {
+        queryClient.setQueryData<SystemStatus>(["system-status"], {
+          ...prev,
+          config: { ...prev.config, performance_mode: mode },
+        });
+      }
+      return { prev };
+    },
+    onError: (err: Error, _mode, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData(["system-status"], ctx.prev);
+      }
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
       queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
@@ -208,11 +235,18 @@ export function AppShell({ children }: AppShellProps) {
     );
   };
 
-  const themeOptions: Array<{ mode: ThemeMode; label: string; icon: typeof Sun }> = [
-    { mode: "system", label: t("themeSystem"), icon: Monitor },
-    { mode: "light", label: t("themeLight"), icon: Sun },
-    { mode: "dark", label: t("themeDark"), icon: Moon },
+  const perfMode: PerformanceMode = sys?.config?.performance_mode ?? "balanced";
+  const perfOptions: Array<{
+    mode: PerformanceMode;
+    label: string;
+    hint: string;
+    icon: typeof Gauge;
+  }> = [
+    { mode: "eco", label: t("perfModeEco"), hint: t("perfModeEcoHint"), icon: Leaf },
+    { mode: "balanced", label: t("perfModeBalanced"), hint: t("perfModeBalancedHint"), icon: Gauge },
+    { mode: "max", label: t("perfModeMax"), hint: t("perfModeMaxHint"), icon: Zap },
   ];
+  const activePerfOption = perfOptions.find((o) => o.mode === perfMode) ?? perfOptions[1];
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
@@ -389,51 +423,30 @@ export function AppShell({ children }: AppShellProps) {
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-muted">{t("themeLabel")}</div>
+                  <div className="text-xs font-medium text-muted">{t("perfModeLabel")}</div>
                   <div className="grid grid-cols-3 gap-1 rounded-xl bg-surface-secondary p-1">
-                    {themeOptions.map((opt) => {
-                      const ThemeIcon = opt.icon;
-                      const selected = themeMode === opt.mode;
+                    {perfOptions.map((opt) => {
+                      const PerfIcon = opt.icon;
+                      const selected = perfMode === opt.mode;
                       return (
                         <button
                           key={opt.mode}
                           type="button"
-                          onClick={() => setThemeMode(opt.mode)}
-                          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+                          disabled={setPerfModeMut.isPending}
+                          onClick={() => setPerfModeMut.mutate(opt.mode)}
+                          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
                             selected
                               ? "bg-surface text-foreground shadow-xs"
                               : "text-muted hover:text-foreground"
                           }`}
                         >
-                          <ThemeIcon className="h-3.5 w-3.5" />
-                          <span>{opt.label}</span>
+                          <PerfIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
                         </button>
                       );
                     })}
                   </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <span className="flex items-center gap-1.5 text-xs text-muted">
-                    <Languages className="h-3.5 w-3.5" />
-                    {t("languageLabel")}
-                  </span>
-                  <div className="flex flex-wrap gap-1 rounded-lg bg-surface-secondary p-1 text-[11px]">
-                    {SUPPORTED_LOCALES.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setLocale(opt.id)}
-                        className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                          locale === opt.id
-                            ? "bg-surface text-foreground shadow-xs"
-                            : "text-muted hover:text-foreground"
-                        }`}
-                      >
-                        {opt.shortCode}
-                      </button>
-                    ))}
-                  </div>
+                  <p className="text-[11px] leading-relaxed text-muted">{activePerfOption.hint}</p>
                 </div>
 
                 <Button

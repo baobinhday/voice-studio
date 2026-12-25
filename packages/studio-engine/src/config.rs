@@ -6,6 +6,36 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+/// User-selectable worker parallelism and concurrency profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PerformanceMode {
+    Eco,
+    #[default]
+    Balanced,
+    Max,
+}
+
+impl PerformanceMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Max => "max",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "eco" => Some(Self::Eco),
+            "balanced" => Some(Self::Balanced),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
 /// Configuration loaded from `VOICE_STUDIO_*` and `HF_HOME` environment variables.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -17,6 +47,7 @@ pub struct Settings {
     pub sdk_dir: PathBuf,
     pub native_workers_dir: Option<PathBuf>,
     pub idle_unload_sec: u64,
+    pub performance_mode: PerformanceMode,
     pub lan_mode: bool,
     pub api_key_hash: Option<String>,
     pub hf_token: Option<String>,
@@ -52,6 +83,10 @@ impl Settings {
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(300);
+        let performance_mode = env::var("VOICE_STUDIO_PERFORMANCE_MODE")
+            .ok()
+            .and_then(|s| PerformanceMode::parse(&s))
+            .unwrap_or_default();
         let lan_mode = env::var("VOICE_STUDIO_LAN_MODE")
             .ok()
             .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
@@ -81,6 +116,7 @@ impl Settings {
             sdk_dir,
             native_workers_dir,
             idle_unload_sec,
+            performance_mode,
             lan_mode,
             api_key_hash,
             hf_token,
@@ -101,6 +137,7 @@ impl Settings {
             sdk_dir: PathBuf::from("packages/adapter-sdk"),
             native_workers_dir: None,
             idle_unload_sec: 300,
+            performance_mode: PerformanceMode::Balanced,
             lan_mode: false,
             api_key_hash: None,
             hf_token: None,

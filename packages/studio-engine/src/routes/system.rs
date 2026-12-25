@@ -87,6 +87,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
             "data_dir": cfg.data_dir.to_string_lossy(),
             "lan_mode": state.security.lan_mode().await,
             "idle_unload_sec": cfg.idle_unload_sec,
+            "performance_mode": cfg.performance_mode.as_str(),
         },
     }))
 }

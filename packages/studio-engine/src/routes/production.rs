@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use crate::config::PerformanceMode;
 use crate::error::AppError;
 use crate::hardware::memory_snapshot;
 use crate::inference::{
@@ -572,6 +573,7 @@ pub async fn render_dialogue_pipeline(
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 const DUB_RAM_RESERVE_BYTES: u64 = 2560 * MIB;
+const DUB_RAM_RESERVE_MAX_BYTES: u64 = 1024 * MIB;
 const MAX_CONSECUTIVE_INITIAL_FAILURES: usize = 5;
 
 fn is_lightweight_cpu_python_driver(driver_id: &str) -> bool {
@@ -581,7 +583,7 @@ fn is_lightweight_cpu_python_driver(driver_id: &str) -> bool {
     )
 }
 
-/// Automatically select safe parallel TTS worker count from hardware, RAM/VRAM, and runtime type.
+/// Automatically select safe parallel TTS worker count from hardware, RAM/VRAM, runtime, and performance mode.
 #[allow(clippy::too_many_arguments)]
 fn compute_dub_worker_count(
     cues_count: usize,
@@ -593,36 +595,73 @@ fn compute_dub_worker_count(
     vram_bytes: Option<u64>,
     cpu_cores: usize,
     needs_voice_anchor: bool,
+    perf_mode: PerformanceMode,
 ) -> usize {
-    if cues_count < 8 || needs_voice_anchor {
+    if perf_mode == PerformanceMode::Eco || needs_voice_anchor {
         return 1;
     }
-    let headroom = avail_ram_bytes.saturating_sub(DUB_RAM_RESERVE_BYTES);
+    let min_cues = if perf_mode == PerformanceMode::Max { 4 } else { 8 };
+    if cues_count < min_cues {
+        return 1;
+    }
     let cores = cpu_cores.max(1);
 
-    if runtime_kind == "native" {
-        let per_worker = model_size_bytes.saturating_mul(2).max(512 * MIB);
-        let cpu_cap = (cores / 2).clamp(1, 4);
-        let ram_cap = (headroom / per_worker) as usize;
-        return cpu_cap.min(ram_cap.max(1)).clamp(1, 4);
+    match perf_mode {
+        PerformanceMode::Eco => 1,
+        PerformanceMode::Balanced => {
+            let headroom = avail_ram_bytes.saturating_sub(DUB_RAM_RESERVE_BYTES);
+            if runtime_kind == "native" {
+                let per_worker = model_size_bytes.saturating_mul(2).max(512 * MIB);
+                let cpu_cap = (cores / 2).clamp(1, 4);
+                let ram_cap = (headroom / per_worker) as usize;
+                return cpu_cap.min(ram_cap.max(1)).clamp(1, 4);
+            }
+            if matches!(preferred_device, "cpu" | "mlx")
+                && is_lightweight_cpu_python_driver(driver_id)
+            {
+                let per_worker = model_size_bytes.saturating_mul(2).max(1536 * MIB);
+                let cpu_cap = (cores / 3).clamp(1, 3);
+                let ram_cap = (headroom / per_worker) as usize;
+                return cpu_cap.min(ram_cap.max(1)).clamp(1, 3);
+            }
+            if preferred_device == "cuda"
+                && vram_bytes.is_some_and(|v| v >= 16 * GIB)
+                && model_size_bytes <= 2 * GIB
+                && headroom >= 6 * GIB
+            {
+                return 2;
+            }
+            1
+        }
+        PerformanceMode::Max => {
+            let headroom = avail_ram_bytes.saturating_sub(DUB_RAM_RESERVE_MAX_BYTES);
+            if runtime_kind == "native" {
+                let per_worker = (model_size_bytes.saturating_mul(3) / 2).max(384 * MIB);
+                let cpu_cap = cores.clamp(2, 8);
+                let ram_cap = (headroom / per_worker) as usize;
+                return cpu_cap.min(ram_cap.max(1)).clamp(1, 8);
+            }
+            if matches!(preferred_device, "cpu" | "mlx")
+                && is_lightweight_cpu_python_driver(driver_id)
+            {
+                let per_worker = (model_size_bytes.saturating_mul(3) / 2).max(1024 * MIB);
+                let cpu_cap = (cores.saturating_mul(2) / 3).clamp(2, 6);
+                let ram_cap = (headroom / per_worker) as usize;
+                return cpu_cap.min(ram_cap.max(1)).clamp(1, 6);
+            }
+            if preferred_device == "cuda"
+                && let Some(vram) = vram_bytes
+                && vram >= 8 * GIB
+            {
+                let per_worker_vram = (model_size_bytes.saturating_mul(5) / 2).max(3 * GIB);
+                let vram_cap = (vram.saturating_sub(2 * GIB) / per_worker_vram) as usize;
+                let per_worker_ram = model_size_bytes.saturating_mul(2).max(1536 * MIB);
+                let ram_cap = (headroom / per_worker_ram) as usize;
+                return vram_cap.min(ram_cap).clamp(1, 4);
+            }
+            1
+        }
     }
-
-    if preferred_device == "cpu" && is_lightweight_cpu_python_driver(driver_id) {
-        let per_worker = model_size_bytes.saturating_mul(2).max(1536 * MIB);
-        let cpu_cap = (cores / 3).clamp(1, 3);
-        let ram_cap = (headroom / per_worker) as usize;
-        return cpu_cap.min(ram_cap.max(1)).clamp(1, 3);
-    }
-
-    if preferred_device == "cuda"
-        && vram_bytes.is_some_and(|v| v >= 16 * GIB)
-        && model_size_bytes <= 2 * GIB
-        && headroom >= 6 * GIB
-    {
-        return 2;
-    }
-
-    1
 }
 
 fn is_speakable_cue(text: &str, target: &PreparedTtsTarget) -> bool {
@@ -742,10 +781,16 @@ pub async fn dub_srt_pipeline(
                 }
 
                 // 2. Acquire primary worker + optional RAM/CPU-aware ephemeral helper workers.
+                let perf_mode = cfg_snapshot.performance_mode;
                 let cpu_cores = std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(4);
-                let stretch_sem = Arc::new(Semaphore::new(cpu_cores.clamp(2, 6)));
+                let stretch_permits = match perf_mode {
+                    PerformanceMode::Eco => 2,
+                    PerformanceMode::Balanced => cpu_cores.clamp(2, 6),
+                    PerformanceMode::Max => cpu_cores.clamp(4, 12),
+                };
+                let stretch_sem = Arc::new(Semaphore::new(stretch_permits));
                 let failed_cues: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
                 let skipped_count = Arc::new(AtomicUsize::new(0));
                 let completed = Arc::new(AtomicUsize::new(0));
@@ -812,6 +857,7 @@ pub async fn dub_srt_pipeline(
                         st_job.hardware.vram_bytes,
                         cpu_cores,
                         false,
+                        perf_mode,
                     );
 
                     let mut pool_workers: Vec<(bool, Arc<WorkerProcess>)> =
@@ -1937,50 +1983,86 @@ async fn export_audiobook(
 
 #[cfg(test)]
 mod tests {
-    use super::{GIB, MIB, compute_dub_worker_count};
+    use super::{GIB, MIB, PerformanceMode, compute_dub_worker_count};
 
     #[test]
     fn compute_dub_worker_count_scales_safely_across_tiers() {
-        // Short job or auto-anchor mode stays single-worker.
+        // Eco mode always runs a single worker.
         assert_eq!(
-            compute_dub_worker_count(5, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, false),
-            1
-        );
-        assert_eq!(
-            compute_dub_worker_count(100, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, true),
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 350 * MIB, 32 * GIB, None, 16, false, PerformanceMode::Eco),
             1
         );
 
-        // Native 8-core / 16 GiB avail -> 4 workers; 4-core -> 2 workers.
+        // Short job or auto-anchor mode stays single-worker in Balanced.
         assert_eq!(
-            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 350 * MIB, 16 * GIB, None, 8, false),
+            compute_dub_worker_count(5, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, false, PerformanceMode::Balanced),
+            1
+        );
+        assert_eq!(
+            compute_dub_worker_count(100, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, true, PerformanceMode::Balanced),
+            1
+        );
+
+        // Balanced: Native 8-core / 16 GiB avail -> 4 workers; 4-core -> 2 workers.
+        assert_eq!(
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 350 * MIB, 16 * GIB, None, 8, false, PerformanceMode::Balanced),
             4
         );
         assert_eq!(
-            compute_dub_worker_count(6000, "native", "kokoro", "cpu", 300 * MIB, 16 * GIB, None, 4, false),
+            compute_dub_worker_count(6000, "native", "kokoro", "cpu", 300 * MIB, 16 * GIB, None, 4, false, PerformanceMode::Balanced),
             2
         );
 
-        // Tight RAM caps native workers cleanly.
+        // Balanced: Tight RAM caps native workers cleanly.
         assert_eq!(
-            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 500 * MIB, 3 * GIB, None, 12, false),
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 500 * MIB, 3 * GIB, None, 12, false, PerformanceMode::Balanced),
             1
         );
 
-        // Lightweight Python CPU driver capped at 3.
+        // Balanced: Lightweight Python CPU/MLX driver capped at 3.
         assert_eq!(
-            compute_dub_worker_count(6000, "python", "kokoro", "cpu", 350 * MIB, 16 * GIB, None, 12, false),
+            compute_dub_worker_count(6000, "python", "kokoro", "cpu", 350 * MIB, 16 * GIB, None, 12, false, PerformanceMode::Balanced),
+            3
+        );
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "pocket-tts", "mlx", 350 * MIB, 16 * GIB, None, 12, false, PerformanceMode::Balanced),
             3
         );
 
-        // CUDA: 8 GiB VRAM stays 1, 24 GiB VRAM + small model allows 2.
+        // Balanced: CUDA 8 GiB VRAM stays 1, 24 GiB VRAM + small model allows 2.
         assert_eq!(
-            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(8 * GIB), 12, false),
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(8 * GIB), 12, false, PerformanceMode::Balanced),
             1
         );
         assert_eq!(
-            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(24 * GIB), 12, false),
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(24 * GIB), 12, false, PerformanceMode::Balanced),
             2
+        );
+
+        // Max: allows >= 4 cues, scales Native 8-core up to 8, respects tight RAM.
+        assert_eq!(
+            compute_dub_worker_count(4, "native", "vieneu-tts", "cpu", 350 * MIB, 16 * GIB, None, 8, false, PerformanceMode::Max),
+            8
+        );
+        assert_eq!(
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 500 * MIB, 2 * GIB, None, 12, false, PerformanceMode::Max),
+            1
+        );
+
+        // Max: lightweight Python MLX/CPU scales up to 6.
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "pocket-tts", "mlx", 350 * MIB, 16 * GIB, None, 12, false, PerformanceMode::Max),
+            6
+        );
+
+        // Max: CUDA 12 GiB -> 2 workers, 24 GiB -> 4 workers (bounded by RAM).
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(12 * GIB), 12, false, PerformanceMode::Max),
+            2
+        );
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(24 * GIB), 12, false, PerformanceMode::Max),
+            4
         );
     }
 }

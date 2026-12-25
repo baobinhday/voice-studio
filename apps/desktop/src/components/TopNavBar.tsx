@@ -765,13 +765,7 @@ export function TopNavBar() {
         {nonDownloadJobsCount > 0 && (
           <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
             <Activity className="h-3.5 w-3.5 animate-pulse" />
-            <span>
-              {totalActiveWorkers > nonDownloadJobsCount
-                ? t("navBarTasksRunningWorkers")
-                    .replace("{count}", String(nonDownloadJobsCount))
-                    .replace("{workers}", String(totalActiveWorkers))
-                : t("navBarTasksRunning").replace("{count}", String(nonDownloadJobsCount))}
-            </span>
+            <span>{t("navBarTasksRunning").replace("{count}", String(totalActiveWorkers))}</span>
           </Chip>
         )}
       </div>

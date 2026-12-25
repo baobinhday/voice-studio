@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use studio_engine::build_router;
 use studio_engine::config::{
-    Settings, normalize_user_path, write_network_config, write_runtime_file,
+    PerformanceMode, Settings, normalize_user_path, write_network_config, write_runtime_file,
 };
 use studio_engine::db::{Database, PathRewriteScope};
 use studio_engine::events::EventBus;
@@ -95,6 +95,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(idle) = saved.get("idle_unload_sec").and_then(|v| v.as_u64()) {
         cfg.idle_unload_sec = idle.clamp(30, 86_400);
+    }
+    if let Some(mode) = saved
+        .get("performance_mode")
+        .and_then(|v| v.as_str())
+        .and_then(PerformanceMode::parse)
+    {
+        cfg.performance_mode = mode;
     }
     if let Some(mode) = saved.get("slot_mode").and_then(|v| v.as_str())
         && matches!(mode, "dual" | "single")

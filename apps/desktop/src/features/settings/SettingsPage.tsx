@@ -18,8 +18,10 @@ import {
   Cpu,
   FolderOpen,
   FolderSearch,
+  Gauge,
   HardDrive,
   Languages,
+  Leaf,
   Monitor,
   Moon,
   RefreshCw,
@@ -29,6 +31,7 @@ import {
   Sliders,
   Sun,
   Trash2,
+  Zap,
 } from "lucide-react";
 
 import { SUPPORTED_LOCALES, useT } from "../../app/i18n";
@@ -40,6 +43,7 @@ import {
   formatBytes,
   getDesktopPrefs,
   isTauriRuntime,
+  type PerformanceMode,
   pickFolder,
   relocateDataDir,
   restartDesktopEngine,
@@ -54,6 +58,7 @@ interface EngineSettingsSnapshot {
   data_dir: string;
   idle_unload_sec: number;
   slot_mode: "dual" | "single";
+  performance_mode?: PerformanceMode;
   hf_token_configured: boolean;
   port?: number;
   configured_port?: number;
@@ -105,6 +110,7 @@ export function SettingsPage() {
   const [hfToken, setHfToken] = useState("");
   const [idleUnloadSec, setIdleUnloadSec] = useState(300);
   const [slotMode, setSlotMode] = useState<"dual" | "single">("dual");
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>("balanced");
   const [portInput, setPortInput] = useState("6868");
   const [confirmClearOutputs, setConfirmClearOutputs] = useState(false);
 
@@ -152,6 +158,7 @@ export function SettingsPage() {
       setDataDir(settingsQuery.data.data_dir);
       setIdleUnloadSec(settingsQuery.data.idle_unload_sec);
       setSlotMode(settingsQuery.data.slot_mode);
+      setPerformanceMode(settingsQuery.data.performance_mode ?? "balanced");
       const p = settingsQuery.data.configured_port ?? settingsQuery.data.port;
       if (typeof p === "number" && p >= 1024) {
         setPortInput(String(p));
@@ -175,6 +182,7 @@ export function SettingsPage() {
         body: JSON.stringify({
           idle_unload_sec: Number.isFinite(idleUnloadSec) ? idleUnloadSec : 300,
           slot_mode: slotMode,
+          performance_mode: performanceMode,
           ...(portChanged ? { port: parsedPort } : {}),
         }),
       });
@@ -535,6 +543,44 @@ export function SettingsPage() {
                     value={String(idleUnloadSec)}
                     onChange={(e) => setIdleUnloadSec(Number(e.target.value))}
                   />
+                </div>
+
+                <div className="flex flex-col gap-2 sm:col-span-2">
+                  <Label>{t("perfModeLabel")}</Label>
+                  <div className="grid max-w-md grid-cols-3 gap-1 rounded-xl bg-surface-secondary p-1">
+                    {(
+                      [
+                        { mode: "eco", label: t("perfModeEco"), hint: t("perfModeEcoHint"), icon: Leaf },
+                        { mode: "balanced", label: t("perfModeBalanced"), hint: t("perfModeBalancedHint"), icon: Gauge },
+                        { mode: "max", label: t("perfModeMax"), hint: t("perfModeMaxHint"), icon: Zap },
+                      ] as const
+                    ).map((opt) => {
+                      const PerfIcon = opt.icon;
+                      const selected = performanceMode === opt.mode;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() => setPerformanceMode(opt.mode)}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+                            selected
+                              ? "bg-surface text-foreground shadow-xs"
+                              : "text-muted hover:text-foreground"
+                          }`}
+                        >
+                          <PerfIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-muted">
+                    {performanceMode === "eco"
+                      ? t("perfModeEcoHint")
+                      : performanceMode === "max"
+                        ? t("perfModeMaxHint")
+                        : t("perfModeBalancedHint")}
+                  </p>
                 </div>
 
                 <div className="flex flex-col gap-2 sm:col-span-2">

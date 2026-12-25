@@ -25,6 +25,8 @@ export interface HardwareProfile {
   recommended_slot_mode: "dual" | "single";
 }
 
+export type PerformanceMode = "eco" | "balanced" | "max";
+
 export interface SystemStatus {
   status: string;
   hardware: HardwareProfile;
@@ -51,6 +53,7 @@ export interface SystemStatus {
     data_dir: string;
     lan_mode: boolean;
     idle_unload_sec: number;
+    performance_mode?: PerformanceMode;
   };
   pool: {
     slot_mode: "dual" | "single";
