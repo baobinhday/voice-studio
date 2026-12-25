@@ -8,7 +8,7 @@ import sys
 import types
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from voice_studio_sdk import SynthesisRequest
@@ -67,7 +67,7 @@ class _FakeArray:
             return _FakeArray([a * b for a, b in zip(self._data, other._data)])
         return _FakeArray([a * float(other) for a in self._data])
 
-    def __imul__(self, other: Any) -> _FakeArray:
+    def __imul__(self, other: Any) -> Self:
         res = self.__mul__(other)
         self._data = res._data
         return self

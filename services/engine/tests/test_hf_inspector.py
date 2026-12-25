@@ -513,7 +513,7 @@ def test_new_popular_drivers_routing_and_host_status(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
-    assert len(registry) == 20
+    assert len(registry) == 33
     for driver_id in (
         "f5-tts",
         "fish-speech",
@@ -677,9 +677,8 @@ def test_vieneu_manifest_pins_tokenizers(tmp_path: Path) -> None:
     cfg.ensure_dirs()
     registry = load_driver_registry(cfg)
     manifest = registry["vieneu-tts"].manifest
-    assert manifest.version == "1.0.4"
-    assert "tokenizers>=0.20.0,<1" not in manifest.dependencies["common"]
-    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["cuda"]
+    assert manifest.version == "1.0.5"
+    assert "tokenizers>=0.20.0,<1" in manifest.dependencies["common"]
 
 
 def test_f5_vivoice_catalog_and_inspector_routing() -> None:

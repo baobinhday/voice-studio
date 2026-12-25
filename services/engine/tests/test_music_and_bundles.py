@@ -765,6 +765,15 @@ async def test_download_pause_resume_and_cancel_routes(
             else:
                 raise AssertionError("org/demo-pause did not become active in /hf/downloads")
 
+            # The job is listed before its download starts. Pausing earlier would leave
+            # the blocking first attempt to the resumed job.
+            for _ in range(250):
+                if pause_attempts:
+                    break
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError("org/demo-pause did not start downloading")
+
             # 2. Pause preserves .incomplete blobs and records paused status
             pause_res = await client.post(
                 "/api/v1/hf/downloads/pause",
@@ -820,7 +829,8 @@ async def test_download_pause_resume_and_cancel_routes(
             assert cancel_res.status_code == 200
             cancel_body = cancel_res.json()
             assert cancel_body["status"] == "cancelled"
-            assert cancel_body["removed_files"] >= 1
+            # The cancelled job cleans up too and may remove the blob first, so the count can be 0.
+            assert cancel_body["removed_files"] in (0, 1)
             assert not cancel_incomplete.exists()
             assert not (cfg.hf_home / "models--org--demo-cancel").exists()
 

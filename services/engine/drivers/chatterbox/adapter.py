@@ -85,7 +85,7 @@ def _prepare_turbo_prompt(
     try:
         arr, sr_raw = sf.read(sample_path, dtype="float32", always_2d=False)
         sr = int(sr_raw)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to librosa decoding
         import librosa  # type: ignore[import-not-found]
 
         arr, sr_raw = librosa.load(sample_path, sr=24000, mono=True)
@@ -108,7 +108,7 @@ def _prepare_turbo_prompt(
         arr[-fade_len:] *= ramp[::-1]
 
     gap = np.zeros(int(0.15 * sr), dtype=np.float32)
-    target_samples = int(math.ceil(target_duration_sec * sr))
+    target_samples = math.ceil(target_duration_sec * sr)
     pieces: list[Any] = [arr]
     total_len = len(arr)
     while total_len < target_samples:
