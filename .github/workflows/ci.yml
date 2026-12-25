@@ -44,6 +44,7 @@ jobs:
         run: |
           npm --prefix apps/desktop ci
           npm --prefix apps/desktop run build
+          npm run build:web
       - name: Rust tests & check
         run: |
           cargo test --manifest-path packages/mcp-bridge/Cargo.toml
