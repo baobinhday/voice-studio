@@ -163,6 +163,291 @@ fn open_permission_settings(kind: String) -> Result<(), String> {
     audio::open_permission_settings(&kind)
 }
 
+#[derive(Debug, serde::Serialize)]
+struct RelocateDataDirResult {
+    data_dir: String,
+    moved_bytes: u64,
+    freed_bytes: u64,
+    url: String,
+}
+
+fn dir_regular_bytes(path: &std::path::Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0_u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(m) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if m.file_type().is_symlink() {
+                continue;
+            }
+            if m.is_dir() {
+                stack.push(entry.path());
+            } else if m.is_file() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn copy_entry_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<u64, String> {
+    let meta = std::fs::symlink_metadata(src)
+        .map_err(|err| format!("failed to stat '{}': {err}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            let target = std::fs::read_link(src)
+                .map_err(|err| format!("failed to read symlink '{}': {err}", src.display()))?;
+            if dst.exists() || std::fs::symlink_metadata(dst).is_ok() {
+                let _ = std::fs::remove_file(dst);
+            }
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("failed to create '{}': {err}", parent.display()))?;
+            }
+            std::os::unix::fs::symlink(target, dst)
+                .map_err(|err| format!("failed to create symlink '{}': {err}", dst.display()))?;
+            return Ok(0);
+        }
+        #[cfg(not(unix))]
+        {
+            if let Ok(target_meta) = std::fs::metadata(src)
+                && target_meta.is_file()
+            {
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| format!("failed to create '{}': {err}", parent.display()))?;
+                }
+                let n = std::fs::copy(src, dst)
+                    .map_err(|err| format!("failed to copy '{}': {err}", src.display()))?;
+                return Ok(n);
+            }
+            return Ok(0);
+        }
+    }
+    if meta.is_file() {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create '{}': {err}", parent.display()))?;
+        }
+        let n = std::fs::copy(src, dst)
+            .map_err(|err| format!("failed to copy '{}' to '{}': {err}", src.display(), dst.display()))?;
+        return Ok(n);
+    }
+    std::fs::create_dir_all(dst)
+        .map_err(|err| format!("failed to create '{}': {err}", dst.display()))?;
+    let mut copied = 0_u64;
+    let entries = std::fs::read_dir(src)
+        .map_err(|err| format!("failed to read directory '{}': {err}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed to read dir entry: {err}"))?;
+        copied = copied.saturating_add(copy_entry_recursive(&entry.path(), &dst.join(entry.file_name()))?);
+    }
+    Ok(copied)
+}
+
+fn canonical_cmp_path(path: &std::path::Path) -> String {
+    let clean = desktop_prefs::strip_windows_verbatim_prefix(path.to_path_buf());
+    let unified = clean.to_string_lossy().replace('\\', "/");
+    let trimmed = unified.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn paths_overlap_check(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let sa = canonical_cmp_path(a);
+    let sb = canonical_cmp_path(b);
+    if sa.is_empty() || sb.is_empty() {
+        return false;
+    }
+    if sa == sb {
+        return true;
+    }
+    sb.starts_with(&format!("{sa}/")) || sa.starts_with(&format!("{sb}/"))
+}
+
+fn verify_dir_writable(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("Cannot create folder '{}': {err}", dir.display()))?;
+    let probe = dir.join(".vs_write_probe");
+    std::fs::write(&probe, b"ok")
+        .map_err(|err| format!("Folder '{}' is not writable: {err}", dir.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Safely migrate persistent data from `old_dir` to `new_dir` and clean up old disposable dirs.
+///
+/// Strictly preserves `desktop-prefs.json` in `old_dir` so the bootstrap pointer survives.
+pub(crate) fn relocate_data_dir_files(
+    old_dir: &std::path::Path,
+    new_dir: &std::path::Path,
+    migrate_data: bool,
+) -> Result<(u64, u64), String> {
+    verify_dir_writable(new_dir)?;
+    if migrate_data && paths_overlap_check(old_dir, new_dir) {
+        return Err(
+            "Cannot migrate between overlapping folders (one folder is inside the other)."
+                .to_string(),
+        );
+    }
+    if !migrate_data {
+        return Ok((0, 0));
+    }
+
+    const PERSISTENT_FILES: &[&str] = &["studio.db", "studio.db-wal", "studio.db-shm", "network.json"];
+    const PERSISTENT_DIRS: &[&str] = &["voices", "outputs", "runtimes", "adapters"];
+    const DISPOSABLE_ITEMS: &[&str] = &[
+        "envs",
+        "uv-cache",
+        "python",
+        "engine-venv",
+        "logs",
+        "engine.log",
+        "runtime.json",
+    ];
+
+    let mut moved_bytes = 0_u64;
+    for name in PERSISTENT_FILES {
+        let src = old_dir.join(name);
+        if src.is_file() {
+            moved_bytes = moved_bytes.saturating_add(copy_entry_recursive(&src, &new_dir.join(name))?);
+        }
+    }
+    for name in PERSISTENT_DIRS {
+        let src = old_dir.join(name);
+        if src.is_dir() {
+            moved_bytes = moved_bytes.saturating_add(copy_entry_recursive(&src, &new_dir.join(name))?);
+        }
+    }
+
+    let marker_payload = serde_json::json!({
+        "old_data_dir": desktop_prefs::strip_windows_verbatim_prefix(old_dir.to_path_buf())
+            .to_string_lossy()
+    });
+    std::fs::write(new_dir.join(".migrated-from.json"), marker_payload.to_string())
+        .map_err(|err| format!("failed to write migration marker: {err}"))?;
+
+    // Only remove old files/dirs after every copy succeeded. NEVER remove `desktop-prefs.json`.
+    let mut freed_bytes = 0_u64;
+    for name in PERSISTENT_FILES.iter().chain(PERSISTENT_DIRS.iter()).chain(DISPOSABLE_ITEMS.iter()) {
+        if *name == "desktop-prefs.json" {
+            continue;
+        }
+        let target = old_dir.join(name);
+        if !target.exists() && std::fs::symlink_metadata(&target).is_err() {
+            continue;
+        }
+        freed_bytes = freed_bytes.saturating_add(dir_regular_bytes(&target));
+        let meta = std::fs::symlink_metadata(&target);
+        if let Ok(m) = meta {
+            if m.is_dir() && !m.file_type().is_symlink() {
+                let _ = std::fs::remove_dir_all(&target);
+            } else {
+                let _ = std::fs::remove_file(&target);
+            }
+        }
+    }
+
+    Ok((moved_bytes, freed_bytes))
+}
+
+#[tauri::command]
+async fn pick_folder() -> Result<Option<String>, String> {
+    let chosen_opt = tokio::task::spawn_blocking(pick_folder_destination)
+        .await
+        .map_err(|err| err.to_string())??;
+    Ok(chosen_opt.map(|p| {
+        desktop_prefs::normalize_user_path(&p.to_string_lossy())
+            .to_string_lossy()
+            .to_string()
+    }))
+}
+
+#[tauri::command]
+async fn relocate_data_dir(
+    new_data_dir: String,
+    migrate_data: bool,
+    backend: tauri::State<'_, BackendState>,
+    prefs: tauri::State<'_, DesktopPrefsState>,
+) -> Result<RelocateDataDirResult, String> {
+    let trimmed = new_data_dir.trim();
+    if trimmed.is_empty() {
+        return Err("Data folder path cannot be empty.".to_string());
+    }
+    let new_dir = desktop_prefs::normalize_user_path(trimmed);
+    let old_dir = sidecar::studio_data_dir()
+        .ok_or_else(|| "Could not determine current data directory.".to_string())?;
+
+    if canonical_cmp_path(&old_dir) == canonical_cmp_path(&new_dir) {
+        return Ok(RelocateDataDirResult {
+            data_dir: new_dir.to_string_lossy().to_string(),
+            moved_bytes: 0,
+            freed_bytes: 0,
+            url: backend.base_url(),
+        });
+    }
+
+    // Pre-validate before interrupting the running engine.
+    verify_dir_writable(&new_dir)?;
+    if migrate_data && paths_overlap_check(&old_dir, &new_dir) {
+        return Err(
+            "Cannot migrate between overlapping folders (one folder is inside the other)."
+                .to_string(),
+        );
+    }
+
+    backend.shutdown().await;
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    let src = old_dir.clone();
+    let dst = new_dir.clone();
+    let relocate_res =
+        tokio::task::spawn_blocking(move || relocate_data_dir_files(&src, &dst, migrate_data))
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|r| r);
+
+    let (moved_bytes, freed_bytes) = match relocate_res {
+        Ok(stats) => stats,
+        Err(err) => {
+            let _ = backend.ensure_started().await;
+            return Err(err);
+        }
+    };
+
+    let new_dir_str = new_dir.to_string_lossy().to_string();
+    prefs.set_custom_data_dir(Some(new_dir_str.clone()))?;
+    backend
+        .ensure_started()
+        .await
+        .map_err(|err| format!("Data moved, but engine failed to restart: {err}"))?;
+
+    Ok(RelocateDataDirResult {
+        data_dir: new_dir_str,
+        moved_bytes,
+        freed_bytes,
+        url: backend.base_url(),
+    })
+}
+
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let target = std::path::PathBuf::from(path.trim());
@@ -1341,6 +1626,8 @@ pub fn run() {
             stop_audio_capture,
             open_permission_settings,
             open_folder,
+            pick_folder,
+            relocate_data_dir,
             open_external_url,
             collect_desktop_diagnostics,
             pick_media_file,
@@ -1395,7 +1682,8 @@ mod tests {
 
     use super::{
         deduplicate_batch_filename, extract_zip_bytes_to_folder, is_loopback_http_url,
-        is_safe_engine_path, is_safe_external_url, sanitize_download_filename,
+        is_safe_engine_path, is_safe_external_url, paths_overlap_check, relocate_data_dir_files,
+        sanitize_download_filename,
     };
 
     #[test]
@@ -1491,5 +1779,58 @@ mod tests {
         assert!(extract_zip_bytes_to_folder(&evil_buf, &tmp_dir).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn relocate_data_dir_copies_persistent_cleans_disposable_and_keeps_prefs() {
+        let root = std::env::temp_dir().join(format!(
+            "vs_relocate_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let old_dir = root.join("old");
+        let new_dir = root.join("new");
+        std::fs::create_dir_all(old_dir.join("voices")).unwrap();
+        std::fs::create_dir_all(old_dir.join("outputs")).unwrap();
+        std::fs::create_dir_all(old_dir.join("envs")).unwrap();
+        std::fs::create_dir_all(old_dir.join("uv-cache")).unwrap();
+        std::fs::write(old_dir.join("studio.db"), b"sqlite-data").unwrap();
+        std::fs::write(old_dir.join("voices/sample.wav"), b"voice-bytes").unwrap();
+        std::fs::write(old_dir.join("outputs/out.wav"), b"output-bytes").unwrap();
+        std::fs::write(old_dir.join("envs/venv.bin"), b"heavy-env").unwrap();
+        std::fs::write(old_dir.join("uv-cache/wheel.whl"), b"heavy-cache").unwrap();
+        std::fs::write(old_dir.join("desktop-prefs.json"), b"{\"close_to_tray\":true}").unwrap();
+
+        let (moved, freed) = relocate_data_dir_files(&old_dir, &new_dir, true).unwrap();
+        assert!(moved >= 34);
+        assert!(freed >= moved + 20);
+        assert!(new_dir.join("studio.db").is_file());
+        assert!(new_dir.join("voices/sample.wav").is_file());
+        assert!(new_dir.join("outputs/out.wav").is_file());
+        assert!(new_dir.join(".migrated-from.json").is_file());
+        assert!(!old_dir.join("studio.db").exists());
+        assert!(!old_dir.join("envs").exists());
+        assert!(!old_dir.join("uv-cache").exists());
+        assert!(old_dir.join("desktop-prefs.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relocate_data_dir_rejects_overlapping_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "vs_overlap_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = root.join("child");
+        assert!(paths_overlap_check(&root, &nested));
+        assert!(paths_overlap_check(&nested, &root));
+        assert!(relocate_data_dir_files(&root, &nested, true).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

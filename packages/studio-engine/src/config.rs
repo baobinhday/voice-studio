@@ -130,6 +130,11 @@ impl Settings {
     }
 
     #[must_use]
+    pub fn uv_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("uv-cache")
+    }
+
+    #[must_use]
     pub fn runtimes_dir(&self) -> PathBuf {
         self.data_dir.join("runtimes")
     }
@@ -180,11 +185,11 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(expand_tilde)
 }
 
-/// Expand a leading `~/` prefix against the user home directory.
+/// Expand a leading `~/` or `~\` prefix against the user home directory.
 #[must_use]
 pub fn expand_tilde(raw: impl AsRef<str>) -> PathBuf {
     let text = raw.as_ref();
-    if let Some(rest) = text.strip_prefix("~/")
+    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\"))
         && let Some(home) = dirs::home_dir()
     {
         return home.join(rest);
@@ -195,6 +200,89 @@ pub fn expand_tilde(raw: impl AsRef<str>) -> PathBuf {
         return home;
     }
     PathBuf::from(text)
+}
+
+/// Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) that break Python/ONNX/FFmpeg.
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let Some(rest) = raw.strip_prefix(r"\\?\") else {
+        return path;
+    };
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+        return PathBuf::from(format!(r"\\{}", &rest[4..]));
+    }
+    PathBuf::from(rest)
+}
+
+fn trim_trailing_seps(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && (bytes[end - 1] == b'/' || bytes[end - 1] == b'\\') {
+        // Keep root `/`
+        if end == 1 {
+            break;
+        }
+        // Keep Windows drive root like `D:\` or `D:/`
+        if end == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+/// Trim whitespace, expand leading `~`, strip Windows `\\?\` prefix, and remove redundant trailing separators.
+#[must_use]
+pub fn normalize_user_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let expanded = expand_tilde(trimmed);
+    let stripped = strip_windows_verbatim_prefix(expanded);
+    let s = stripped.to_string_lossy();
+    PathBuf::from(trim_trailing_seps(&s))
+}
+
+fn canonical_cmp_string(path: &Path, case_insensitive: bool) -> String {
+    let stripped = strip_windows_verbatim_prefix(path.to_path_buf());
+    let unified = stripped.to_string_lossy().replace('\\', "/");
+    let trimmed = trim_trailing_seps(&unified);
+    if case_insensitive {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Check whether two paths refer to the same directory after normalization.
+#[must_use]
+pub fn paths_equal_normalized(a: &Path, b: &Path) -> bool {
+    let ci = cfg!(windows);
+    canonical_cmp_string(a, ci) == canonical_cmp_string(b, ci)
+}
+
+/// Check whether `a` equals `b` or either path is nested inside the other.
+#[must_use]
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let ci = cfg!(windows);
+    let sa = canonical_cmp_string(a, ci);
+    let sb = canonical_cmp_string(b, ci);
+    if sa.is_empty() || sb.is_empty() {
+        return false;
+    }
+    if sa == sb {
+        return true;
+    }
+    let a_prefix = if sa.ends_with('/') {
+        sa.clone()
+    } else {
+        format!("{sa}/")
+    };
+    let b_prefix = if sb.ends_with('/') {
+        sb.clone()
+    } else {
+        format!("{sb}/")
+    };
+    sb.starts_with(&a_prefix) || sa.starts_with(&b_prefix)
 }
 
 /// Persist LAN bind flag and configured port for the desktop sidecar and MCP bridge.
@@ -213,4 +301,49 @@ pub fn write_runtime_file(runtime_file: &Path, host: &str, port: u16, pid: u32) 
     }
     let payload = json!({ "host": host, "port": port, "pid": pid });
     fs::write(runtime_file, payload.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\D:\Models")),
+            PathBuf::from(r"D:\Models")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\srv\share\models")),
+            PathBuf::from(r"\\srv\share\models")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\unc\srv\share\models")),
+            PathBuf::from(r"\\srv\share\models")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/Users/test/models")),
+            PathBuf::from("/Users/test/models")
+        );
+    }
+
+    #[test]
+    fn normalize_user_path_trims_trailing_seps_but_keeps_roots() {
+        assert_eq!(
+            normalize_user_path(r"  \\?\D:\VoiceStudio\Models\  "),
+            PathBuf::from(r"D:\VoiceStudio\Models")
+        );
+        assert_eq!(normalize_user_path(r"D:\"), PathBuf::from(r"D:\"));
+        assert_eq!(normalize_user_path("/"), PathBuf::from("/"));
+        assert_eq!(normalize_user_path("/tmp/models///"), PathBuf::from("/tmp/models"));
+    }
+
+    #[test]
+    fn detects_overlapping_and_separate_paths() {
+        assert!(paths_overlap(Path::new("/a/b"), Path::new("/a/b/c")));
+        assert!(paths_overlap(Path::new("/a/b/c"), Path::new("/a/b")));
+        assert!(paths_overlap(Path::new("/a/b"), Path::new("/a/b")));
+        assert!(!paths_overlap(Path::new("/a/b"), Path::new("/a/bc")));
+        assert!(!paths_overlap(Path::new(r"C:\Voice"), Path::new(r"D:\Voice")));
+    }
 }

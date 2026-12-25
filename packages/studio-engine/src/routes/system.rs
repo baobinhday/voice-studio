@@ -169,23 +169,31 @@ async fn storage_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
     let result = tokio::task::spawn_blocking(move || {
         let hf_home = dir_stats(&cfg.hf_home);
         let envs = dir_stats(&cfg.envs_dir());
+        let uv_cache = dir_stats(&cfg.uv_cache_dir());
+        let runtimes = dir_stats(&cfg.runtimes_dir());
         let outputs = dir_stats(&cfg.outputs_dir());
         let voices = dir_stats(&cfg.voices_dir());
         let data_dir = dir_stats(&cfg.data_dir);
         let disk = crate::hardware::disk_space_for_path(&cfg.hf_home);
+        let data_disk = crate::hardware::disk_space_for_path(&cfg.data_dir);
         let total_bytes = hf_home["bytes"].as_u64().unwrap_or(0)
             + envs["bytes"].as_u64().unwrap_or(0)
+            + uv_cache["bytes"].as_u64().unwrap_or(0)
+            + runtimes["bytes"].as_u64().unwrap_or(0)
             + outputs["bytes"].as_u64().unwrap_or(0)
             + voices["bytes"].as_u64().unwrap_or(0);
         json!({
             "hf_home": hf_home,
             "envs": envs,
+            "uv_cache": uv_cache,
+            "runtimes": runtimes,
             "outputs": outputs,
             "voices": voices,
             "data_dir": data_dir,
             "total_bytes": total_bytes,
             "ffmpeg_available": has_ffmpeg(),
             "disk": disk,
+            "data_disk": data_disk,
         })
     })
     .await

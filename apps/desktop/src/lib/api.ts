@@ -983,6 +983,33 @@ export interface DesktopPrefs {
   close_to_tray: boolean;
   start_minimized: boolean;
   launch_at_login: boolean;
+  custom_data_dir?: string | null;
+}
+
+export interface RelocateDataDirResult {
+  data_dir: string;
+  moved_bytes: number;
+  freed_bytes: number;
+  url: string;
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<string | null>("pick_folder");
+}
+
+export async function relocateDataDir(
+  newDataDir: string,
+  migrateData: boolean,
+): Promise<RelocateDataDirResult> {
+  const result = await tauriInvoke<RelocateDataDirResult>("relocate_data_dir", {
+    newDataDir,
+    migrateData,
+  });
+  if (result?.url) {
+    useEngineUrlStore.getState().setBaseUrl(result.url);
+  }
+  return result;
 }
 
 export async function getDesktopPrefs(): Promise<DesktopPrefs> {

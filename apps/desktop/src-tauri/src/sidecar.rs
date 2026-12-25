@@ -135,6 +135,7 @@ pub fn studio_data_dir() -> Option<PathBuf> {
     std::env::var_os("VOICE_STUDIO_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .or_else(crate::desktop_prefs::load_custom_data_dir)
         .or_else(|| user_home_dir().map(|h| h.join(".voice-studio")))
 }
 
@@ -713,6 +714,7 @@ impl BackendState {
             cmd.env("VOICE_STUDIO_SDK_DIR", sdk);
         }
         if let Some(ref dir) = data_dir {
+            cmd.env("VOICE_STUDIO_DATA_DIR", dir);
             cmd.env("UV_CACHE_DIR", dir.join("uv-cache"));
             cmd.env("UV_PYTHON_INSTALL_DIR", dir.join("python"));
         }
