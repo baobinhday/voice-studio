@@ -91,6 +91,9 @@ import {
 import { InstalledModelDetail } from "./InstalledModelDetail";
 import { capLabelKey, formatCatalogLang, taskLabelKey } from "./modelLabels";
 
+/** Model details and per-model default voices are part of the web app only. */
+const HAS_MODEL_DETAILS = import.meta.env.VITE_WEB_APP === "true";
+
 interface CatalogResponse {
   hardware: HardwareSummary;
   items: CatalogModelItem[];
@@ -2440,7 +2443,7 @@ export function ModelHubPage() {
             </div>
           )}
 
-          {detailModel ? (
+          {HAS_MODEL_DETAILS && detailModel ? (
             <InstalledModelDetail
               key={detailModel.id}
               model={detailModel}
@@ -2499,15 +2502,21 @@ export function ModelHubPage() {
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            aria-label={t("modelDetailOpen").replace("{name}", displayName)}
-                            onClick={() => setDetailModelId(m.id)}
-                            className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-sm font-semibold text-foreground hover:text-accent"
-                          >
-                            <span className="truncate">{displayName}</span>
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                          </button>
+                          {HAS_MODEL_DETAILS ? (
+                            <button
+                              type="button"
+                              aria-label={t("modelDetailOpen").replace("{name}", displayName)}
+                              onClick={() => setDetailModelId(m.id)}
+                              className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-sm font-semibold text-foreground hover:text-accent"
+                            >
+                              <span className="truncate">{displayName}</span>
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+                          ) : (
+                            <span className="truncate text-sm font-semibold text-foreground">
+                              {displayName}
+                            </span>
+                          )}
                           {m.native_supported && <NativeBadge />}
                           {m.loaded && (
                             <Chip size="sm" variant="soft" color="success">
@@ -2545,7 +2554,7 @@ export function ModelHubPage() {
                           {formatBytes(m.size_bytes)} ·{" "}
                           <span className="font-mono">{m.hf_repo_id}</span>
                         </div>
-                        <CopyableId label={t("modelDetailAppId")} value={m.id} />
+                        {HAS_MODEL_DETAILS && <CopyableId label={t("modelDetailAppId")} value={m.id} />}
                       </div>
 
                       {renderInstalledModelActions(m)}
