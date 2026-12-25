@@ -10,6 +10,7 @@ import { type ApiEndpointDoc, type DocContext, fillPath } from "./apiDocsData";
 
 /** Large JSON answers and endless event streams would freeze the page if shown whole. */
 const MAX_SHOWN_CHARS = 100_000;
+const ENGINE_FILE = /^\/api\/v1\/(outputs|voices\/samples)\//;
 const AUDIO_FILE = /\.(wav|mp3|m4a|m4b|flac|ogg|opus|aac)$/i;
 
 interface TryResult {
@@ -20,7 +21,7 @@ interface TryResult {
   text?: string;
   truncated?: boolean;
   blob?: { url: string; type: string };
-  /** Files under /api/v1/outputs named by a JSON answer. */
+  /** Engine files named at the top level of a JSON answer. */
   files: string[];
 }
 
@@ -39,7 +40,7 @@ function readJsonAnswer(raw: string, baseUrl: string): { text: string; files: st
     const data: unknown = JSON.parse(raw);
     const values = data && typeof data === "object" ? Object.values(data) : [];
     const files = values.filter(
-      (v): v is string => typeof v === "string" && v.startsWith("/api/v1/outputs/"),
+      (v): v is string => typeof v === "string" && ENGINE_FILE.test(v),
     );
     return {
       text: JSON.stringify(data, null, 2),
