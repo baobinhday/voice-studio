@@ -21,6 +21,7 @@
 
 - Build từ chính `src` này với `VITE_WEB_APP="true"`; không tạo component riêng cho web.
 - `isTauriRuntime()` quyết định tính năng cần hệ điều hành; `useServerMode()` quyết định phần mạng và lưu trữ. Không suy cái này từ cái kia: `npm run dev:web` là trình duyệt với engine thường.
+- `useSessionStore` (`lib/session.ts`) quyết định hiện `SignInPage` hay workspace. Trạng thái `open` là không có đăng nhập: desktop và `npm run dev:web`. API trả 401 thì gọi `refreshSession()`.
 - `navigator.clipboard`, `crypto.randomUUID`, `navigator.mediaDevices` không có ngoài HTTPS/`localhost`. Dùng `lib/webCompat.ts`, `useMicRecorder`, `MicUnavailableAlert`.
 - Cửa sổ desktop rộng tối thiểu 960px, nhưng trình duyệt có thể là 390px. Trang mới phải kiểm tra ở cả hai.
 

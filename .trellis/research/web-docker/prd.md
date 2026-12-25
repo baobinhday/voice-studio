@@ -51,7 +51,7 @@
 - **REQ-6 Xuất hàng loạt:** Web dùng tải ZIP đã có; không hiện nút lưu vào thư mục.
 - **REQ-7 Ẩn phần chỉ có ở desktop:** phím tắt dictation, thu âm hệ thống, mở thư mục, khởi động lại engine, quyền macOS, nhập plugin bằng đường dẫn.
 - **REQ-8 Server mode:** Khi chạy Docker, người dùng không đổi được LAN, cổng và `HF_HOME` từ giao diện lẫn API. Xoá output và chẩn đoán hoạt động.
-- **REQ-9 Đăng nhập:** Một tài khoản chung ở nginx. Thiếu mật khẩu hoặc API key thì container dừng với thông báo rõ ràng.
+- **REQ-9 Đăng nhập:** Một tài khoản chung ở nginx, đăng nhập bằng trang trong app, có nút đăng xuất. Thiếu mật khẩu hoặc API key thì container dừng với thông báo rõ ràng.
 - **REQ-10 API cho client ngoài:** `/v1/*` và `/mcp` nhận Bearer API key, không qua mật khẩu web.
 - **REQ-11 Compose mẫu:** `docker-compose.yml`, `docker-compose.gpu.yml`, `.env.example` và hướng dẫn ngắn.
 - **REQ-12 Tự động build:** Push tag `v*.*.*` build cả hai image và đẩy lên GHCR với tag phiên bản và `latest`. Chạy tay thì chỉ build thử, không đẩy.

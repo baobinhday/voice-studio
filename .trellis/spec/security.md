@@ -14,9 +14,11 @@ Mô hình tin cậy: người dùng trên máy cục bộ được tin; trang we
 
 - `VOICE_STUDIO_SERVER_MODE=true` buộc bật LAN và không khởi động nếu thiếu `VOICE_STUDIO_API_KEY_HASH`. Chỉ nới quyền theo cờ này cho endpoint không đọc đường dẫn tuỳ ý; middleware đã kiểm tra key trước đó.
 - Không publish cổng engine. nginx (`apps/web/nginx/default.conf.template`) là ranh giới: xoá `Origin` trước khi chuyển tiếp nên **phải tự chặn** `Origin` khác `Host`.
-- `/api/v1/` nhận mật khẩu web (nginx gắn key nội bộ) hoặc Bearer của client. Hai `map` theo `$http_authorization` phải dùng cùng biểu thức, nếu không key nội bộ có thể gắn cho request chưa đăng nhập. `/v1/`, `/mcp` chỉ nhận Bearer và không bao giờ được gắn key nội bộ.
+- `/api/v1/` nhận cookie phiên (nginx gắn key nội bộ) hoặc Bearer của client. Key nội bộ chỉ được gắn khi `$signed_in` là `1`; giá trị rỗng phải trả 401, không kèm `WWW-Authenticate` để trình duyệt không hiện popup. `/v1/`, `/mcp` chỉ nhận Bearer và không bao giờ được gắn key nội bộ. File giao diện là công khai, không được chứa bí mật.
+- Đăng nhập nằm trong `apps/web/nginx/auth.js` (njs): cookie `voice_studio_session` ký HMAC, `HttpOnly`, `SameSite=Strict`, `Secure` khi qua HTTPS, hạn 30 ngày. Server không lưu phiên: đăng xuất chỉ xoá cookie ở trình duyệt đó; đổi `WEB_USERNAME`, `WEB_PASSWORD` hoặc `ENGINE_API_KEY` vô hiệu mọi phiên.
+- Giới hạn `/auth/login`: 10 lần/phút mỗi địa chỉ và 60 lần/phút tổng cộng, vì client trong mạng riêng giả được `X-Forwarded-For`.
 - Entrypoint engine băm rồi `unset` key trước khi `exec tini`, vì worker thừa hưởng môi trường và đọc được `/proc/1/environ`. Không dùng `init: true` của Compose.
-- Mọi API key và mật khẩu web đều có **toàn quyền** trên bản Docker, kể cả tạo key và duyệt chạy mã từ Hugging Face. Chưa có phân quyền hay khoá sau nhiều lần nhập sai.
+- Mọi API key và mật khẩu web đều có **toàn quyền** trên bản Docker, kể cả tạo key và duyệt chạy mã từ Hugging Face. Chưa có phân quyền.
 - `.dockerignore` là danh sách cho phép; thêm thư mục mới vào image thì phải khai báo ở đó.
 
 ## Endpoint nhận đường dẫn trên máy

@@ -9,7 +9,7 @@
 ## 1. Architecture & Component Boundaries
 
 ```text
-Trình duyệt ── Basic Auth ──► web (nginx :8080)
+Trình duyệt ─ cookie phiên ─► web (nginx :8080)
                                 ├─ /              → file tĩnh từ apps/web
                                 └─ /api/v1/*      → engine:6868, nginx gắn Bearer nội bộ
 Client OpenAI / MCP ─ Bearer ─► web
@@ -86,14 +86,14 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 
 ### 2.5. nginx
 
-- Basic Auth cho `/`, `/health` và `/api/v1/`. `/v1/` và `/mcp` không dùng Basic Auth vì cùng cần header `Authorization`.
-- `/api/v1/` cũng nhận `Authorization: Bearer <key>`: nginx bỏ qua Basic Auth, chuyển nguyên header và engine kiểm tra key. Không có Bearer thì bắt buộc mật khẩu web, nginx mới gắn key nội bộ. Hai `map` phải dùng cùng một biểu thức, nếu lệch thì key nội bộ có thể gắn cho request chưa đăng nhập.
+- Trang đăng nhập trong app thay Basic Auth (2026-12-25). `auth.js` (njs, có sẵn trong image nginx) kiểm tra mật khẩu và ký cookie; `/health` và `/api/v1/` cần cookie, file giao diện thì không. Chọn cách này thay vì để engine giữ phiên: engine, `.env` và compose của người dùng không phải đổi.
+- `/api/v1/` cũng nhận `Authorization: Bearer <key>`: nginx chuyển nguyên header và engine kiểm tra key. Không có Bearer thì phải có cookie hợp lệ, nginx mới gắn key nội bộ; còn lại trả 401.
 - Proxy đặt lại `Host`, xoá `Origin`. Vì thế nginx phải tự kiểm tra: có `Origin` mà host khác `$http_host` thì trả 403, áp dụng cho mọi location có proxy.
 - `proxy_buffering off` và `proxy_request_buffering off`; `proxy_read_timeout` 6 giờ vì endpoint suy luận chờ xong job mới trả lời.
 - `client_max_body_size` nhỉnh hơn 2 GiB một chút để phần bao multipart không bị chặn; engine giữ giới hạn chính xác.
 - `/healthz` không cần đăng nhập, chỉ trả trạng thái nginx.
 - Upstream dùng `resolve`, nên tạo lại container engine (đổi IP) không cần khởi động lại web.
-- Entrypoint tạo file mật khẩu và cấu hình từ biến môi trường, không ghi secret ra log.
+- Entrypoint kiểm tra biến bắt buộc và tạo cấu hình, không ghi secret ra log.
 
 ### 2.6. Image và compose
 
@@ -150,5 +150,5 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 
 - **Tương thích:** không đổi schema DB. Desktop không đặt server mode nên giữ hành vi cũ; thay đổi chung duy nhất là xử lý tín hiệu tắt.
 - **Lệch với spec:** `api-contracts.md` yêu cầu sửa cả FastAPI khi đổi hợp đồng. Task này không thêm endpoint upload vào FastAPI vì desktop không gọi nó và image không chứa FastAPI.
-- **Rủi ro chính:** Basic Auth qua HTTP để lộ mật khẩu trên mạng. Vì vậy mặc định chỉ mở `127.0.0.1`, tài liệu yêu cầu HTTPS khi mở ra ngoài.
+- **Rủi ro chính:** đăng nhập qua HTTP để lộ mật khẩu trên mạng. Vì vậy mặc định chỉ mở `127.0.0.1`, tài liệu yêu cầu HTTPS khi mở ra ngoài.
 - **Rollback:** đặt lại `VOICE_STUDIO_VERSION` về bản trước. Xoá phần web, Docker và workflow không ảnh hưởng desktop.

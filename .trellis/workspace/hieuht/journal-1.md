@@ -90,3 +90,24 @@ Topics: [.trellis/research/web-docker/implement.md](../../research/web-docker/im
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: Web sign-in page
+<!-- trellis-session: v=2 fp=c6a140f9d909fb15 -->
+
+**Date**: 2026-12-25
+**Task**: Web sign-in page
+**Branch**: `dev`
+
+### Summary
+
+Replaced nginx Basic Auth with an in-app sign-in page. nginx njs signs a 30-day HttpOnly cookie, so engine, .env and compose stay unchanged. Attempts are limited per address and in total. Sign-out only clears the browser cookie; changing the password ends every session.
+Topics: [.trellis/research/web-docker/implement.md](../../research/web-docker/implement.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

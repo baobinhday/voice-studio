@@ -41,6 +41,11 @@
   - [x] Cập nhật `.trellis/spec/` (architecture, api-contracts, security, desktop, build-test-release)
   - [x] Đối chiếu từng Acceptance Criterion, ghi rõ mục nào chưa kiểm chứng được
 
+- [x] **Phase 6: Trang đăng nhập thay popup của trình duyệt**
+  - [x] Phiên bằng cookie ký và giới hạn số lần thử trong `apps/web/nginx/`
+  - [x] `SignInPage.tsx`, `lib/session.ts`, nút đăng xuất trong `AppShell.tsx`, chuỗi ở 7 file locale
+  - *Kiểm chứng:* `npm run build:desktop`, build image web, chạy stack riêng rồi thử API và giao diện
+
 ---
 
 ## 2. Verification Commands
@@ -102,4 +107,12 @@ Chạy bằng `docker-compose.yml` trên Linux x86_64, không GPU, qua cổng we
 - Driver `dia` không cài được: `nari-tts` cần `triton==3.2.0`, chỉ có bản x64. Driver `dia2` cũng không cài được: `sphn` phải biên dịch bằng Rust, image không có. Các driver Linux khác có đủ gói theo `uv pip compile`, chưa cài thử từng cái.
 - Tag `v1.1.2` đẩy cả hai image với `linux/amd64` và `linux/arm64` (runner ARM của GitHub build engine trong 6 phút). Đã khởi động lại image ARM64 tải từ GHCR: 15/15 lần không sập.
 
-Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền, không giới hạn số lần đăng nhập sai) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn). Lỗi cắt chuỗi theo byte làm sập engine đã được sửa sau đợt rà này.
+**Trang đăng nhập (thêm ngày 2026-12-25).** Chạy trên stack riêng với image web build từ nguồn:
+
+- API: sai mật khẩu, body hỏng, cookie giả hoặc hết hạn, `Origin` lạ đều bị chặn; cookie không mở được `/v1` và `/mcp`; Bearer, SSE và upload 60 MB vẫn chạy.
+- Khoá: lần thứ 7 liên tiếp trả 429, địa chỉ khác không bị ảnh hưởng, giả `X-Forwarded-For` vẫn gặp giới hạn tổng.
+- Sau Traefik v3 với HTTPS: đăng nhập được, cookie có `Secure`.
+- Giao diện: đủ các trạng thái ở 390px và 1280px, sáng và tối; đổi mật khẩu khi trang đang mở thì trang tự về đăng nhập.
+- ARM64: chỉ kiểm tra image nginx có sẵn module njs, chưa chạy.
+
+Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn). Lỗi cắt chuỗi theo byte làm sập engine đã được sửa sau đợt rà này.

@@ -34,7 +34,7 @@ Theme: `useThemeStore` gắn class `light`/`dark` và `data-theme` lên `<html>`
 
 Theo `AGENTS.md`, mỗi màn hình có đủ: Normal, Loading, Empty, Error (có cách thử lại), Validation, Responsive.
 
-- Loading: `AGENTS.md` yêu cầu Skeleton, nhưng code hiện dùng `Spinner` và chưa có Skeleton nào. Màn hình mới theo quy tắc Skeleton; không cần đổi hàng loạt màn hình cũ.
+- Loading: `AGENTS.md` yêu cầu Skeleton, nhưng phần lớn code dùng `Spinner`; mẫu Skeleton ở `features/auth/SignInPage.tsx`. Màn hình mới theo quy tắc Skeleton; không cần đổi hàng loạt màn hình cũ.
 - Responsive: `AGENTS.md` yêu cầu kiểm tra 390px và 1280px, trong khi cửa sổ Tauri có `minWidth: 960`. Luôn kiểm tra 960px và 1280px; 390px chỉ xem được khi chạy trên trình duyệt.
 
 Kiểm chứng: `npm run build:desktop`, rồi xem ở cả hai theme và ít nhất hai ngôn ngữ (chuỗi tiếng Việt thường dài hơn tiếng Anh).
