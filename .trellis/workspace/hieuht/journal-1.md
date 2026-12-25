@@ -69,3 +69,24 @@ Topics: [.trellis/research/web-docker/implement.md](../../research/web-docker/im
 
 - Run docker.yml manually on GitHub, then push a release tag
 - Test docker-compose.gpu.yml on an NVIDIA machine
+
+
+## Session 3: Docker images for ARM64 (v1.1.2)
+<!-- trellis-session: v=2 fp=4ffc45e8d66e6ad0 -->
+
+**Date**: 2026-12-25
+**Task**: Docker images for ARM64 (v1.1.2)
+**Branch**: `dev`
+
+### Summary
+
+Published linux/arm64 next to linux/amd64. sea-g2p is compiled in the engine image; AWS-LC jitter entropy is disabled because it aborted the engine under emulation. Verified with QEMU and GitHub ARM runners, not on real ARM hardware. Dia and Dia2 cannot be installed on ARM64.
+Topics: [.trellis/research/web-docker/implement.md](../../research/web-docker/implement.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

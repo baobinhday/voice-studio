@@ -99,6 +99,7 @@ Chạy bằng `docker-compose.yml` trên Linux x86_64, không GPU, qua cổng we
 - Web: 401 khi chưa đăng nhập, 200 sau khi đăng nhập, 403 với `Origin` lạ.
 - Engine: ba worker trả lời `ping`; Whisper tiny chép đúng một đoạn tiếng Anh; `sea-g2p` tự build đọc được tiếng Việt; VieNeu v3 Turbo cài và tạo giọng được.
 - Sửa lỗi engine tự sập ở kết nối HTTPS đầu tiên do AWS-LC: trước khi sửa 3/30 lần, sau khi sửa 0/30.
-- Driver `dia` không cài được: `nari-tts` cần `triton==3.2.0`, chỉ có bản x64. Các driver Linux khác có đủ gói theo `uv pip compile`, chưa cài thử từng cái.
+- Driver `dia` không cài được: `nari-tts` cần `triton==3.2.0`, chỉ có bản x64. Driver `dia2` cũng không cài được: `sphn` phải biên dịch bằng Rust, image không có. Các driver Linux khác có đủ gói theo `uv pip compile`, chưa cài thử từng cái.
+- Tag `v1.1.2` đẩy cả hai image với `linux/amd64` và `linux/arm64` (runner ARM của GitHub build engine trong 6 phút). Đã khởi động lại image ARM64 tải từ GHCR: 15/15 lần không sập.
 
 Rà bảo mật: không thấy lỗi mới trong phần upload, key, nginx và workflow. Rủi ro còn lại nằm ở `.trellis/spec/security.md` (key có toàn quyền, không giới hạn số lần đăng nhập sai) và `.trellis/research/spec-code-drift.md` (MCP nhận đường dẫn). Lỗi cắt chuỗi theo byte làm sập engine đã được sửa sau đợt rà này.
