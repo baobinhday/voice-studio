@@ -10,6 +10,7 @@ pub mod inference;
 pub mod media;
 pub mod media_production;
 pub mod model_voices;
+pub mod pcm_stream;
 pub mod queue;
 pub mod routes;
 pub mod security;

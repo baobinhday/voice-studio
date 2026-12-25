@@ -17,6 +17,8 @@ pub struct Settings {
     pub sdk_dir: PathBuf,
     pub native_workers_dir: Option<PathBuf>,
     pub idle_unload_sec: u64,
+    /// Whether `/v1/audio/speech` honours `stream: true`.
+    pub tts_streaming: bool,
     pub lan_mode: bool,
     /// Containerized deployment: LAN mode is mandatory and network settings are locked.
     pub server_mode: bool,
@@ -82,6 +84,7 @@ impl Settings {
             sdk_dir,
             native_workers_dir,
             idle_unload_sec,
+            tts_streaming: true,
             lan_mode,
             server_mode,
             api_key_hash,
@@ -103,6 +106,7 @@ impl Settings {
             sdk_dir: PathBuf::from("packages/adapter-sdk"),
             native_workers_dir: None,
             idle_unload_sec: 300,
+            tts_streaming: true,
             lan_mode: false,
             server_mode: false,
             api_key_hash: None,

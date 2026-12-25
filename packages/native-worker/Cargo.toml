@@ -15,6 +15,7 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1.0"
+base64 = "0.22"
 hound = "3.5"
 libc = "0.2"
 libloading = "0.9"

@@ -635,6 +635,7 @@ async fn call_tool(state: Arc<AppState>, name: &str, args: &Value) -> Result<Val
                     extra_params: Value::Object(extra),
                     priority: 1,
                     record_history: true,
+                    pcm_tx: None,
                 },
             )
             .await

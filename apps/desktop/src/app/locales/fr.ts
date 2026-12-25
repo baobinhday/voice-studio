@@ -630,6 +630,9 @@ export const frDict: LocaleDict = {
   slotModeLabel: "Mode mémoire",
   slotModeDual: "Multitâche (Synthèse et transcription prêtes)",
   slotModeSingle: "Économie mémoire (<16 Go RAM)",
+  ttsStreamingLabel: "Diffuser la voix en continu via l'API",
+  ttsStreamingDesc:
+    "Les applications qui envoient “stream”: true à /v1/audio/speech commencent à lire l'audio WAV ou PCM avant la fin du texte. Si l'option est désactivée, elles reçoivent l'audio complet en une fois.",
   lanModeLabel: "Autoriser les appareils du Wi-Fi local (clé requise)",
   customPortLabel: "Port du moteur local",
   customPortHint: "1024–65535 (défaut 6868). Redémarrage automatique après modification.",

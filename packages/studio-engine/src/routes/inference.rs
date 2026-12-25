@@ -192,6 +192,7 @@ async fn generate_tts(
             extra_params: payload.extra_params,
             priority: 1,
             record_history: true,
+            pcm_tx: None,
         },
     )
     .await?;

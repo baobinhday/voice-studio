@@ -620,6 +620,9 @@ export const zhDict: LocaleDict = {
   slotModeLabel: "内存运行模式",
   slotModeDual: "多任务模式（同时保持 TTS 与 STT 就绪）",
   slotModeSingle: "省内存模式（<16 GB 内存设备推荐）",
+  ttsStreamingLabel: "通过 API 流式传输语音",
+  ttsStreamingDesc:
+    "向 /v1/audio/speech 发送 “stream”: true 的应用无需等待全文生成完毕，即可开始播放 WAV 或 PCM 音频。关闭后，应用将一次性收到完整音频。",
   lanModeLabel: "允许局域网 Wi-Fi 内其他设备访问（需密钥认证）",
   customPortLabel: "本地服务端口",
   customPortHint: "1024–65535（默认 6868）。修改后将自动重启引擎。",

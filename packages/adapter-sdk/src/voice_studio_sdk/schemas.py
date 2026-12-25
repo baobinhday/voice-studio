@@ -53,6 +53,7 @@ class SynthesisRequest(BaseModel):
     language: str | None = None
     speed: float = 1.0
     seed: int | None = None
+    stream: bool = False
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
 

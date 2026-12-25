@@ -283,6 +283,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
           { name: "voice", type: "string", descEn: "Voice ID, name, or preset:<id>", descVi: "Voice ID, tên giọng hoặc preset:<id>" },
           { name: "response_format", type: "string", descEn: "mp3 (default), wav, flac, opus, aac, pcm", descVi: "mp3 (mặc định), wav, flac, opus, aac, pcm" },
           { name: "speed", type: "number", descEn: "0.5 to 2.0 (default 1.0)", descVi: "0.5 đến 2.0 (mặc định 1.0)" },
+          { name: "stream", type: "boolean", descEn: "Send wav or pcm audio while it is generated (default false). Can be turned off in Settings", descVi: "Gửi dần âm thanh wav hoặc pcm trong lúc tạo (mặc định false). Có thể tắt trong Cài đặt" },
         ],
         buildSnippet: (lang, ctx) =>
           jsonRequestSnippet(

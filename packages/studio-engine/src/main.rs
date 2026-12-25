@@ -96,6 +96,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(idle) = saved.get("idle_unload_sec").and_then(|v| v.as_u64()) {
         cfg.idle_unload_sec = idle.clamp(30, 86_400);
     }
+    if let Some(flag) = saved.get("tts_streaming").and_then(|v| v.as_bool()) {
+        cfg.tts_streaming = flag;
+    }
     if let Some(mode) = saved.get("slot_mode").and_then(|v| v.as_str())
         && matches!(mode, "dual" | "single")
     {

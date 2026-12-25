@@ -7,6 +7,17 @@ use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 
 use crate::error::WorkerError;
 
+/// Convert one normalized float32 sample to PCM16, mapping non-finite input to silence.
+#[must_use]
+pub fn sample_to_pcm16(sample: f32) -> i16 {
+    let clamped = if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    (clamped * 32767.0).round() as i16
+}
+
 /// Write normalized float32 samples (`[-1.0, 1.0]`) as a mono PCM16 WAV file.
 ///
 /// Returns the written audio duration in seconds.
@@ -29,13 +40,7 @@ pub fn write_wav_mono_pcm16(
     };
     let mut writer = WavWriter::create(path, spec)?;
     for &sample in samples {
-        let clamped = if sample.is_finite() {
-            sample.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
-        let pcm16 = (clamped * 32767.0).round() as i16;
-        writer.write_sample(pcm16)?;
+        writer.write_sample(sample_to_pcm16(sample))?;
     }
     writer.finalize()?;
 

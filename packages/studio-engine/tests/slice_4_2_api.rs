@@ -25,7 +25,7 @@ use tokio::sync::{RwLock, watch};
 use tower::ServiceExt;
 
 const FAKE_NATIVE_WORKER: &str = r#"#!/usr/bin/env python3
-import json, os, struct, sys, wave
+import base64, json, os, struct, sys, time, wave
 
 def write_tone_wav(path, sr=16000, frames=1600):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -57,7 +57,25 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
         out_path = params["output_path"]
+        if "boom" in params["text"]:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "boom"}}) + "\n")
+            sys.stdout.flush()
+            continue
         write_tone_wav(out_path, sr=24000, frames=2400)
+        if params.get("stream") and "live" in params["text"]:
+            for seq in range(2):
+                pcm = struct.pack("<1200h", *([1000] * 1200))
+                sys.stdout.write(json.dumps({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/audio_chunk",
+                    "params": {"seq": seq, "pcm_b64": base64.b64encode(pcm).decode(), "sample_rate": 24000, "is_final": False},
+                }) + "\n")
+                sys.stdout.flush()
+                # Hold the second half until the test has received the first one.
+                release = os.path.join(os.path.dirname(out_path), "release")
+                deadline = time.time() + 10
+                while seq == 0 and not os.path.exists(release) and time.time() < deadline:
+                    time.sleep(0.01)
         res = {"audio_path": out_path, "sample_rate": 24000, "duration_sec": 0.1}
     elif method == "transcribe":
         sys.stdout.write(json.dumps({
@@ -160,6 +178,10 @@ async fn make_state_with_native_drivers() -> (tempfile::TempDir, Arc<AppState>) 
     cfg.drivers_dir = drivers_dir;
     cfg.native_workers_dir = Some(native_dir);
     cfg.ensure_dirs().unwrap();
+    // The fake workers never load ONNX Runtime; a placeholder keeps the engine from downloading it.
+    let ort_dir = cfg.runtimes_dir().join("onnxruntime");
+    fs::create_dir_all(&ort_dir).unwrap();
+    fs::write(ort_dir.join("libonnxruntime.so"), b"").unwrap();
 
     let db = Database::connect(&cfg.db_path()).await.unwrap();
     db.init_schema().await.unwrap();
@@ -495,4 +517,103 @@ async fn voices_tts_stt_openai_and_path_traversal_end_to_end() {
     state.pool.stop().await;
     state.queue.stop().await;
     state.db.close().await;
+}
+
+async fn state_with_tts_model() -> (tempfile::TempDir, Arc<AppState>) {
+    let (tmp, state) = make_state_with_native_drivers().await;
+    let dir = tmp.path().join("m_tts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("model.onnx"), b"onnx").unwrap();
+    state
+        .db
+        .insert_model("org/fake-tts", "main", "tts", "fake-tts", &dir.to_string_lossy(), 100, "ready")
+        .await
+        .unwrap();
+    (tmp, state)
+}
+
+fn speech_request(input: &str, format: &str) -> Request<Body> {
+    let body = json!({
+        "model": "org/fake-tts",
+        "input": input,
+        "response_format": format,
+        "stream": true,
+    });
+    Request::post("/v1/audio/speech")
+        .header(header::HOST, "127.0.0.1:6868")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn openai_speech_streams_audio_before_the_job_finishes() {
+    let (_tmp, state) = state_with_tts_model().await;
+    let app = build_router(state.clone());
+
+    let resp = app.oneshot(speech_request("live", "wav")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["x-sample-rate"], "24000");
+    let mut body = resp.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..4], b"RIFF");
+    assert!(first.len() > 44);
+    // The worker is still waiting for this file, so the audio above really came early.
+    let outputs = state.settings.read().await.outputs_dir();
+    fs::write(outputs.join("release"), b"").unwrap();
+
+    let rest = body.collect().await.unwrap().to_bytes();
+    assert_eq!(first.len() + rest.len(), 44 + 2400 * 2);
+    assert_eq!(state.db.list_generations(10).await.unwrap().len(), 1);
+    state.queue.stop().await;
+}
+
+#[tokio::test]
+async fn openai_speech_streams_whole_segments_when_worker_cannot() {
+    let (_tmp, state) = state_with_tts_model().await;
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(speech_request("xin chao [pause 0.5s] viet nam", "pcm"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let audio = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(audio.len(), (2400 + 12_000 + 2400) * 2);
+    state.queue.stop().await;
+}
+
+#[tokio::test]
+async fn openai_speech_stream_reports_failure_before_audio_as_status() {
+    let (_tmp, state) = state_with_tts_model().await;
+    let resp = build_router(state.clone())
+        .oneshot(speech_request("boom", "wav"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(read_json(resp).await["detail"].as_str().unwrap().contains("boom"));
+    state.queue.stop().await;
+}
+
+#[tokio::test]
+async fn tts_streaming_setting_turns_streaming_off() {
+    let (_tmp, state) = state_with_tts_model().await;
+    let app = build_router(state.clone());
+    let patch = Request::patch("/api/v1/settings")
+        .header(header::HOST, "127.0.0.1:6868")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "tts_streaming": false }).to_string()))
+        .unwrap();
+    let settings = read_json(app.clone().oneshot(patch).await.unwrap()).await;
+    assert_eq!(settings["tts_streaming"], false);
+    let saved = state.db.get_all_settings().await.unwrap();
+    assert_eq!(saved.get("tts_streaming"), Some(&json!(false)));
+
+    let resp = app.oneshot(speech_request("live", "wav")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!resp.headers().contains_key("x-sample-rate"));
+    let audio = resp.into_body().collect().await.unwrap().to_bytes();
+    // A complete WAV file with its real length.
+    assert_eq!(&audio[40..44], &4800_u32.to_le_bytes());
+    state.queue.stop().await;
 }

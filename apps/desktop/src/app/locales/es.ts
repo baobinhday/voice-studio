@@ -630,6 +630,9 @@ export const esDict: LocaleDict = {
   slotModeLabel: "Modo de memoria",
   slotModeDual: "Multitarea (Mantener voz y transcripción listos)",
   slotModeSingle: "Ahorro de memoria (<16 GB RAM)",
+  ttsStreamingLabel: "Transmitir voz por la API",
+  ttsStreamingDesc:
+    "Las aplicaciones que envían “stream”: true a /v1/audio/speech empiezan a reproducir audio WAV o PCM antes de terminar todo el texto. Si está desactivado, reciben el audio completo de una vez.",
   lanModeLabel: "Permitir otros dispositivos en tu Wi-Fi local (requiere clave)",
   customPortLabel: "Puerto local del motor",
   customPortHint: "1024–65535 (predeterminado 6868). El motor se reinicia automáticamente al cambiarlo.",

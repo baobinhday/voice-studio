@@ -2,8 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::audio::sample_to_pcm16;
 
 /// Incoming newline-delimited JSON-RPC 2.0 request envelope.
 #[derive(Debug, Clone, Deserialize)]
@@ -98,6 +102,9 @@ pub struct SynthesisRequest {
     pub speed: f32,
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Ask for `notifications/audio_chunk` while generating. Workers may ignore it.
+    #[serde(default)]
+    pub stream: bool,
     #[serde(default)]
     pub extra_params: BTreeMap<String, Value>,
 }
@@ -184,4 +191,23 @@ pub struct AudioChunkNotification {
     pub pcm_b64: Option<String>,
     pub sample_rate: u32,
     pub is_final: bool,
+}
+
+impl AudioChunkNotification {
+    /// Build a non-final chunk carrying mono little-endian PCM16 inline.
+    #[must_use]
+    pub fn from_mono_samples(seq: u64, samples: &[f32], sample_rate: u32) -> Self {
+        let pcm: Vec<u8> = samples
+            .iter()
+            .flat_map(|&s| sample_to_pcm16(s).to_le_bytes())
+            .collect();
+        Self {
+            job_id: None,
+            seq,
+            chunk_path: None,
+            pcm_b64: Some(BASE64.encode(pcm)),
+            sample_rate,
+            is_final: false,
+        }
+    }
 }

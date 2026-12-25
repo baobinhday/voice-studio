@@ -151,6 +151,34 @@ pub fn write_pcm16_wav(
     Ok(frames as f64 / f64::from(sample_rate.max(1)))
 }
 
+/// Read a WAV file as its header plus raw sample bytes.
+pub fn read_wav_data(path: &Path) -> Result<(WavHeader, Vec<u8>), AppError> {
+    let bytes = fs::read(path)?;
+    let hdr = parse_wav_header(&bytes)?;
+    let end = hdr.data_offset.saturating_add(hdr.data_len).min(bytes.len());
+    let data = bytes[hdr.data_offset..end].to_vec();
+    Ok((hdr, data))
+}
+
+/// Length in bytes of the crossfade between two PCM16 segments without a pause.
+pub(crate) fn crossfade_bytes(sample_rate: u32, channels: u16) -> usize {
+    let frames = u64::from(sample_rate) * u64::from(ZERO_PAUSE_CROSSFADE_MS) / 1000;
+    frames as usize * usize::from(channels) * 2
+}
+
+/// Blend the end of one PCM16 segment (`tail`) into the equally long start of the next (`head`).
+pub(crate) fn crossfade_pcm16(tail: &[u8], head: &mut [u8], channels: u16) {
+    let frame_bytes = usize::from(channels) * 2;
+    let frames = (head.len() / frame_bytes) as f32;
+    for (i, (old, new)) in tail.chunks_exact(2).zip(head.chunks_exact_mut(2)).enumerate() {
+        let t = ((i / usize::from(channels)) as f32 + 0.5) / frames;
+        let a = f32::from(i16::from_le_bytes([old[0], old[1]]));
+        let b = f32::from(i16::from_le_bytes([new[0], new[1]]));
+        let mixed = (a * (1.0 - t) + b * t).round() as i16;
+        new.copy_from_slice(&mixed.to_le_bytes());
+    }
+}
+
 /// Concatenate compatible PCM16 WAV chunk files with optional silence padding or 12ms zero-pause crossfade.
 pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<(u32, f64), AppError> {
     if segments.is_empty() {
@@ -186,33 +214,12 @@ pub fn stitch_wav_files(segments: &[(PathBuf, f64)], out_path: &Path) -> Result<
 
         let mut did_crossfade = false;
         if should_crossfade {
-            let frame_bytes = usize::from(channels) * 2;
-            let xfade_frames =
-                ((u64::from(sample_rate) * u64::from(ZERO_PAUSE_CROSSFADE_MS)) / 1000) as usize;
-            let min_bytes = xfade_frames.saturating_mul(2).saturating_mul(frame_bytes);
-            if xfade_frames >= 8 && merged.len() >= min_bytes && seg_pcm.len() >= min_bytes {
-                let start_byte = merged.len() - xfade_frames * frame_bytes;
-                let denom = xfade_frames as f32;
-                for f in 0..xfade_frames {
-                    let t = (f as f32 + 0.5) / denom;
-                    let inv = 1.0 - t;
-                    for ch in 0..usize::from(channels) {
-                        let off = f * frame_bytes + ch * 2;
-                        let a = i16::from_le_bytes([
-                            merged[start_byte + off],
-                            merged[start_byte + off + 1],
-                        ]) as f32;
-                        let b = i16::from_le_bytes([seg_pcm[off], seg_pcm[off + 1]]) as f32;
-                        let sample = (a * inv + b * t)
-                            .round()
-                            .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
-                            as i16;
-                        let out_bytes = sample.to_le_bytes();
-                        merged[start_byte + off] = out_bytes[0];
-                        merged[start_byte + off + 1] = out_bytes[1];
-                    }
-                }
-                merged.extend_from_slice(&seg_pcm[xfade_frames * frame_bytes..]);
+            let xfade = crossfade_bytes(sample_rate, channels);
+            if merged.len() >= xfade * 2 && seg_pcm.len() >= xfade * 2 {
+                let tail = merged.split_off(merged.len() - xfade);
+                let joint = merged.len();
+                merged.extend_from_slice(seg_pcm);
+                crossfade_pcm16(&tail, &mut merged[joint..joint + xfade], channels);
                 did_crossfade = true;
             }
         }
@@ -240,7 +247,7 @@ const MID_CLAUSE_OVERFLOW_PAUSE_SEC: f64 = 0.0;
 const ZERO_PAUSE_CROSSFADE_MS: u32 = 12;
 const MIN_ORPHAN_WORDS: usize = 4;
 const MIN_ORPHAN_CHARS: usize = 30;
-const MAX_PAUSE_SEC: f64 = 10.0;
+pub(crate) const MAX_PAUSE_SEC: f64 = 10.0;
 
 /// Per-model sentence-preserving chunking thresholds synchronized with worker safety ceilings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

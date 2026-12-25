@@ -688,6 +688,7 @@ async fn preview_model_preset_voice(
                         job_id: None,
                         report_progress: false,
                         voice_anchor_path: None,
+                        pcm_tx: None,
                     },
                 )
                 .await;

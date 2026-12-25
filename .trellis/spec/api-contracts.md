@@ -9,7 +9,7 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
 - Model nhận UUID nội bộ hoặc `org/repo` của Hugging Face; bỏ trống thì lấy model mới cài nhất của task.
 - Audio trả qua `audio_url` = `/api/v1/outputs/<filename>`. Client không tự ghép đường dẫn hệ thống.
 - `speed` bị kẹp về 0.5–2.0.
-- Endpoint suy luận chờ xong job rồi mới trả lời; theo dõi tiến độ qua SSE.
+- Endpoint suy luận chờ xong job rồi mới trả lời (trừ `/v1/audio/speech` với `stream: true`); theo dõi tiến độ qua SSE.
 
 ## Nhóm route
 
@@ -35,7 +35,10 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
 
 ## Tương thích OpenAI
 
-- `POST /v1/audio/speech`: `response_format` là `mp3` (mặc định), `opus`, `aac`, `flac`, `wav`, `pcm`. Trả bytes khi đã tạo xong, không stream dần.
+- `POST /v1/audio/speech`: `response_format` là `mp3` (mặc định), `opus`, `aac`, `flac`, `wav`, `pcm`. Mặc định trả bytes khi đã tạo xong.
+  - `stream: true` với `wav` hoặc `pcm` gửi audio dần, kèm header `X-Sample-Rate`; WAV có độ dài `0xFFFFFFFF`. Định dạng khác bỏ qua `stream`.
+  - Lỗi trước đoạn audio đầu tiên trả mã HTTP bình thường; lỗi sau đó ngắt body. Client ngắt kết nối thì job dừng ở ranh giới segment, không huỷ giữa lời gọi worker vì sẽ phải nạp lại model.
+  - Setting `tts_streaming` (mặc định bật) tắt tính năng này: request `stream: true` vẫn chạy nhưng nhận audio trọn vẹn.
 - `POST /v1/audio/transcriptions`: multipart; `response_format` là `json`, `text`, `srt`, `vtt`, `verbose_json`.
 - `GET /v1/audio/voices` là phần mở rộng, không có trong API của OpenAI.
 
@@ -52,4 +55,4 @@ Payload: `{"type", "timestamp", "data"}`, tên event trùng `type`. Các event: 
 
 ## Khi đổi hợp đồng
 
-Sửa cùng lúc: route Rust, bản FastAPI tương ứng (trừ upload video và server mode, chỉ có ở engine Rust), kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.
+Sửa cùng lúc: route Rust, bản FastAPI tương ứng (trừ upload video, server mode và stream giọng nói, chỉ có ở engine Rust), kiểu TypeScript trong `apps/desktop/src/lib/api.ts`, tài liệu trong ứng dụng `apps/desktop/src/features/integrations/apiDocsData.ts`, và test trong `packages/studio-engine/tests/`. Chỉ thêm trường; không đổi nghĩa trường đã có.

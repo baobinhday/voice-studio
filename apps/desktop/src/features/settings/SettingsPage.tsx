@@ -54,6 +54,8 @@ interface EngineSettingsSnapshot {
   port?: number;
   configured_port?: number;
   server_mode?: boolean;
+  /** Missing on engines without speech streaming. */
+  tts_streaming?: boolean;
 }
 
 interface DirStatsItem {
@@ -127,17 +129,19 @@ export function SettingsPage() {
     updateDesktopPrefsMut.mutate({ ...current, [key]: value });
   };
 
+  const saved = settingsQuery.data;
+  const savedHfHome = saved?.hf_home;
+  const savedIdleUnloadSec = saved?.idle_unload_sec;
+  const savedSlotMode = saved?.slot_mode;
+  const savedPort = saved?.configured_port ?? saved?.port;
+
+  // Depends on single fields so the streaming switch does not reset unsaved edits.
   useEffect(() => {
-    if (settingsQuery.data) {
-      setHfHome(settingsQuery.data.hf_home);
-      setIdleUnloadSec(settingsQuery.data.idle_unload_sec);
-      setSlotMode(settingsQuery.data.slot_mode);
-      const p = settingsQuery.data.configured_port ?? settingsQuery.data.port;
-      if (typeof p === "number" && p >= 1024) {
-        setPortInput(String(p));
-      }
-    }
-  }, [settingsQuery.data]);
+    if (savedHfHome !== undefined) setHfHome(savedHfHome);
+    if (savedIdleUnloadSec !== undefined) setIdleUnloadSec(savedIdleUnloadSec);
+    if (savedSlotMode !== undefined) setSlotMode(savedSlotMode);
+    if (typeof savedPort === "number" && savedPort >= 1024) setPortInput(String(savedPort));
+  }, [savedHfHome, savedIdleUnloadSec, savedSlotMode, savedPort]);
 
   const serverMode = settingsQuery.data?.server_mode ?? false;
   const currentConfiguredPort =
@@ -181,6 +185,23 @@ export function SettingsPage() {
     },
     onError: (err: Error) => {
       setPortInput(String(currentConfiguredPort));
+      toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
+    },
+  });
+
+  const ttsStreamingMut = useMutation({
+    mutationFn: (enabled: boolean) =>
+      apiFetch<EngineSettingsSnapshot>("/api/v1/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ tts_streaming: enabled }),
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<EngineSettingsSnapshot>(["settings"], (old) =>
+        old ? { ...old, tts_streaming: updated.tts_streaming } : updated,
+      );
+      toast.success(t("toastSettingsSaved"));
+    },
+    onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });
@@ -488,6 +509,36 @@ export function SettingsPage() {
               </div>
             </Card.Content>
           </Card>
+
+          {settingsQuery.data?.tts_streaming !== undefined && (
+            <Card>
+              <Card.Content>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <p id="tts-streaming-label" className="text-sm font-medium">
+                      {t("ttsStreamingLabel")}
+                    </p>
+                    <p id="tts-streaming-desc" className="text-xs text-muted">
+                      {t("ttsStreamingDesc")}
+                    </p>
+                  </div>
+                  <Switch
+                    aria-labelledby="tts-streaming-label"
+                    aria-describedby="tts-streaming-desc"
+                    isSelected={settingsQuery.data.tts_streaming}
+                    isDisabled={ttsStreamingMut.isPending}
+                    onChange={(checked) => ttsStreamingMut.mutate(checked)}
+                  >
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Content>
+                  </Switch>
+                </div>
+              </Card.Content>
+            </Card>
+          )}
 
           {isTauriRuntime() && (
             <Card>

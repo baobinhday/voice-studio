@@ -638,6 +638,9 @@ export const viDict: LocaleDict = {
   slotModeLabel: "Chế độ bộ nhớ",
   slotModeDual: "Đa nhiệm (Giữ cả mô hình đọc & nghe)",
   slotModeSingle: "Tiết kiệm bộ nhớ (<16 GB RAM)",
+  ttsStreamingLabel: "Phát giọng nói dần qua API",
+  ttsStreamingDesc:
+    "Ứng dụng gửi “stream”: true tới /v1/audio/speech sẽ nghe được âm thanh WAV hoặc PCM trước khi đọc xong cả văn bản. Khi tắt, ứng dụng nhận âm thanh hoàn chỉnh một lần.",
   lanModeLabel: "Cho phép thiết bị khác trên cùng Wi-Fi kết nối (yêu cầu access key)",
   customPortLabel: "Cổng máy chủ nội bộ (Port)",
   customPortHint: "Từ 1024 đến 65535 (mặc định 6868). Tự khởi động lại Engine khi đổi cổng.",

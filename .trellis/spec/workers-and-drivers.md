@@ -13,6 +13,7 @@ Mỗi dòng là một JSON. Áp dụng như nhau cho worker Rust và Python.
 | `list_voices`, `unload`, `shutdown` | |
 | `notifications/progress`, `notifications/audio_chunk` | Thông báo một chiều, không có `id` |
 
+- **`synthesize` với `stream: true`** cho phép worker gửi `notifications/audio_chunk` (`pcm_b64` là PCM16 mono). Tổng các đoạn phải trùng với file `output_path`. Worker không hỗ trợ thì bỏ qua; engine sẽ gửi cả segment khi xong. Hiện chỉ VieNeu v3 gửi, và chỉ khi `speed` là 1.0.
 - **stdout chỉ dành cho RPC.** Runner Python chuyển `print` sang stderr; worker Rust đổi hướng `fd 1` sang `fd 2` bằng `isolate_rpc_stdout`. Đừng ghi log ra stdout.
 - **Lời gọi bị huỷ hoặc quá hạn làm hỏng luồng.** `WorkerProcess::call` đánh dấu `desynced` trước khi ghi và chỉ gỡ khi nhận đúng `id`. Worker `desynced` bị coi là chết và phải thay, không dùng lại.
 - Schema ở hai nơi phải khớp: `packages/adapter-sdk/src/voice_studio_sdk/schemas.py` và `packages/native-worker/crates/native-worker-rpc/src/protocol.rs`.

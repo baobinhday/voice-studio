@@ -621,6 +621,9 @@ export const koDict: LocaleDict = {
   slotModeLabel: "메모리 모드",
   slotModeDual: "멀티태스크 (TTS와 STT 모두 대기)",
   slotModeSingle: "메모리 절약 (<16 GB RAM)",
+  ttsStreamingLabel: "API로 음성 스트리밍",
+  ttsStreamingDesc:
+    "/v1/audio/speech에 “stream”: true를 보내는 앱은 전체 텍스트가 끝나기 전에 WAV 또는 PCM 오디오 재생을 시작할 수 있습니다. 끄면 완성된 오디오를 한 번에 받습니다.",
   lanModeLabel: "동일 Wi-Fi 내 다른 기기 연결 허용 (액세스 키 필요)",
   customPortLabel: "로컬 엔진 포트",
   customPortHint: "1024–65535 (기본 6868). 변경 시 엔진이 자동으로 재시작됩니다.",

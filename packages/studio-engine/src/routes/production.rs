@@ -484,6 +484,7 @@ pub async fn render_dialogue_pipeline(
                             job_id: (!job_id.is_empty()).then(|| job_id.clone()),
                             report_progress: false,
                             voice_anchor_path: anchor_path,
+                            pcm_tx: None,
                         },
                     )
                     .await
@@ -654,6 +655,7 @@ pub async fn dub_srt_pipeline(
                             job_id: (!job_id.is_empty()).then(|| job_id.clone()),
                             report_progress: false,
                             voice_anchor_path: anchor,
+                            pcm_tx: None,
                         },
                     )
                     .await
@@ -925,6 +927,7 @@ pub async fn run_batch_pipeline(
                             job_id: (!job_id.is_empty()).then(|| job_id.clone()),
                             report_progress: false,
                             voice_anchor_path: anchor,
+                            pcm_tx: None,
                         },
                     )
                     .await
@@ -1094,6 +1097,7 @@ pub async fn export_audiobook_pipeline(
                             job_id: (!job_id.is_empty()).then(|| job_id.clone()),
                             report_progress: false,
                             voice_anchor_path: anchor,
+                            pcm_tx: None,
                         },
                     )
                     .await

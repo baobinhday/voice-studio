@@ -4,15 +4,17 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Multipart, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::DateTime;
+use futures_util::stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::unbounded_channel;
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -20,6 +22,7 @@ use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline,
 use crate::media::{
     TranscriptSegment, convert_wav_to_format, format_segments_as_srt, format_segments_as_vtt,
 };
+use crate::pcm_stream::streaming_wav_header;
 use crate::routes::voices::{
     collect_loaded_model_ids, serialize_voice_enriched, sync_all_tts_presets_if_needed,
 };
@@ -55,6 +58,9 @@ struct OpenAiSpeechRequest {
     response_format: String,
     #[serde(default = "default_speed")]
     speed: f32,
+    /// Send `wav`/`pcm` audio while it is generated. Other formats are always sent complete.
+    #[serde(default)]
+    stream: bool,
 }
 
 fn default_format() -> String {
@@ -158,20 +164,24 @@ async fn audio_speech(
             "unsupported response_format: {fmt}"
         )));
     }
-    let res = run_tts_pipeline(
-        state.clone(),
-        TtsPipelineRequest {
-            model_id_or_repo: payload.model,
-            text: payload.input,
-            voice_id_or_name: payload.voice,
-            speed: payload.speed.clamp(0.5, 2.0),
-            language: None,
-            extra_params: json!({}),
-            priority: 1,
-            record_history: true,
-        },
-    )
-    .await?;
+    let request = TtsPipelineRequest {
+        model_id_or_repo: payload.model,
+        text: payload.input,
+        voice_id_or_name: payload.voice,
+        speed: payload.speed.clamp(0.5, 2.0),
+        language: None,
+        extra_params: json!({}),
+        priority: 1,
+        record_history: true,
+        pcm_tx: None,
+    };
+    if payload.stream
+        && matches!(fmt.as_str(), "wav" | "pcm")
+        && state.settings.read().await.tts_streaming
+    {
+        return stream_speech(state, request, &fmt).await;
+    }
+    let res = run_tts_pipeline(state.clone(), request).await?;
 
     let wav_path_str = res
         .get("audio_path")
@@ -198,6 +208,52 @@ async fn audio_speech(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime_for_format(&fmt))
         .body(Body::from(bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// Answer with audio as the pipeline produces it.
+///
+/// Waits for the first audio so failures before that still get a proper error status. A later
+/// failure aborts the response body.
+async fn stream_speech(
+    state: Arc<AppState>,
+    mut request: TtsPipelineRequest,
+    fmt: &str,
+) -> Result<Response, AppError> {
+    let (tx, mut rx) = unbounded_channel();
+    request.pcm_tx = Some(tx);
+    let job = tokio::spawn(run_tts_pipeline(state, request));
+
+    let Some(first) = rx.recv().await else {
+        job.await.map_err(|e| AppError::Internal(e.to_string()))??;
+        return Err(AppError::Internal("TTS produced no audio".into()));
+    };
+    let mut head = if fmt == "wav" {
+        streaming_wav_header(first.sample_rate, first.channels)
+    } else {
+        Vec::new()
+    };
+    head.extend(first.data);
+
+    let rest = stream::unfold(Some((rx, job)), |live| async move {
+        let (mut rx, job) = live?;
+        if let Some(chunk) = rx.recv().await {
+            return Some((Ok(Bytes::from(chunk.data)), Some((rx, job))));
+        }
+        let error = match job.await {
+            Ok(Ok(_)) => return None,
+            Ok(Err(err)) => err.to_string(),
+            Err(err) => err.to_string(),
+        };
+        Some((Err(std::io::Error::other(error)), None))
+    });
+    let body = stream::StreamExt::chain(stream::iter([Ok(Bytes::from(head))]), rest);
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime_for_format(fmt))
+        .header("x-sample-rate", first.sample_rate)
+        .body(Body::from_stream(body))
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 

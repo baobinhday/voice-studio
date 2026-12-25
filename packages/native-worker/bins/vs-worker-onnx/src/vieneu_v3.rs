@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use native_worker_g2p::{SeaG2pRuntime, split_text_chunks};
 use native_worker_rpc::audio::{read_wav_mono_f32, time_stretch_wsola, write_wav_mono_pcm16};
 use native_worker_rpc::{
-    NotificationSender, ProgressNotification, SynthesisRequest, SynthesisResult, VoiceInfo,
-    WorkerError,
+    AudioChunkNotification, NotificationSender, ProgressNotification, SynthesisRequest,
+    SynthesisResult, VoiceInfo, WorkerError,
 };
 use ort::session::{Session, SessionInputValue, SessionInputs};
 use ort::value::{DynValue, Tensor};
@@ -31,6 +31,8 @@ const MAX_REF_SECONDS: f32 = 8.0;
 const CHUNK_MAX_CHARS: usize = 380;
 const CHUNK_PAUSE_SAMPLES: usize = 3_840; // 80 ms @ 48 kHz
 const MOSS_DECODE_WINDOW: usize = 25;
+/// First streamed window; later ones grow up to `MOSS_DECODE_WINDOW` so playback stays ahead.
+const STREAM_FIRST_WINDOW: usize = 4;
 const DEFAULT_MAX_NEW_FRAMES: usize = 420;
 const DEFAULT_REP_WINDOW: usize = 64;
 const DEFAULT_REP_PENALTY: f32 = 1.2;
@@ -1227,101 +1229,123 @@ impl VieNeuV3Engine {
         Ok(MossStreamState { values })
     }
 
+    fn can_decode_incrementally(&self) -> bool {
+        self.codec_stream_spec.is_some() && self.sess_codec_step.is_some()
+    }
+
+    /// Decode the next frames of one utterance, carrying codec caches forward in `state`.
+    fn decode_moss_window(
+        &mut self,
+        state: &mut MossStreamState,
+        frames: &[i64],
+    ) -> Result<Vec<f32>, WorkerError> {
+        let n_vq = self.cfg.n_vq;
+        let chunk_frames = frames.len() / n_vq;
+        let (Some(spec), Some(sess)) =
+            (self.codec_stream_spec.as_ref(), self.sess_codec_step.as_mut())
+        else {
+            return Err(WorkerError::Runtime("no MOSS streaming decoder loaded".into()));
+        };
+        let slice_i32: Vec<i32> = frames.iter().map(|&c| c as i32).collect();
+        let mut mono = Vec::with_capacity(chunk_frames * CODEC_SAMPLES_PER_FRAME);
+
+        let mut feed: Vec<(Cow<'static, str>, SessionInputValue<'_>)> =
+            Vec::with_capacity(2 + state.values.len());
+        feed.push((
+            Cow::Borrowed("audio_codes"),
+            Tensor::from_array(([1usize, chunk_frames, n_vq], slice_i32))
+                .map_err(|e| WorkerError::Runtime(format!("moss codes error: {e}")))?
+                .into(),
+        ));
+        feed.push((
+            Cow::Borrowed("audio_code_lengths"),
+            Tensor::from_array(([1usize], vec![chunk_frames as i32]))
+                .map_err(|e| WorkerError::Runtime(format!("moss lengths error: {e}")))?
+                .into(),
+        ));
+        for (name, val) in state.values.drain() {
+            feed.push((Cow::Owned(name), val.into()));
+        }
+
+        let mut out = sess
+            .run(SessionInputs::from(feed))
+            .map_err(|e| WorkerError::Runtime(format!("MOSS decode_step failed: {e}")))?;
+        let (audio_shape, audio_data) = out["audio"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| WorkerError::Runtime(format!("MOSS audio extract error: {e}")))?;
+        let (_, len_data) = out["audio_lengths"]
+            .try_extract_tensor::<i32>()
+            .map_err(|e| WorkerError::Runtime(format!("MOSS audio_lengths error: {e}")))?;
+
+        let channels = audio_shape.get(1).copied().unwrap_or(1) as usize;
+        let stride = audio_shape.get(2).copied().unwrap_or(0) as usize;
+        let valid = (len_data.first().copied().unwrap_or(0).max(0) as usize).min(stride);
+        if channels >= 2 {
+            let ch0 = &audio_data[..valid];
+            let ch1 = &audio_data[stride..stride + valid];
+            for (&a, &b) in ch0.iter().zip(ch1.iter()) {
+                mono.push(0.5 * (a + b));
+            }
+        } else {
+            mono.extend_from_slice(&audio_data[..valid]);
+        }
+
+        for t in &spec.transformer_offsets {
+            let v = out
+                .remove(&t.output_name)
+                .ok_or_else(|| WorkerError::Runtime(format!("missing {}", t.output_name)))?;
+            state.values.insert(t.input_name.clone(), v);
+        }
+        for a in &spec.attention_caches {
+            state.values.insert(
+                a.offset_input_name.clone(),
+                out.remove(&a.offset_output_name).ok_or_else(|| {
+                    WorkerError::Runtime(format!("missing {}", a.offset_output_name))
+                })?,
+            );
+            state.values.insert(
+                a.cached_keys_input_name.clone(),
+                out.remove(&a.cached_keys_output_name).ok_or_else(|| {
+                    WorkerError::Runtime(format!("missing {}", a.cached_keys_output_name))
+                })?,
+            );
+            state.values.insert(
+                a.cached_values_input_name.clone(),
+                out.remove(&a.cached_values_output_name).ok_or_else(|| {
+                    WorkerError::Runtime(format!("missing {}", a.cached_values_output_name))
+                })?,
+            );
+            state.values.insert(
+                a.cached_positions_input_name.clone(),
+                out.remove(&a.cached_positions_output_name).ok_or_else(|| {
+                    WorkerError::Runtime(format!(
+                        "missing {}",
+                        a.cached_positions_output_name
+                    ))
+                })?,
+            );
+        }
+        Ok(mono)
+    }
+
+    fn new_moss_state(&self) -> Result<MossStreamState, WorkerError> {
+        let spec = self
+            .codec_stream_spec
+            .as_ref()
+            .ok_or_else(|| WorkerError::Runtime("no MOSS streaming decoder loaded".into()))?;
+        Self::init_moss_stream_state(spec)
+    }
+
     fn decode_frames_to_mono(&mut self, frames: &[i64], num_frames: usize) -> Result<Vec<f32>, WorkerError> {
         if num_frames == 0 {
             return Ok(Vec::new());
         }
         let n_vq = self.cfg.n_vq;
-        if let (Some(spec), Some(sess)) = (self.codec_stream_spec.clone(), self.sess_codec_step.as_mut()) {
-            let mut state = Self::init_moss_stream_state(&spec)?;
+        if self.can_decode_incrementally() {
+            let mut state = self.new_moss_state()?;
             let mut mono_out = Vec::with_capacity(num_frames * CODEC_SAMPLES_PER_FRAME);
-
-            let mut start = 0usize;
-            while start < num_frames {
-                let end = (start + MOSS_DECODE_WINDOW).min(num_frames);
-                let chunk_frames = end - start;
-                let slice_i32: Vec<i32> = frames[start * n_vq..end * n_vq]
-                    .iter()
-                    .map(|&c| c as i32)
-                    .collect();
-
-                let mut feed: Vec<(Cow<'static, str>, SessionInputValue<'_>)> =
-                    Vec::with_capacity(2 + state.values.len());
-                feed.push((
-                    Cow::Borrowed("audio_codes"),
-                    Tensor::from_array(([1usize, chunk_frames, n_vq], slice_i32))
-                        .map_err(|e| WorkerError::Runtime(format!("moss codes error: {e}")))?
-                        .into(),
-                ));
-                feed.push((
-                    Cow::Borrowed("audio_code_lengths"),
-                    Tensor::from_array(([1usize], vec![chunk_frames as i32]))
-                        .map_err(|e| WorkerError::Runtime(format!("moss lengths error: {e}")))?
-                        .into(),
-                ));
-                for (name, val) in state.values.drain() {
-                    feed.push((Cow::Owned(name), val.into()));
-                }
-
-                let mut out = sess
-                    .run(SessionInputs::from(feed))
-                    .map_err(|e| WorkerError::Runtime(format!("MOSS decode_step failed: {e}")))?;
-                let (audio_shape, audio_data) = out["audio"]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| WorkerError::Runtime(format!("MOSS audio extract error: {e}")))?;
-                let (_, len_data) = out["audio_lengths"]
-                    .try_extract_tensor::<i32>()
-                    .map_err(|e| WorkerError::Runtime(format!("MOSS audio_lengths error: {e}")))?;
-
-                let channels = audio_shape.get(1).copied().unwrap_or(1) as usize;
-                let stride = audio_shape.get(2).copied().unwrap_or(0) as usize;
-                let valid = (len_data.first().copied().unwrap_or(0).max(0) as usize).min(stride);
-                if channels >= 2 {
-                    let ch0 = &audio_data[..valid];
-                    let ch1 = &audio_data[stride..stride + valid];
-                    for (&a, &b) in ch0.iter().zip(ch1.iter()) {
-                        mono_out.push(0.5 * (a + b));
-                    }
-                } else {
-                    mono_out.extend_from_slice(&audio_data[..valid]);
-                }
-
-                for t in &spec.transformer_offsets {
-                    let v = out
-                        .remove(&t.output_name)
-                        .ok_or_else(|| WorkerError::Runtime(format!("missing {}", t.output_name)))?;
-                    state.values.insert(t.input_name.clone(), v);
-                }
-                for a in &spec.attention_caches {
-                    state.values.insert(
-                        a.offset_input_name.clone(),
-                        out.remove(&a.offset_output_name).ok_or_else(|| {
-                            WorkerError::Runtime(format!("missing {}", a.offset_output_name))
-                        })?,
-                    );
-                    state.values.insert(
-                        a.cached_keys_input_name.clone(),
-                        out.remove(&a.cached_keys_output_name).ok_or_else(|| {
-                            WorkerError::Runtime(format!("missing {}", a.cached_keys_output_name))
-                        })?,
-                    );
-                    state.values.insert(
-                        a.cached_values_input_name.clone(),
-                        out.remove(&a.cached_values_output_name).ok_or_else(|| {
-                            WorkerError::Runtime(format!("missing {}", a.cached_values_output_name))
-                        })?,
-                    );
-                    state.values.insert(
-                        a.cached_positions_input_name.clone(),
-                        out.remove(&a.cached_positions_output_name).ok_or_else(|| {
-                            WorkerError::Runtime(format!(
-                                "missing {}",
-                                a.cached_positions_output_name
-                            ))
-                        })?,
-                    );
-                }
-                start = end;
+            for window in frames[..num_frames * n_vq].chunks(MOSS_DECODE_WINDOW * n_vq) {
+                mono_out.extend(self.decode_moss_window(&mut state, window)?);
             }
             return Ok(mono_out);
         }
@@ -1415,6 +1439,13 @@ impl VieNeuV3Engine {
             return Err(WorkerError::Runtime("empty input text".into()));
         }
 
+        let sample_rate = self.cfg.audio_sample_rate.max(8_000);
+        let time_stretch = (req.speed - 1.0).abs() > 1e-3;
+        // Time-stretching needs the whole clip, so those requests only produce the final file.
+        let streaming = req.stream && !time_stretch && self.can_decode_incrementally();
+        let mut seq = 0u64;
+        let mut sent_samples = 0usize;
+
         let mut full_audio = Vec::new();
         let n_layers = self.cfg.num_hidden_layers;
         let h = self.hidden;
@@ -1484,6 +1515,16 @@ impl VieNeuV3Engine {
             let mut chunk_codes = Vec::with_capacity(max_frames.min(128) * n_vq);
             let mut num_frames = 0usize;
             let mut step_embed = vec![0.0_f32; h];
+            if !full_audio.is_empty() {
+                full_audio.resize(full_audio.len() + CHUNK_PAUSE_SAMPLES, 0.0);
+            }
+            let mut codec_state = if streaming {
+                Some(self.new_moss_state()?)
+            } else {
+                None
+            };
+            let mut decoded_frames = 0usize;
+            let mut window = STREAM_FIRST_WINDOW;
 
             for t in 0..max_frames {
                 let (codes, eos) = self.acoustic_frame(
@@ -1499,6 +1540,21 @@ impl VieNeuV3Engine {
                 num_frames += 1;
                 if eos {
                     break;
+                }
+                if let Some(state) = codec_state.as_mut()
+                    && num_frames - decoded_frames >= window
+                {
+                    let wav = self.decode_moss_window(state, &chunk_codes[decoded_frames * n_vq..])?;
+                    full_audio.extend_from_slice(&wav);
+                    decoded_frames = num_frames;
+                    window = next_stream_window(window);
+                    notifier.audio_chunk(&AudioChunkNotification::from_mono_samples(
+                        seq,
+                        &full_audio[sent_samples..],
+                        sample_rate,
+                    ))?;
+                    seq += 1;
+                    sent_samples = full_audio.len();
                 }
 
                 self.embed_row(
@@ -1555,12 +1611,20 @@ impl VieNeuV3Engine {
                 drop(dec_out);
             }
 
-            if num_frames > 0 {
-                if !full_audio.is_empty() {
-                    full_audio.resize(full_audio.len() + CHUNK_PAUSE_SAMPLES, 0.0);
+            if let Some(state) = codec_state.as_mut() {
+                if num_frames > decoded_frames {
+                    let wav = self.decode_moss_window(state, &chunk_codes[decoded_frames * n_vq..])?;
+                    full_audio.extend_from_slice(&wav);
                 }
-                let wav = self.decode_frames_to_mono(&chunk_codes, num_frames)?;
-                full_audio.extend_from_slice(&wav);
+                notifier.audio_chunk(&AudioChunkNotification::from_mono_samples(
+                    seq,
+                    &full_audio[sent_samples..],
+                    sample_rate,
+                ))?;
+                seq += 1;
+                sent_samples = full_audio.len();
+            } else {
+                full_audio.extend(self.decode_frames_to_mono(&chunk_codes, num_frames)?);
             }
         }
 
@@ -1571,8 +1635,7 @@ impl VieNeuV3Engine {
             message: None,
         });
 
-        let sample_rate = self.cfg.audio_sample_rate.max(8_000);
-        let final_audio = if (req.speed - 1.0).abs() > 1e-3 {
+        let final_audio = if time_stretch {
             time_stretch_wsola(&full_audio, sample_rate, req.speed)
         } else {
             full_audio
@@ -1586,6 +1649,11 @@ impl VieNeuV3Engine {
             duration_sec,
         })
     }
+}
+
+/// Grow the streamed decode window by half each time, up to the full codec window.
+fn next_stream_window(current: usize) -> usize {
+    (current + current / 2).min(MOSS_DECODE_WINDOW)
 }
 
 fn discover_v3_voices(
@@ -1688,6 +1756,16 @@ mod tests {
         assert!(!hist.channel_seen(0).contains_key(&10));
         assert!(hist.channel_seen(0).contains_key(&20));
         assert!(hist.channel_seen(0).contains_key(&30));
+    }
+
+    #[test]
+    fn stream_window_grows_to_codec_window() {
+        let mut windows = vec![STREAM_FIRST_WINDOW];
+        while *windows.last().unwrap() < MOSS_DECODE_WINDOW {
+            windows.push(next_stream_window(*windows.last().unwrap()));
+        }
+        assert_eq!(windows, vec![4, 6, 9, 13, 19, 25]);
+        assert_eq!(next_stream_window(MOSS_DECODE_WINDOW), MOSS_DECODE_WINDOW);
     }
 
     #[test]

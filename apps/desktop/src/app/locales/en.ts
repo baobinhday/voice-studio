@@ -625,6 +625,9 @@ export const enDict = {
   slotModeLabel: "Memory mode",
   slotModeDual: "Multitask (Keep speech & transcription ready)",
   slotModeSingle: "Memory saver (<16 GB RAM)",
+  ttsStreamingLabel: "Stream speech over the API",
+  ttsStreamingDesc:
+    "Lets apps that send “stream”: true to /v1/audio/speech start playing WAV or PCM audio before the whole text is done. When off, they get the finished audio in one piece.",
   lanModeLabel: "Allow other devices on your local Wi-Fi (requires access key)",
   customPortLabel: "Local engine port",
   customPortHint: "1024–65535 (default 6868). Engine restarts automatically when changed.",

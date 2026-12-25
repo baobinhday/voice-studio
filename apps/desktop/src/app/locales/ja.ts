@@ -621,6 +621,9 @@ export const jaDict: LocaleDict = {
   slotModeLabel: "メモリモード",
   slotModeDual: "マルチタスク（TTS と STT の両方を待機）",
   slotModeSingle: "省メモリモード（16 GB RAM 未満推奨）",
+  ttsStreamingLabel: "API で音声をストリーミング",
+  ttsStreamingDesc:
+    "/v1/audio/speech に “stream”: true を送るアプリは、全文の生成完了を待たずに WAV または PCM 音声の再生を始められます。オフの場合は、完成した音声をまとめて受け取ります。",
   lanModeLabel: "同一 Wi-Fi 内の他デバイスからのアクセスを許可（キー必須）",
   customPortLabel: "ローカルエンジンポート",
   customPortHint: "1024–65535（既定値 6868）。変更すると自動でエンジンが再起動します。",

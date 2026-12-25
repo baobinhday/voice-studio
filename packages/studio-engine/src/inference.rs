@@ -2,10 +2,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -15,10 +18,11 @@ use crate::error::AppError;
 use crate::events::EventBus;
 use crate::media::{
     TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_libra_tts_model,
-    is_omnivoice_model, prepare_speech_segments_with_limits, resolve_model_chunk_limits,
+    is_omnivoice_model, prepare_speech_segments_with_limits, read_wav_data, resolve_model_chunk_limits,
     resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
 };
 use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
+use crate::pcm_stream::{PcmChunk, PcmStreamer};
 use crate::queue::JobPriority;
 use crate::state::AppState;
 use crate::workers::{
@@ -76,6 +80,8 @@ pub struct TtsPipelineRequest {
     pub extra_params: Value,
     pub priority: JobPriority,
     pub record_history: bool,
+    /// Receives the audio while it is being generated.
+    pub pcm_tx: Option<UnboundedSender<PcmChunk>>,
 }
 
 /// Input parameters for [`run_stt_pipeline`].
@@ -100,6 +106,8 @@ pub struct SynthesizeWavParams {
     pub job_id: Option<String>,
     pub report_progress: bool,
     pub voice_anchor_path: Option<PathBuf>,
+    /// Receives the audio while it is being generated.
+    pub pcm_tx: Option<UnboundedSender<PcmChunk>>,
 }
 
 /// Result metadata produced by [`synthesize_to_wav_unlocked`].
@@ -694,12 +702,34 @@ pub async fn acquire_driver_worker_opts(
         .await
 }
 
+type SharedStreamer = Arc<Mutex<PcmStreamer>>;
+
+fn lock_streamer(streamer: &SharedStreamer) -> std::sync::MutexGuard<'_, PcmStreamer> {
+    streamer.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Forward a worker's inline PCM16 chunk to the client. Workers send mono audio.
+fn push_worker_chunk(streamer: &SharedStreamer, params: &Value) {
+    let pcm = params
+        .get("pcm_b64")
+        .and_then(Value::as_str)
+        .and_then(|b64| BASE64.decode(b64).ok());
+    let sample_rate = params
+        .get("sample_rate")
+        .and_then(Value::as_u64)
+        .and_then(|rate| u32::try_from(rate).ok());
+    if let (Some(pcm), Some(sample_rate)) = (pcm, sample_rate) {
+        lock_streamer(streamer).push(&pcm, sample_rate, 1);
+    }
+}
+
 fn make_notification_callback(
     state: Arc<AppState>,
     job_id: String,
     chunk_idx: usize,
     total_chunks: usize,
     base_meta: Map<String, Value>,
+    live: Option<SharedStreamer>,
 ) -> NotificationCallback {
     let handle = tokio::runtime::Handle::current();
     Box::new(move |method: &str, params: &Value| {
@@ -725,6 +755,10 @@ fn make_notification_callback(
             handle.spawn(async move {
                 st.queue.update_progress(&jid, overall, Some(Value::Object(meta))).await;
             });
+        } else if method == "notifications/audio_chunk"
+            && let Some(ref streamer) = live
+        {
+            push_worker_chunk(streamer, params);
         } else if method == "notifications/audio_chunk" {
             let mut payload = params.as_object().cloned().unwrap_or_default();
             payload.insert("job_id".to_string(), json!(job_id));
@@ -947,11 +981,22 @@ pub async fn synthesize_to_wav_unlocked(
             .await;
     }
     let mut chunk_files: Vec<(PathBuf, f64)> = Vec::with_capacity(total);
+    // Tone DSP runs on the finished file, so those voices are sent in one piece at the end.
+    let live: Option<SharedStreamer> = params
+        .pcm_tx
+        .as_ref()
+        .filter(|_| effective_dsp.is_neutral())
+        .map(|tx| Arc::new(Mutex::new(PcmStreamer::new(tx.clone()))));
 
     let exec_res: Result<(u32, f64), AppError> = async {
         for (idx, seg) in segments.iter().enumerate() {
             if !job_id.is_empty() && state.queue.is_cancelled(&job_id).await {
                 return Err(AppError::ClientClosed("TTS generation cancelled".into()));
+            }
+            // Stop between segments: aborting a worker call would force a model reload.
+            if params.pcm_tx.as_ref().is_some_and(UnboundedSender::is_closed) {
+                state.queue.cancel(&job_id).await;
+                return Err(AppError::ClientClosed("TTS stream closed by client".into()));
             }
             let chunk_path = outputs_dir.join(format!(
                 ".chunk_{}_{}.wav",
@@ -967,6 +1012,7 @@ pub async fn synthesize_to_wav_unlocked(
                     idx,
                     total,
                     meta,
+                    live.clone(),
                 ))
             } else {
                 None
@@ -1030,6 +1076,7 @@ pub async fn synthesize_to_wav_unlocked(
                 "reference_text": seg_ref_text,
                 "language": lang,
                 "speed": speed,
+                "stream": live.is_some(),
                 "extra_params": seg_extra_map,
             });
             let synth_res = worker
@@ -1052,6 +1099,15 @@ pub async fn synthesize_to_wav_unlocked(
                     reported_path,
                     chunk_name
                 )));
+            }
+            if let Some(ref streamer) = live {
+                let mut streamer = lock_streamer(streamer);
+                if !streamer.segment_has_audio() {
+                    // The worker cannot stream: deliver this segment as a whole.
+                    let (hdr, pcm) = read_wav_data(&chunk_path)?;
+                    streamer.push(&pcm, hdr.sample_rate, hdr.channels);
+                }
+                streamer.end_segment(seg.pause_after_sec);
             }
             if !anchor_ready
                 && let Some(ref anchor_path) = ephemeral_anchor_path
@@ -1088,6 +1144,9 @@ pub async fn synthesize_to_wav_unlocked(
                 let _ = state.pool.unload_model(&model.id).await;
                 worker = acquire_driver_worker(&state, &model, &driver, "tts").await?;
             }
+        }
+        if let Some(ref streamer) = live {
+            lock_streamer(streamer).finish();
         }
         stitch_wav_files(&chunk_files, &params.output_path)
     }
@@ -1127,6 +1186,15 @@ pub async fn synthesize_to_wav_unlocked(
     } else {
         (sample_rate, duration_sec)
     };
+
+    if let Some(tx) = params.pcm_tx.as_ref().filter(|_| live.is_none()) {
+        let (hdr, data) = read_wav_data(&params.output_path)?;
+        let _ = tx.send(PcmChunk {
+            sample_rate: hdr.sample_rate,
+            channels: hdr.channels.max(1),
+            data,
+        });
+    }
 
     let generation_id = if params.record_history {
         let params_json =
@@ -1213,6 +1281,7 @@ pub async fn run_tts_pipeline(
                         job_id: Some(job_id),
                         report_progress: true,
                         voice_anchor_path: None,
+                        pcm_tx: req.pcm_tx,
                     },
                 )
                 .await
@@ -1332,7 +1401,8 @@ pub async fn run_stt_pipeline(
                     let mut meta = Map::new();
                     meta.insert("stage".to_string(), json!("transcribing"));
                     meta.insert("total_sec".to_string(), json!((duration_sec * 10.0).round() / 10.0));
-                    let cb = make_notification_callback(st_for_job.clone(), job_id.clone(), 0, 1, meta);
+                    let cb =
+                        make_notification_callback(st_for_job.clone(), job_id.clone(), 0, 1, meta, None);
 
                 let raw = worker
                     .call(

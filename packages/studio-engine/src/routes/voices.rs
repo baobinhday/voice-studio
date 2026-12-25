@@ -1066,6 +1066,7 @@ async fn preview_voice_clone(
             extra_params: Value::Object(extra),
             priority: 1,
             record_history: false,
+            pcm_tx: None,
         },
     )
     .await?;
@@ -1150,6 +1151,7 @@ async fn preview_voice_design(
                         job_id: None,
                         report_progress: false,
                         voice_anchor_path: None,
+                        pcm_tx: None,
                     },
                 )
                 .await;

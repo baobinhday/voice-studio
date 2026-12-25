@@ -35,6 +35,7 @@ struct SettingsUpdateRequest {
     clear_hf_token: bool,
     idle_unload_sec: Option<u64>,
     slot_mode: Option<String>,
+    tts_streaming: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +76,7 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
         "data_dir": cfg.data_dir.to_string_lossy(),
         "idle_unload_sec": cfg.idle_unload_sec,
         "slot_mode": slot_mode.as_str(),
+        "tts_streaming": cfg.tts_streaming,
         "hf_token_configured": cfg.hf_token.as_deref().is_some_and(|t| !t.is_empty()),
         "active_api_keys_count": active_keys_count,
         "port": cfg.port,
@@ -186,6 +188,10 @@ async fn update_settings(
     if let Some(mode_str) = payload.slot_mode {
         state.pool.set_slot_mode(SlotMode::from_label(&mode_str)).await;
         state.db.upsert_setting("slot_mode", &json!(mode_str)).await?;
+    }
+    if let Some(enabled) = payload.tts_streaming {
+        state.settings.write().await.tts_streaming = enabled;
+        state.db.upsert_setting("tts_streaming", &json!(enabled)).await?;
     }
 
     Ok(get_settings(State(state)).await)
