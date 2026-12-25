@@ -10,6 +10,7 @@ import {
   type AvailableReleaseUpdate,
   GITHUB_RELEASES_API_URL,
   GITHUB_RELEASES_PAGE_URL,
+  HAS_UPDATE_CHECK,
   isNewerVersion,
 } from "../lib/updateCheck";
 
@@ -193,18 +194,20 @@ export function AboutModal({ isOpen, onOpenChange, initialUpdate = null }: About
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  isPending={checkingUpdate}
-                  onPress={handleCheckUpdate}
-                >
-                  {checkingUpdate ? (
-                    <Spinner size="sm" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" />
-                  )}
-                  {checkingUpdate ? t("aboutCheckingUpdate") : t("aboutCheckUpdateBtn")}
-                </Button>
+                {HAS_UPDATE_CHECK && (
+                  <Button
+                    variant="secondary"
+                    isPending={checkingUpdate}
+                    onPress={handleCheckUpdate}
+                  >
+                    {checkingUpdate ? (
+                      <Spinner size="sm" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    {checkingUpdate ? t("aboutCheckingUpdate") : t("aboutCheckUpdateBtn")}
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   onPress={() => {

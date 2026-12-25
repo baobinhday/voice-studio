@@ -50,7 +50,7 @@ import {
   useDownloadStore,
   useModelLoadStore,
 } from "../lib/api";
-import { checkLatestRelease } from "../lib/updateCheck";
+import { checkLatestRelease, HAS_UPDATE_CHECK } from "../lib/updateCheck";
 
 const TELEGRAM_SUPPORT_URL = "https://t.me/+cnKrptqQetg1NTY1";
 
@@ -181,6 +181,7 @@ export function TopNavBar() {
   const updateQuery = useQuery({
     queryKey: ["app-latest-release"],
     queryFn: checkLatestRelease,
+    enabled: HAS_UPDATE_CHECK,
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     refetchOnWindowFocus: false,

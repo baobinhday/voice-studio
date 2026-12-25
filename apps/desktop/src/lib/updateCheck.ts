@@ -1,6 +1,8 @@
 import pkg from "../../package.json";
 
 export const APP_VERSION: string = pkg.version;
+/** Releases offer desktop installers; the web app is updated with its Docker image. */
+export const HAS_UPDATE_CHECK = import.meta.env.VITE_WEB_APP !== "true";
 export const GITHUB_RELEASES_API_URL =
   "https://api.github.com/repos/nasa8x/voice-studio/releases/latest";
 export const GITHUB_RELEASES_PAGE_URL =
