@@ -438,7 +438,11 @@ async fn set_default_voice(
             }
         }
     }
-    state.db.set_model_default_voice(&model.id, voice).await?;
+    if !state.db.set_model_default_voice(&model.id, voice).await? {
+        return Err(AppError::NotFound(
+            "The model or voice is no longer available".into(),
+        ));
+    }
     Ok(Json(json!({ "model_id": model.id, "default_voice": voice })))
 }
 

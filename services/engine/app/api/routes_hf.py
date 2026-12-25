@@ -16,7 +16,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
@@ -846,8 +846,18 @@ async def set_default_voice(
                 raise HTTPException(
                     status_code=400, detail="Add an audio sample to this voice first"
                 )
-        record.default_voice = voice
+        stmt = update(ModelRecord).where(ModelRecord.id == model_id)
+        if voice and not voice.startswith("preset:"):
+            # Checked again in the update itself, in case the voice was deleted meanwhile.
+            stmt = stmt.where(select(VoiceSample.id).where(VoiceSample.voice_id == voice).exists())
+        result = await session.execute(
+            stmt.values(default_voice=voice).execution_options(synchronize_session=False)
+        )
         await session.commit()
+        if result.rowcount == 0:
+            raise HTTPException(
+                status_code=404, detail="The model or voice is no longer available"
+            )
     return {"model_id": model_id, "default_voice": voice}
 
 

@@ -803,6 +803,13 @@ pub async fn synthesize_to_wav_unlocked(
     let driver = resolve_driver(&state, &model).await?;
 
     let mut extra_map = params.extra_params.as_object().cloned().unwrap_or_default();
+    // Clients may send this field empty, which is not a choice of voice.
+    if extra_map
+        .get("preset_voice_id")
+        .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
+    {
+        extra_map.remove("preset_voice_id");
+    }
     let mut voice_anchor_path = params.voice_anchor_path;
     if voice_profile.is_none() && preset_id.is_none() && !extra_map.contains_key("preset_voice_id") {
         let has_design_prompt = extra_map

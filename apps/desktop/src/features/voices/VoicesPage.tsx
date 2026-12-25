@@ -141,6 +141,7 @@ function SampleRow({
   onError: (msg: string) => void;
 }) {
   const { t } = useT();
+  const queryClient = useQueryClient();
   const [draftTranscript, setDraftTranscript] = useState(sample.transcript);
   const [savedFlash, setSavedFlash] = useState(false);
 
@@ -170,7 +171,11 @@ function SampleRow({
 
   const deleteSampleMut = useMutation({
     mutationFn: () => deleteVoiceSample(voiceId, sample.id),
-    onSuccess: onChanged,
+    onSuccess: () => {
+      onChanged();
+      // Without a sample left, the engine stops using this voice as a model's default.
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+    },
     onError: (err: Error) => onError(err.message),
   });
 

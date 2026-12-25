@@ -1012,17 +1012,24 @@ impl Database {
     }
 
     /// Set or clear the voice a model uses when a request names none.
+    ///
+    /// Returns `false` when the model is gone, or when a saved voice no longer has a sample. The
+    /// check is part of the update, so a voice deleted meanwhile cannot become the default.
     pub async fn set_model_default_voice(
         &self,
         model_id: &str,
         default_voice: Option<&str>,
-    ) -> Result<(), AppError> {
-        sqlx::query("UPDATE models SET default_voice = ?2 WHERE id = ?1")
-            .bind(model_id)
-            .bind(default_voice)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    ) -> Result<bool, AppError> {
+        let res = sqlx::query(
+            "UPDATE models SET default_voice = ?2 WHERE id = ?1
+             AND (?2 IS NULL OR ?2 LIKE 'preset:%'
+                  OR EXISTS (SELECT 1 FROM voice_samples WHERE voice_id = ?2))",
+        )
+        .bind(model_id)
+        .bind(default_voice)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// Count local generations and music tracks per `model_id`.
@@ -1216,14 +1223,16 @@ impl Database {
     ///
     /// Models using it as their default voice go back to their built-in default.
     pub async fn delete_voice_profile(&self, voice_id: &str) -> Result<bool, AppError> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("UPDATE models SET default_voice = NULL WHERE default_voice = ?1")
             .bind(voice_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         let res = sqlx::query("DELETE FROM voice_profiles WHERE id = ?1")
             .bind(voice_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -1316,6 +1325,8 @@ impl Database {
     }
 
     /// Delete a voice sample record, returning its `audio_path` if deleted.
+    ///
+    /// A voice left without samples cannot speak, so it also stops being a model's default voice.
     pub async fn delete_voice_sample(
         &self,
         voice_id: &str,
@@ -1332,11 +1343,20 @@ impl Database {
             return Ok(None);
         };
         let audio_path: String = row.try_get("audio_path")?;
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM voice_samples WHERE id = ?1 AND voice_id = ?2")
             .bind(sample_id)
             .bind(voice_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "UPDATE models SET default_voice = NULL WHERE default_voice = ?1
+             AND NOT EXISTS (SELECT 1 FROM voice_samples WHERE voice_id = ?1)",
+        )
+        .bind(voice_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(Some(audio_path))
     }
 

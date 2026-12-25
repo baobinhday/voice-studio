@@ -1236,6 +1236,8 @@ async def test_model_default_voice_applies_only_when_no_voice_is_requested(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from sqlalchemy import select
+
     app = create_app(Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf"))
     vixtts_dir = tmp_path / "vixtts"
     _write_test_wav(vixtts_dir / "samples" / "nu-nhe-nhang.wav", duration_sec=0.3, sr=24000)
@@ -1292,12 +1294,16 @@ async def test_model_default_voice_applies_only_when_no_voice_is_requested(
             assert res.status_code == 200, res.text
             return calls[-1]
 
+        assert "preset_voice_id" not in (await synthesize(None))["extra_params"]
         assert await set_default("preset:nobody") == 404
         assert await set_default("preset:nu-nhe-nhang") == 200
         listed = (await client.get("/api/v1/models")).json()["models"][0]
         assert listed["default_voice"] == "preset:nu-nhe-nhang"
         assert (await synthesize(None))["extra_params"] == {"preset_voice_id": "nu-nhe-nhang"}
         assert (await synthesize("preset:other"))["extra_params"] == {"preset_voice_id": "other"}
+        for blank in (None, ""):
+            params = await synthesize(None, preset_voice_id=blank)
+            assert params["extra_params"] == {"preset_voice_id": "nu-nhe-nhang"}
 
         saved_id = (await client.post("/api/v1/voices", json={"name": "Saved"})).json()["id"]
         assert await set_default(saved_id) == 400
@@ -1310,6 +1316,19 @@ async def test_model_default_voice_applies_only_when_no_voice_is_requested(
         assert (await synthesize(None))["voice_sample_path"] == str(ref)
         assert (await synthesize(None, voice_design_prompt="calm"))["voice_sample_path"] is None
 
+        async with app.state.db.session_factory() as session:
+            stmt = select(VoiceSample.id).where(VoiceSample.voice_id == saved_id)
+            sample_id = (await session.execute(stmt)).scalar_one()
+        res = await client.delete(f"/api/v1/voices/{saved_id}/samples/{sample_id}")
+        assert res.status_code == 200
+        listed = (await client.get("/api/v1/models")).json()["models"][0]
+        assert listed["default_voice"] is None
+
+        _write_test_wav(ref, duration_sec=0.2, sr=24000)
+        async with app.state.db.session_factory() as session:
+            session.add(VoiceSample(voice_id=saved_id, audio_path=str(ref), transcript="ref"))
+            await session.commit()
+        assert await set_default(saved_id) == 200
         assert (await client.delete(f"/api/v1/voices/{saved_id}")).status_code == 200
         listed = (await client.get("/api/v1/models")).json()["models"][0]
         assert listed["default_voice"] is None

@@ -678,6 +678,10 @@ async fn model_default_voice_applies_only_when_no_voice_is_requested() {
     assert_eq!(params["extra_params"]["preset_voice_id"], "maichi");
     let params = synthesize(json!("preset:other"), json!({})).await;
     assert_eq!(params["extra_params"]["preset_voice_id"], "other");
+    for blank in [Value::Null, json!("")] {
+        let params = synthesize(Value::Null, json!({ "preset_voice_id": blank })).await;
+        assert_eq!(params["extra_params"]["preset_voice_id"], "maichi");
+    }
 
     // Updating the model keeps the choice.
     state
@@ -714,6 +718,21 @@ async fn model_default_voice_applies_only_when_no_voice_is_requested() {
     assert_eq!(params["voice_sample_path"], json!(sample.to_string_lossy()));
     let params = synthesize(Value::Null, json!({ "voice_design_prompt": "calm" })).await;
     assert!(params["voice_sample_path"].is_null());
+
+    // Deleting its last sample restores the model's own default.
+    let sample_id = state.db.list_voice_samples(&saved_id).await.unwrap()[0].id.clone();
+    let uri = format!("/api/v1/voices/{saved_id}/samples/{sample_id}");
+    assert_eq!(send("DELETE", uri, json!({})).await.0, StatusCode::OK);
+    assert!(state.db.get_model(&model.id).await.unwrap().unwrap().default_voice.is_none());
+    assert!(!state.db.set_model_default_voice(&model.id, Some(&saved_id)).await.unwrap());
+
+    fs::write(&sample, build_wav_bytes(24000, 2400)).unwrap();
+    state
+        .db
+        .insert_voice_sample(&saved_id, &sample.to_string_lossy(), "ref", 0.1)
+        .await
+        .unwrap();
+    assert_eq!(set_default(json!(saved_id)).await.0, StatusCode::OK);
 
     // Deleting the saved voice restores the model's own default.
     let (status, _) = send("DELETE", format!("/api/v1/voices/{saved_id}"), json!({})).await;

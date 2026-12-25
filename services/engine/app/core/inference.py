@@ -436,6 +436,10 @@ async def synthesize_to_wav_unlocked(
         if preset_model is not None
         else await resolve_model(state, model_id_or_repo, task_type="tts")
     )
+    # Clients may send this field empty, which is not a choice of voice.
+    for values in (params_payload, worker_extra_params):
+        if not str(values.get("preset_voice_id") or "").strip():
+            values.pop("preset_voice_id", None)
     if voice_profile is None and not preset_id and "preset_voice_id" not in params_payload:
         voice_profile, voice_sample, preset_id = await resolve_model_default_voice(
             state,

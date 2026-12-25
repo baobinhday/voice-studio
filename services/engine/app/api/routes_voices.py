@@ -439,6 +439,17 @@ async def delete_voice_sample(
             raise HTTPException(status_code=404, detail="Voice sample not found")
         audio_path = Path(sample.audio_path)
         await session.delete(sample)
+        await session.flush()
+        # A voice left without samples cannot speak, so it stops being a model's default voice.
+        await session.execute(
+            update(ModelRecord)
+            .where(
+                ModelRecord.default_voice == voice_id,
+                ~select(VoiceSample.id).where(VoiceSample.voice_id == voice_id).exists(),
+            )
+            .values(default_voice=None)
+            .execution_options(synchronize_session=False)
+        )
         await session.commit()
     audio_path.unlink(missing_ok=True)
     return {"deleted": True, "id": sample_id, "voice_id": voice_id}
