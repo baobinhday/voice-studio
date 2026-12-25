@@ -354,6 +354,7 @@ export const frDict: LocaleDict = {
   dubSummaryOnTime: "{count} à l'heure",
   dubSummarySpedUp: "{count} accélérés",
   dubSummaryDrifted: "{count} décalés",
+  dubSummarySkippedFailed: "{count} en échec (silence)",
   dubNoSttModelToast: "Installez au moins un modèle STT dans Modèles avant d'extraire les sous-titres.",
   dubWebVideoHint: "La sélection directe de grandes vidéos nécessite l'application Desktop pour économiser la RAM.",
 

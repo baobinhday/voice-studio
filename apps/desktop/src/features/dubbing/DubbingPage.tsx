@@ -1138,6 +1138,14 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 {t("dubSummaryDrifted").replace("{count}", String(itemDrifted))}
               </Chip>
             )}
+            {(res.failed_cues?.length ?? 0) > 0 && (
+              <Chip size="sm" variant="soft" color="warning">
+                {t("dubSummarySkippedFailed").replace(
+                  "{count}",
+                  String(res.failed_cues?.length ?? 0),
+                )}
+              </Chip>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

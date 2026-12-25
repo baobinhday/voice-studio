@@ -350,6 +350,7 @@ export const enDict = {
   dubSummaryOnTime: "{count} on time",
   dubSummarySpedUp: "{count} sped up",
   dubSummaryDrifted: "{count} drifted",
+  dubSummarySkippedFailed: "{count} failed (silence)",
   dubNoSttModelToast: "Install at least one STT model in Models before extracting SRT from video.",
   dubWebVideoHint: "Direct video picking requires the Desktop app to avoid high RAM usage.",
 

@@ -354,6 +354,7 @@ export const esDict: LocaleDict = {
   dubSummaryOnTime: "{count} a tiempo",
   dubSummarySpedUp: "{count} acelerados",
   dubSummaryDrifted: "{count} desfasados",
+  dubSummarySkippedFailed: "{count} fallidos (silencio)",
   dubNoSttModelToast: "Instala al menos un modelo STT en Modelos antes de extraer SRT de un vídeo.",
   dubWebVideoHint: "La selección directa de vídeos requiere la app de escritorio para evitar alto uso de RAM.",
 

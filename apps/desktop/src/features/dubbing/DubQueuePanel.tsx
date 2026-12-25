@@ -47,6 +47,8 @@ export interface DubbingResult {
   cues_count?: number;
   duration_sec: number;
   timing_report: DubTimingReportItem[];
+  skipped_cues_count?: number;
+  failed_cues?: Array<{ index: number; error: string }>;
 }
 
 export type DubQueueStatus = "idle" | "queued" | "running" | "done" | "error";

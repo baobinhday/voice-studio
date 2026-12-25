@@ -1,10 +1,12 @@
 //! Production suite routes: multi-speaker dialogue, SRT dubbing, batch TTS, and M4B audiobooks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Multipart, State};
 use axum::http::Extensions;
@@ -14,20 +16,26 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::inference::{SynthesizeWavParams, synthesize_to_wav_unlocked};
-use crate::media::{convert_wav_to_format, stitch_wav_files, wav_meta};
+use crate::hardware::memory_snapshot;
+use crate::inference::{
+    PreparedTtsTarget, SynthesizeWavParams, acquire_driver_worker, prepare_tts_target,
+    spawn_ephemeral_tts_worker, synthesize_prepared_to_wav, synthesize_to_wav_unlocked,
+};
+use crate::media::{convert_wav_to_format, prepare_speech_segments_with_limits, stitch_wav_files, wav_meta};
 use crate::media_production::{
     MAX_BOOK_UPLOAD_BYTES, SrtEntry, TimestampedCue, VIDEO_MEDIA_EXTENSIONS,
-    assemble_timestamped_track, build_cue_filename, bundle_outputs_zip, deduplicate_archive_name,
-    export_m4b_audiobook, mux_dubbed_video, normalize_loudness, parse_ebook_bytes, parse_srt,
-    sanitize_output_stem, time_stretch_wav, write_zip_entries,
+    assemble_timestamped_track, bundle_outputs_zip, export_m4b_audiobook, mux_dubbed_video,
+    normalize_loudness, parse_ebook_bytes, parse_srt, sanitize_output_stem, time_stretch_wav,
+    write_silence_wav, write_zip_entries,
 };
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
+use crate::workers::{WorkerProcess, load_driver_registry};
 
 const MAX_COVER_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -560,7 +568,84 @@ pub async fn render_dialogue_pipeline(
     Ok(result)
 }
 
-/// Dub SRT subtitle cues onto exact timestamps with optional time-stretch and MP4 mux.
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+const DUB_RAM_RESERVE_BYTES: u64 = 2560 * MIB;
+const MAX_CONSECUTIVE_INITIAL_FAILURES: usize = 5;
+
+fn is_lightweight_cpu_python_driver(driver_id: &str) -> bool {
+    matches!(
+        driver_id,
+        "kokoro" | "pocket-tts" | "supertonic" | "zerotts" | "vieneu-tts"
+    )
+}
+
+/// Automatically select safe parallel TTS worker count from hardware, RAM/VRAM, and runtime type.
+#[allow(clippy::too_many_arguments)]
+fn compute_dub_worker_count(
+    cues_count: usize,
+    runtime_kind: &str,
+    driver_id: &str,
+    preferred_device: &str,
+    model_size_bytes: u64,
+    avail_ram_bytes: u64,
+    vram_bytes: Option<u64>,
+    cpu_cores: usize,
+    needs_voice_anchor: bool,
+) -> usize {
+    if cues_count < 8 || needs_voice_anchor {
+        return 1;
+    }
+    let headroom = avail_ram_bytes.saturating_sub(DUB_RAM_RESERVE_BYTES);
+    let cores = cpu_cores.max(1);
+
+    if runtime_kind == "native" {
+        let per_worker = model_size_bytes.saturating_mul(2).max(512 * MIB);
+        let cpu_cap = (cores / 2).clamp(1, 4);
+        let ram_cap = (headroom / per_worker) as usize;
+        return cpu_cap.min(ram_cap.max(1)).clamp(1, 4);
+    }
+
+    if preferred_device == "cpu" && is_lightweight_cpu_python_driver(driver_id) {
+        let per_worker = model_size_bytes.saturating_mul(2).max(1536 * MIB);
+        let cpu_cap = (cores / 3).clamp(1, 3);
+        let ram_cap = (headroom / per_worker) as usize;
+        return cpu_cap.min(ram_cap.max(1)).clamp(1, 3);
+    }
+
+    if preferred_device == "cuda"
+        && vram_bytes.is_some_and(|v| v >= 16 * GIB)
+        && model_size_bytes <= 2 * GIB
+        && headroom >= 6 * GIB
+    {
+        return 2;
+    }
+
+    1
+}
+
+fn is_speakable_cue(text: &str, target: &PreparedTtsTarget) -> bool {
+    if !text.chars().any(char::is_alphanumeric) {
+        return false;
+    }
+    !prepare_speech_segments_with_limits(
+        text.trim(),
+        &target.native_inline_tags,
+        target.chunk_limits,
+        0.0,
+        0.0,
+    )
+    .is_empty()
+}
+
+struct CueResultSlot {
+    cue: TimestampedCue,
+    stretch_task: Option<tokio::task::JoinHandle<Result<(PathBuf, f64), String>>>,
+    temp_paths: Vec<PathBuf>,
+}
+
+/// Dub SRT subtitle cues onto exact timestamps with automatic parallelism, streaming WAV assembly,
+/// fault tolerance, optional time-stretch, and MP4 mux (no per-cue ZIP generation).
 pub async fn dub_srt_pipeline(
     state: Arc<AppState>,
     params: DubSrtParams,
@@ -586,99 +671,558 @@ pub async fn dub_srt_pipeline(
     let lufs = params.normalize_lufs.map(|v| v.clamp(-30.0, -6.0));
     let work_id = Uuid::new_v4().simple().to_string()[..10].to_string();
     let filename = format!("dubbed_{work_id}.{fmt}");
-    let package_zip_filename = format!("dubbed_{work_id}_pack.zip");
 
     let st_job = state.clone();
     let job_id_slot = Arc::new(RwLock::new(String::new()));
     let job_id_read = job_id_slot.clone();
     let filename_job = filename.clone();
-    let pkg_zip_job = package_zip_filename.clone();
 
     let (job_state, rx) = state
         .queue
         .submit("srt_dubbing", 2, json!({ "cues_count": cues.len() }), move || async move {
             let job_id = job_id_read.read().await.clone();
-            let outputs_dir = st_job.settings.read().await.outputs_dir();
+            let cfg_snapshot = st_job.settings.read().await.clone();
+            let outputs_dir = cfg_snapshot.outputs_dir();
             fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
             let final_path = outputs_dir.join(&filename_job);
-            let pkg_zip_path = outputs_dir.join(&pkg_zip_job);
             let raw_wav = outputs_dir.join(format!(".dub_raw_{work_id}.wav"));
             let mastered_wav = outputs_dir.join(format!(".dub_master_{work_id}.wav"));
 
-            let mut temp_paths: Vec<PathBuf> = Vec::new();
-            let mut anchors: HashMap<String, PathBuf> = HashMap::new();
-            let mut assembled: Vec<TimestampedCue> = Vec::with_capacity(cues.len());
             let total = cues.len();
+            let temp_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut anchors: HashMap<String, PathBuf> = HashMap::new();
+            let mut ephemeral_workers: Vec<Arc<WorkerProcess>> = Vec::new();
+            let results: Arc<Mutex<Vec<Option<CueResultSlot>>>> =
+                Arc::new(Mutex::new((0..total).map(|_| None).collect()));
 
             let exec: Result<Value, String> = async {
-                for (idx, cue) in cues.iter().enumerate() {
-                    if !job_id.is_empty() && st_job.queue.is_cancelled(&job_id).await {
-                        return Err("SRT dubbing cancelled".to_string());
-                    }
-                    let cue_wav = outputs_dir.join(format!(".dub_cue_{work_id}_{idx}.wav"));
-                    temp_paths.push(cue_wav.clone());
+                // 1. Pre-resolve driver registry and all unique (model, voice) targets ONCE.
+                let registry = load_driver_registry(&cfg_snapshot);
+                let mut resolved_targets: HashMap<(Option<String>, Option<String>), Arc<PreparedTtsTarget>> =
+                    HashMap::new();
+                let mut cue_targets: Vec<Arc<PreparedTtsTarget>> = Vec::with_capacity(total);
+                let mut unique_model_ids: HashMap<String, Arc<PreparedTtsTarget>> = HashMap::new();
+                let mut needs_any_anchor = false;
+
+                for cue in &cues {
                     let eff_model = cue.model_id.clone().or_else(|| params.default_model_id.clone());
                     let eff_voice = cue.voice_id.clone().or_else(|| params.default_voice_id.clone());
-                    let anchor = if eff_voice.is_none() {
-                        let key = eff_model.clone().unwrap_or_default();
-                        Some(get_or_create_anchor(&mut anchors, key, &outputs_dir, &work_id))
+                    let key = (eff_model.clone(), eff_voice.clone());
+                    let target = if let Some(cached) = resolved_targets.get(&key) {
+                        cached.clone()
                     } else {
-                        None
+                        let prepared = Arc::new(
+                            prepare_tts_target(
+                                &st_job,
+                                &registry,
+                                eff_model.as_deref(),
+                                eff_voice.as_deref(),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?,
+                        );
+                        resolved_targets.insert(key, prepared.clone());
+                        prepared
                     };
-                    synthesize_to_wav_unlocked(
-                        st_job.clone(),
-                        SynthesizeWavParams {
-                            model_id_or_repo: eff_model,
-                            text: cue.text.clone(),
-                            voice_id_or_name: eff_voice,
-                            speed: cue.speed.clamp(0.5, 2.0),
-                            language: None,
-                            extra_params: json!({}),
-                            output_path: cue_wav.clone(),
-                            record_history: false,
-                            job_id: (!job_id.is_empty()).then(|| job_id.clone()),
-                            report_progress: false,
-                            voice_anchor_path: anchor,
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                    let slot_dur = (cue.end_sec - cue.start_sec).max(0.0);
-                    let mut final_cue_wav = cue_wav.clone();
-                    let mut tempo = 1.0_f64;
-                    if params.time_stretch && slot_dur > 0.05 {
-                        let stretched = outputs_dir.join(format!(".dub_stretch_{work_id}_{idx}.wav"));
-                        temp_paths.push(stretched.clone());
-                        let (_, applied_tempo) =
-                            time_stretch_wav(&cue_wav, &stretched, slot_dur, max_speedup)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                        tempo = applied_tempo;
-                        final_cue_wav = stretched;
+                    if target.can_auto_anchor && !target.has_explicit_voice {
+                        needs_any_anchor = true;
                     }
-                    assembled.push(TimestampedCue {
-                        index: cue.index,
-                        start_sec: cue.start_sec,
-                        end_sec: cue.end_sec,
-                        wav_path: final_cue_wav,
-                        tempo,
-                    });
-                    if !job_id.is_empty() {
-                        st_job
-                            .queue
+                    unique_model_ids
+                        .entry(target.model.id.clone())
+                        .or_insert_with(|| target.clone());
+                    cue_targets.push(target);
+                }
+
+                // 2. Acquire primary worker + optional RAM/CPU-aware ephemeral helper workers.
+                let cpu_cores = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4);
+                let stretch_sem = Arc::new(Semaphore::new(cpu_cores.clamp(2, 6)));
+                let failed_cues: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                let skipped_count = Arc::new(AtomicUsize::new(0));
+                let completed = Arc::new(AtomicUsize::new(0));
+                let any_succeeded = Arc::new(AtomicBool::new(false));
+                let consecutive_initial_failures = Arc::new(AtomicUsize::new(0));
+                let last_progress_at = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+
+                let homogeneous_target = (unique_model_ids.len() == 1 && !needs_any_anchor)
+                    .then(|| unique_model_ids.into_values().next())
+                    .flatten();
+
+                let mut workers_used = 1_usize;
+
+                let report_progress_throttled = |st: Arc<AppState>,
+                                                 jid: String,
+                                                 done: usize,
+                                                 total_n: usize,
+                                                 last_at: Arc<Mutex<Instant>>| async move {
+                    if jid.is_empty() {
+                        return;
+                    }
+                    let should_emit = done == total_n || total_n <= 50 || {
+                        let mut guard = last_at.lock().await;
+                        if guard.elapsed() >= Duration::from_millis(200) {
+                            *guard = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_emit {
+                        st.queue
                             .update_progress(
-                                &job_id,
-                                (idx + 1) as f64 / (total + 1) as f64,
+                                &jid,
+                                done as f64 / (total_n + 1) as f64,
                                 Some(json!({
-                                    "chunk": idx + 1,
-                                    "total_chunks": total,
+                                    "chunk": done,
+                                    "total_chunks": total_n,
                                     "stage": "synthesizing",
                                 })),
                             )
                             .await;
                     }
+                };
+
+                if let Some(primary_target) = homogeneous_target {
+                    let primary_worker = acquire_driver_worker(
+                        &st_job,
+                        &primary_target.model,
+                        &primary_target.driver,
+                        "tts",
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                    let mem = memory_snapshot();
+                    let target_workers = compute_dub_worker_count(
+                        total,
+                        primary_worker.runtime_kind(),
+                        &primary_target.driver.manifest.id,
+                        &st_job.hardware.preferred_device,
+                        primary_target.model.size_bytes.max(0) as u64,
+                        mem.available_bytes,
+                        st_job.hardware.vram_bytes,
+                        cpu_cores,
+                        false,
+                    );
+
+                    let mut pool_workers: Vec<(bool, Arc<WorkerProcess>)> =
+                        vec![(true, primary_worker)];
+                    if target_workers > 1 {
+                        let intra_threads = (cpu_cores / target_workers).max(1);
+                        let mut spawn_set = JoinSet::new();
+                        for _ in 1..target_workers {
+                            let st_s = st_job.clone();
+                            let m_s = primary_target.model.clone();
+                            let d_s = primary_target.driver.clone();
+                            spawn_set.spawn(async move {
+                                spawn_ephemeral_tts_worker(&st_s, &m_s, &d_s, intra_threads).await
+                            });
+                        }
+                        while let Some(joined) = spawn_set.join_next().await {
+                            if let Ok(Ok(helper)) = joined {
+                                ephemeral_workers.push(helper.clone());
+                                pool_workers.push((false, helper));
+                            }
+                        }
+                    }
+                    workers_used = pool_workers.len();
+                    let intra_threads_respawn = (cpu_cores / workers_used).max(1);
+
+                    let cues_arc = Arc::new(cues.clone());
+                    let targets_arc = Arc::new(cue_targets);
+                    let next_idx = Arc::new(AtomicUsize::new(0));
+                    let fatal_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+                    let mut worker_tasks = JoinSet::new();
+                    for (is_primary, initial_worker) in pool_workers {
+                        let st_w = st_job.clone();
+                        let jid_w = job_id.clone();
+                        let cues_w = cues_arc.clone();
+                        let targets_w = targets_arc.clone();
+                        let next_w = next_idx.clone();
+                        let out_dir_w = outputs_dir.clone();
+                        let work_id_w = work_id.clone();
+                        let sem_w = stretch_sem.clone();
+                        let results_w = results.clone();
+                        let failed_w = failed_cues.clone();
+                        let skipped_w = skipped_count.clone();
+                        let done_w = completed.clone();
+                        let any_ok_w = any_succeeded.clone();
+                        let consec_fail_w = consecutive_initial_failures.clone();
+                        let fatal_w = fatal_err.clone();
+                        let last_prog_w = last_progress_at.clone();
+                        let time_stretch = params.time_stretch;
+
+                        worker_tasks.spawn(async move {
+                            let mut cur_worker = initial_worker;
+                            loop {
+                                if fatal_w.lock().await.is_some() {
+                                    break;
+                                }
+                                if !jid_w.is_empty() && st_w.queue.is_cancelled(&jid_w).await {
+                                    let mut guard = fatal_w.lock().await;
+                                    if guard.is_none() {
+                                        *guard = Some("SRT dubbing cancelled".to_string());
+                                    }
+                                    break;
+                                }
+                                let idx = next_w.fetch_add(1, Ordering::Relaxed);
+                                if idx >= total {
+                                    break;
+                                }
+                                let cue = &cues_w[idx];
+                                let target = &targets_w[idx];
+                                let slot_dur = (cue.end_sec - cue.start_sec).max(0.0);
+                                let cue_wav = out_dir_w.join(format!(".dub_cue_{work_id_w}_{idx}.wav"));
+                                let mut local_temps = vec![cue_wav.clone()];
+
+                                if !is_speakable_cue(&cue.text, target) {
+                                    let _ = write_silence_wav(&cue_wav, slot_dur.max(0.05), 24_000);
+                                    skipped_w.fetch_add(1, Ordering::Relaxed);
+                                    results_w.lock().await[idx] = Some(CueResultSlot {
+                                        cue: TimestampedCue {
+                                            index: cue.index,
+                                            start_sec: cue.start_sec,
+                                            end_sec: cue.end_sec,
+                                            wav_path: cue_wav,
+                                            tempo: 1.0,
+                                        },
+                                        stretch_task: None,
+                                        temp_paths: local_temps,
+                                    });
+                                    let done_n = done_w.fetch_add(1, Ordering::Relaxed) + 1;
+                                    report_progress_throttled(
+                                        st_w.clone(),
+                                        jid_w.clone(),
+                                        done_n,
+                                        total,
+                                        last_prog_w.clone(),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+
+                                let mut synth_out = synthesize_prepared_to_wav(
+                                    target,
+                                    &cur_worker,
+                                    &cue.text,
+                                    cue.speed,
+                                    None,
+                                    &cue_wav,
+                                    &out_dir_w,
+                                    None,
+                                )
+                                .await;
+
+                                if synth_out.is_err() {
+                                    // Retry once, respawning/reacquiring if worker died.
+                                    if !cur_worker.is_alive().await {
+                                        if is_primary {
+                                            if let Ok(re_w) = acquire_driver_worker(
+                                                &st_w,
+                                                &target.model,
+                                                &target.driver,
+                                                "tts",
+                                            )
+                                            .await
+                                            {
+                                                cur_worker = re_w;
+                                            }
+                                        } else if let Ok(re_w) = spawn_ephemeral_tts_worker(
+                                            &st_w,
+                                            &target.model,
+                                            &target.driver,
+                                            intra_threads_respawn,
+                                        )
+                                        .await
+                                        {
+                                            cur_worker.terminate().await;
+                                            cur_worker = re_w;
+                                        }
+                                    }
+                                    synth_out = synthesize_prepared_to_wav(
+                                        target,
+                                        &cur_worker,
+                                        &cue.text,
+                                        cue.speed,
+                                        None,
+                                        &cue_wav,
+                                        &out_dir_w,
+                                        None,
+                                    )
+                                    .await;
+                                }
+
+                                let actual_dur = match synth_out {
+                                    Ok((_, dur)) => {
+                                        any_ok_w.store(true, Ordering::Relaxed);
+                                        dur
+                                    }
+                                    Err(err) => {
+                                        let err_msg = err.to_string();
+                                        if !any_ok_w.load(Ordering::Relaxed) {
+                                            let fails = consec_fail_w.fetch_add(1, Ordering::Relaxed) + 1;
+                                            if fails >= MAX_CONSECUTIVE_INITIAL_FAILURES {
+                                                let mut guard = fatal_w.lock().await;
+                                                if guard.is_none() {
+                                                    *guard = Some(format!(
+                                                        "Aborting SRT dubbing after {fails} consecutive initial failures: {err_msg}"
+                                                    ));
+                                                }
+                                                break;
+                                            }
+                                        }
+                                        let _ = write_silence_wav(&cue_wav, slot_dur.max(0.05), 24_000);
+                                        failed_w.lock().await.push(json!({
+                                            "index": cue.index,
+                                            "error": err_msg,
+                                        }));
+                                        slot_dur.max(0.05)
+                                    }
+                                };
+
+                                // Pipeline FFmpeg time-stretch concurrently only when speedup is actually needed.
+                                let needs_stretch = time_stretch
+                                    && slot_dur > 0.05
+                                    && actual_dur > slot_dur + 0.02
+                                    && (actual_dur / slot_dur).clamp(1.0, max_speedup) > 1.02;
+                                let stretch_task = if needs_stretch {
+                                    let stretched = out_dir_w.join(format!(".dub_stretch_{work_id_w}_{idx}.wav"));
+                                    local_temps.push(stretched.clone());
+                                    let src = cue_wav.clone();
+                                    let dst = stretched.clone();
+                                    let sem = sem_w.clone();
+                                    Some(tokio::spawn(async move {
+                                        let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                                        let (_, tempo) =
+                                            time_stretch_wav(&src, &dst, slot_dur, max_speedup)
+                                                .await
+                                                .map_err(|e| e.to_string())?;
+                                        Ok((dst, tempo))
+                                    }))
+                                } else {
+                                    None
+                                };
+
+                                results_w.lock().await[idx] = Some(CueResultSlot {
+                                    cue: TimestampedCue {
+                                        index: cue.index,
+                                        start_sec: cue.start_sec,
+                                        end_sec: cue.end_sec,
+                                        wav_path: cue_wav,
+                                        tempo: 1.0,
+                                    },
+                                    stretch_task,
+                                    temp_paths: local_temps,
+                                });
+
+                                let done_n = done_w.fetch_add(1, Ordering::Relaxed) + 1;
+                                report_progress_throttled(
+                                    st_w.clone(),
+                                    jid_w.clone(),
+                                    done_n,
+                                    total,
+                                    last_prog_w.clone(),
+                                )
+                                .await;
+                            }
+                            if !is_primary {
+                                cur_worker.terminate().await;
+                            }
+                        });
+                    }
+
+                    while worker_tasks.join_next().await.is_some() {}
+                    if let Some(err_msg) = fatal_err.lock().await.take() {
+                        return Err(err_msg);
+                    }
+                } else {
+                    // Heterogeneous models or auto-anchor mode: single sequential worker using pre-resolved targets.
+                    for (idx, cue) in cues.iter().enumerate() {
+                        if !job_id.is_empty() && st_job.queue.is_cancelled(&job_id).await {
+                            return Err("SRT dubbing cancelled".to_string());
+                        }
+                        let target = &cue_targets[idx];
+                        let slot_dur = (cue.end_sec - cue.start_sec).max(0.0);
+                        let cue_wav = outputs_dir.join(format!(".dub_cue_{work_id}_{idx}.wav"));
+                        let mut local_temps = vec![cue_wav.clone()];
+
+                        if !is_speakable_cue(&cue.text, target) {
+                            let _ = write_silence_wav(&cue_wav, slot_dur.max(0.05), 24_000);
+                            skipped_count.fetch_add(1, Ordering::Relaxed);
+                            results.lock().await[idx] = Some(CueResultSlot {
+                                cue: TimestampedCue {
+                                    index: cue.index,
+                                    start_sec: cue.start_sec,
+                                    end_sec: cue.end_sec,
+                                    wav_path: cue_wav,
+                                    tempo: 1.0,
+                                },
+                                stretch_task: None,
+                                temp_paths: local_temps,
+                            });
+                            let done_n = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                            report_progress_throttled(
+                                st_job.clone(),
+                                job_id.clone(),
+                                done_n,
+                                total,
+                                last_progress_at.clone(),
+                            )
+                            .await;
+                            continue;
+                        }
+
+                        let anchor = if target.can_auto_anchor && !target.has_explicit_voice {
+                            Some(get_or_create_anchor(
+                                &mut anchors,
+                                target.model.id.clone(),
+                                &outputs_dir,
+                                &work_id,
+                            ))
+                        } else {
+                            None
+                        };
+
+                        let mut synth_out = {
+                            let worker = acquire_driver_worker(
+                                &st_job,
+                                &target.model,
+                                &target.driver,
+                                "tts",
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            synthesize_prepared_to_wav(
+                                target,
+                                &worker,
+                                &cue.text,
+                                cue.speed,
+                                None,
+                                &cue_wav,
+                                &outputs_dir,
+                                anchor.as_deref(),
+                            )
+                            .await
+                        };
+                        if synth_out.is_err()
+                            && let Ok(worker) = acquire_driver_worker(
+                                &st_job,
+                                &target.model,
+                                &target.driver,
+                                "tts",
+                            )
+                            .await
+                        {
+                            synth_out = synthesize_prepared_to_wav(
+                                target,
+                                &worker,
+                                &cue.text,
+                                cue.speed,
+                                None,
+                                &cue_wav,
+                                &outputs_dir,
+                                anchor.as_deref(),
+                            )
+                            .await;
+                        }
+
+                        let actual_dur = match synth_out {
+                            Ok((_, dur)) => {
+                                any_succeeded.store(true, Ordering::Relaxed);
+                                dur
+                            }
+                            Err(err) => {
+                                let err_msg = err.to_string();
+                                if !any_succeeded.load(Ordering::Relaxed) {
+                                    let fails = consecutive_initial_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if fails >= MAX_CONSECUTIVE_INITIAL_FAILURES {
+                                        return Err(format!(
+                                            "Aborting SRT dubbing after {fails} consecutive initial failures: {err_msg}"
+                                        ));
+                                    }
+                                }
+                                let _ = write_silence_wav(&cue_wav, slot_dur.max(0.05), 24_000);
+                                failed_cues.lock().await.push(json!({
+                                    "index": cue.index,
+                                    "error": err_msg,
+                                }));
+                                slot_dur.max(0.05)
+                            }
+                        };
+
+                        let needs_stretch = params.time_stretch
+                            && slot_dur > 0.05
+                            && actual_dur > slot_dur + 0.02
+                            && (actual_dur / slot_dur).clamp(1.0, max_speedup) > 1.02;
+                        let stretch_task = if needs_stretch {
+                            let stretched = outputs_dir.join(format!(".dub_stretch_{work_id}_{idx}.wav"));
+                            local_temps.push(stretched.clone());
+                            let src = cue_wav.clone();
+                            let dst = stretched.clone();
+                            let sem = stretch_sem.clone();
+                            Some(tokio::spawn(async move {
+                                let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                                let (_, tempo) =
+                                    time_stretch_wav(&src, &dst, slot_dur, max_speedup)
+                                        .await
+                                        .map_err(|e| e.to_string())?;
+                                Ok((dst, tempo))
+                            }))
+                        } else {
+                            None
+                        };
+
+                        results.lock().await[idx] = Some(CueResultSlot {
+                            cue: TimestampedCue {
+                                index: cue.index,
+                                start_sec: cue.start_sec,
+                                end_sec: cue.end_sec,
+                                wav_path: cue_wav,
+                                tempo: 1.0,
+                            },
+                            stretch_task,
+                            temp_paths: local_temps,
+                        });
+
+                        let done_n = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                        report_progress_throttled(
+                            st_job.clone(),
+                            job_id.clone(),
+                            done_n,
+                            total,
+                            last_progress_at.clone(),
+                        )
+                        .await;
+                    }
                 }
+
+                // 3. Await any remaining pipelined time-stretch tasks and gather temp paths.
+                let slots = {
+                    let mut guard = results.lock().await;
+                    std::mem::take(&mut *guard)
+                };
+                let mut assembled: Vec<TimestampedCue> = Vec::with_capacity(total);
+                let mut all_temps = temp_paths.lock().await;
+                for slot_opt in slots {
+                    let Some(mut slot) = slot_opt else {
+                        continue;
+                    };
+                    all_temps.extend(slot.temp_paths);
+                    if let Some(handle) = slot.stretch_task {
+                        match handle.await {
+                            Ok(Ok((dst, tempo))) => {
+                                slot.cue.wav_path = dst;
+                                slot.cue.tempo = tempo;
+                            }
+                            Ok(Err(err)) => return Err(err),
+                            Err(err) => return Err(format!("Time-stretch task failed: {err}")),
+                        }
+                    }
+                    assembled.push(slot.cue);
+                }
+                drop(all_temps);
 
                 if !job_id.is_empty() {
                     st_job
@@ -694,6 +1238,8 @@ pub async fn dub_srt_pipeline(
                         )
                         .await;
                 }
+
+                // 4. Stream-assemble merged track in pure Rust (zero per-cue FFmpeg spawns).
                 let (duration_sec, timing_report) =
                     assemble_timestamped_track(&assembled, &raw_wav, 24_000)
                         .await
@@ -750,39 +1296,9 @@ pub async fn dub_srt_pipeline(
                 } else {
                     safe_stem
                 };
-                let package_download_filename = format!("{folder_name}.zip");
-                let cue_fmt = if fmt == "mp4" { "wav" } else { fmt.as_str() };
-                let max_idx = cues.iter().map(|c| c.index).max().unwrap_or(1);
-                let pad_width = max_idx.to_string().len().max(3);
 
-                let mut seen_cue_names = HashSet::new();
-                let mut zip_entries: Vec<(PathBuf, String)> = Vec::with_capacity(assembled.len() + 1);
-                zip_entries.push((
-                    final_path.clone(),
-                    format!("{folder_name}/{download_filename}"),
-                ));
-                for (c_idx, info) in assembled.iter().enumerate() {
-                    let cue_export_path = if cue_fmt == "wav" {
-                        info.wav_path.clone()
-                    } else {
-                        let dst = outputs_dir.join(format!(".dub_cue_exp_{work_id}_{c_idx}.{cue_fmt}"));
-                        temp_paths.push(dst.clone());
-                        convert_wav_to_format(&info.wav_path, cue_fmt, &dst)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        dst
-                    };
-                    let raw_cue_name = build_cue_filename(
-                        info.index,
-                        info.start_sec,
-                        info.end_sec,
-                        cue_fmt,
-                        pad_width,
-                    );
-                    let safe_name = deduplicate_archive_name(&raw_cue_name, &mut seen_cue_names);
-                    zip_entries.push((cue_export_path, format!("{folder_name}/cues/{safe_name}")));
-                }
-                write_zip_entries(&pkg_zip_path, &zip_entries).map_err(|e| e.to_string())?;
+                let mut failed_list = failed_cues.lock().await;
+                failed_list.sort_by_key(|v| v.get("index").and_then(Value::as_u64).unwrap_or(0));
 
                 let output_url = format!("/api/v1/outputs/{filename_job}");
                 let video_url = (fmt == "mp4").then(|| output_url.clone());
@@ -790,9 +1306,6 @@ pub async fn dub_srt_pipeline(
                     "filename": filename_job,
                     "download_filename": download_filename,
                     "folder_name": folder_name,
-                    "package_zip_filename": pkg_zip_job,
-                    "package_zip_url": format!("/api/v1/outputs/{pkg_zip_job}"),
-                    "package_download_filename": package_download_filename,
                     "audio_path": final_path.to_string_lossy(),
                     "audio_url": output_url,
                     "is_video": fmt == "mp4",
@@ -801,19 +1314,40 @@ pub async fn dub_srt_pipeline(
                     "cues_count": total,
                     "format": fmt,
                     "timing_report": timing_report,
+                    "workers_used": workers_used,
+                    "skipped_cues_count": skipped_count.load(Ordering::Relaxed),
+                    "failed_cues": *failed_list,
                 }))
             }
             .await;
 
+            // Always clean up ephemeral helper workers & temp files on every exit path.
+            for helper in ephemeral_workers {
+                helper.terminate().await;
+            }
             let _ = fs::remove_file(&raw_wav);
             let _ = fs::remove_file(&mastered_wav);
-            cleanup_paths(&temp_paths);
+            let gathered_temps = {
+                let mut guard = temp_paths.lock().await;
+                std::mem::take(&mut *guard)
+            };
+            cleanup_paths(&gathered_temps);
+            // Also sweep any leftover temp files from early-exit slots.
+            let leftover_slots = {
+                let mut guard = results.lock().await;
+                std::mem::take(&mut *guard)
+            };
+            for slot in leftover_slots.into_iter().flatten() {
+                if let Some(handle) = slot.stretch_task {
+                    handle.abort();
+                }
+                cleanup_paths(&slot.temp_paths);
+            }
             let anchor_paths: Vec<PathBuf> = anchors.into_values().collect();
             cleanup_paths(&anchor_paths);
 
             if exec.is_err() {
                 let _ = fs::remove_file(&final_path);
-                let _ = fs::remove_file(&pkg_zip_path);
             }
             exec
         })
@@ -1375,4 +1909,54 @@ async fn export_audiobook(
     )
     .await?;
     Ok(Json(res))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GIB, MIB, compute_dub_worker_count};
+
+    #[test]
+    fn compute_dub_worker_count_scales_safely_across_tiers() {
+        // Short job or auto-anchor mode stays single-worker.
+        assert_eq!(
+            compute_dub_worker_count(5, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, false),
+            1
+        );
+        assert_eq!(
+            compute_dub_worker_count(100, "native", "kokoro", "cpu", 200 * MIB, 16 * GIB, None, 8, true),
+            1
+        );
+
+        // Native 8-core / 16 GiB avail -> 4 workers; 4-core -> 2 workers.
+        assert_eq!(
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 350 * MIB, 16 * GIB, None, 8, false),
+            4
+        );
+        assert_eq!(
+            compute_dub_worker_count(6000, "native", "kokoro", "cpu", 300 * MIB, 16 * GIB, None, 4, false),
+            2
+        );
+
+        // Tight RAM caps native workers cleanly.
+        assert_eq!(
+            compute_dub_worker_count(6000, "native", "vieneu-tts", "cpu", 500 * MIB, 3 * GIB, None, 12, false),
+            1
+        );
+
+        // Lightweight Python CPU driver capped at 3.
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "kokoro", "cpu", 350 * MIB, 16 * GIB, None, 12, false),
+            3
+        );
+
+        // CUDA: 8 GiB VRAM stays 1, 24 GiB VRAM + small model allows 2.
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(8 * GIB), 12, false),
+            1
+        );
+        assert_eq!(
+            compute_dub_worker_count(6000, "python", "f5-tts", "cuda", 1500 * MIB, 16 * GIB, Some(24 * GIB), 12, false),
+            2
+        );
+    }
 }

@@ -359,6 +359,7 @@ export const viDict: LocaleDict = {
   dubSummaryOnTime: "{count} câu khớp chuẩn",
   dubSummarySpedUp: "{count} câu tăng tốc",
   dubSummaryDrifted: "{count} câu lệch mốc",
+  dubSummarySkippedFailed: "{count} câu lỗi (chèn lặng)",
   dubNoSttModelToast: "Hãy cài đặt ít nhất một mô hình STT trong Kho mô hình trước khi tự tạo SRT.",
   dubWebVideoHint: "Chọn tệp video trực tiếp hoạt động trong ứng dụng Desktop để không tốn RAM.",
 

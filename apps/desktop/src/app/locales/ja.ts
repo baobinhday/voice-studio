@@ -346,6 +346,7 @@ export const jaDict: LocaleDict = {
   dubSummaryOnTime: "{count} 時間内",
   dubSummarySpedUp: "{count} 加速",
   dubSummaryDrifted: "{count} 超過",
+  dubSummarySkippedFailed: "{count} 件失敗（無音挿入）",
   dubNoSttModelToast: "動画から SRT を抽出するには、モデル管理で STT モデルを1つ以上インストールしてください。",
   dubWebVideoHint: "メモリ負荷を抑えるため、動画の直接選択はデスクトップ版アプリをご利用ください。",
 

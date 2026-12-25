@@ -345,6 +345,7 @@ export const zhDict: LocaleDict = {
   dubSummaryOnTime: "{count} 条准时",
   dubSummarySpedUp: "{count} 条已加速",
   dubSummaryDrifted: "{count} 条有偏移",
+  dubSummarySkippedFailed: "{count} 条失败（已静音填充）",
   dubNoSttModelToast: "请先在“模型库”安装至少一个语音识别模型，再从视频提取字幕。",
   dubWebVideoHint: "为避免占用过高内存，直接选取大视频文件请在桌面客户端中使用。",
 

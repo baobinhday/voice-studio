@@ -527,6 +527,164 @@ fn build_atempo_filter(tempo: f64) -> String {
     stages.join(",")
 }
 
+/// Write a silent mono PCM16 WAV file of `duration_sec` seconds.
+pub fn write_silence_wav(
+    path: &Path,
+    duration_sec: f64,
+    sample_rate: u32,
+) -> Result<f64, AppError> {
+    let sr = sample_rate.max(8_000);
+    let frames = (duration_sec.max(0.05) * f64::from(sr)).round().max(1.0) as usize;
+    let silence = vec![0_u8; frames * 2];
+    crate::media::write_pcm16_wav(path, &silence, sr, 1)
+}
+
+fn read_wav_as_f32_mono(path: &Path) -> Result<(u32, Vec<f32>), AppError> {
+    let bytes = fs::read(path)?;
+    let hdr = parse_wav_header(&bytes)?;
+    let ch = usize::from(hdr.channels.max(1));
+    let end = hdr.data_offset.saturating_add(hdr.data_len).min(bytes.len());
+    let data = &bytes[hdr.data_offset..end];
+
+    match (hdr.audio_format, hdr.bits_per_sample) {
+        (1, 16) => {
+            let frame_bytes = ch * 2;
+            let frames = data.len() / frame_bytes;
+            let mut out = Vec::with_capacity(frames);
+            if ch == 1 {
+                for chunk in data.chunks_exact(2) {
+                    let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+                    out.push(f32::from(s) / 32768.0);
+                }
+            } else {
+                let inv = 1.0 / (ch as f32 * 32768.0);
+                for frame in data.chunks_exact(frame_bytes) {
+                    let mut sum = 0.0_f32;
+                    for c in frame.chunks_exact(2) {
+                        sum += f32::from(i16::from_le_bytes([c[0], c[1]]));
+                    }
+                    out.push(sum * inv);
+                }
+            }
+            Ok((hdr.sample_rate, out))
+        }
+        (3, 32) => {
+            let frame_bytes = ch * 4;
+            let frames = data.len() / frame_bytes;
+            let mut out = Vec::with_capacity(frames);
+            if ch == 1 {
+                for chunk in data.chunks_exact(4) {
+                    let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    out.push(if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 });
+                }
+            } else {
+                let inv = 1.0 / (ch as f32);
+                for frame in data.chunks_exact(frame_bytes) {
+                    let mut sum = 0.0_f32;
+                    for c in frame.chunks_exact(4) {
+                        let s = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                        sum += if s.is_finite() { s } else { 0.0 };
+                    }
+                    out.push((sum * inv).clamp(-1.0, 1.0));
+                }
+            }
+            Ok((hdr.sample_rate, out))
+        }
+        _ => Err(AppError::BadRequest(format!(
+            "Unsupported WAV format={} bits={}",
+            hdr.audio_format, hdr.bits_per_sample
+        ))),
+    }
+}
+
+#[inline]
+fn f32_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn resample_catmull_rom(samples: &[f32], src_sr: u32, dst_sr: u32) -> Vec<i16> {
+    if samples.is_empty() || src_sr == 0 || dst_sr == 0 {
+        return Vec::new();
+    }
+    let ratio = f64::from(src_sr) / f64::from(dst_sr);
+    let out_len = ((samples.len() as f64) * f64::from(dst_sr) / f64::from(src_sr))
+        .round()
+        .max(1.0) as usize;
+    let last = samples.len() as isize - 1;
+    let at = |idx: isize| -> f32 { samples[idx.clamp(0, last) as usize] };
+
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let base = pos.floor() as isize;
+        let t = (pos - base as f64) as f32;
+        let p0 = at(base - 1);
+        let p1 = at(base);
+        let p2 = at(base + 1);
+        let p3 = at(base + 2);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let val = 0.5
+            * ((2.0 * p1)
+                + (-p0 + p2) * t
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+        out.push(f32_to_i16(val));
+    }
+    out
+}
+
+/// Decode a PCM16 or IEEE float32 WAV file into mono PCM16 samples at `target_sr` without FFmpeg.
+pub fn read_wav_as_pcm16_mono(path: &Path, target_sr: u32) -> Result<Vec<i16>, AppError> {
+    let bytes = fs::read(path)?;
+    let hdr = parse_wav_header(&bytes)?;
+    if hdr.audio_format == 1
+        && hdr.bits_per_sample == 16
+        && hdr.channels == 1
+        && hdr.sample_rate == target_sr
+    {
+        let end = hdr.data_offset.saturating_add(hdr.data_len).min(bytes.len());
+        let data = &bytes[hdr.data_offset..end];
+        let mut out = Vec::with_capacity(data.len() / 2);
+        for chunk in data.chunks_exact(2) {
+            out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        return Ok(out);
+    }
+
+    let (src_sr, mono_f32) = read_wav_as_f32_mono(path)?;
+    if src_sr == target_sr {
+        return Ok(mono_f32.into_iter().map(f32_to_i16).collect());
+    }
+    if src_sr == target_sr.saturating_mul(2) {
+        let mut out = Vec::with_capacity(mono_f32.len() / 2);
+        for pair in mono_f32.chunks_exact(2) {
+            out.push(f32_to_i16(0.5 * (pair[0] + pair[1])));
+        }
+        return Ok(out);
+    }
+    Ok(resample_catmull_rom(&mono_f32, src_sr, target_sr))
+}
+
+fn write_wav_header_to<W: Write>(writer: &mut W, data_len: u32, sample_rate: u32) -> std::io::Result<()> {
+    let byte_rate = sample_rate.saturating_mul(2);
+    let riff_len = 36_u32.saturating_add(data_len);
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&riff_len.to_le_bytes())?;
+    writer.write_all(b"WAVE")?;
+    writer.write_all(b"fmt ")?;
+    writer.write_all(&16_u32.to_le_bytes())?;
+    writer.write_all(&1_u16.to_le_bytes())?;
+    writer.write_all(&1_u16.to_le_bytes())?;
+    writer.write_all(&sample_rate.to_le_bytes())?;
+    writer.write_all(&byte_rate.to_le_bytes())?;
+    writer.write_all(&2_u16.to_le_bytes())?;
+    writer.write_all(&16_u16.to_le_bytes())?;
+    writer.write_all(b"data")?;
+    writer.write_all(&data_len.to_le_bytes())?;
+    Ok(())
+}
+
 /// Speed up audio with pitch preservation if it exceeds `target_duration_sec`.
 pub async fn time_stretch_wav(
     src_wav: &Path,
@@ -539,13 +697,17 @@ pub async fn time_stretch_wav(
     }
     let actual = wav_meta(src_wav).map(|(_, d)| d).unwrap_or(0.0);
     if target_duration_sec <= 0.05 || actual <= target_duration_sec + 0.02 {
-        fs::copy(src_wav, dst_wav)?;
+        if src_wav != dst_wav {
+            fs::copy(src_wav, dst_wav)?;
+        }
         return Ok((actual, 1.0));
     }
     let raw_tempo = actual / target_duration_sec;
     let tempo = raw_tempo.clamp(1.0, max_speedup.max(1.0));
     if tempo <= 1.02 {
-        fs::copy(src_wav, dst_wav)?;
+        if src_wav != dst_wav {
+            fs::copy(src_wav, dst_wav)?;
+        }
         return Ok((actual, 1.0));
     }
 
@@ -568,12 +730,16 @@ pub async fn time_stretch_wav(
     Ok((out_dur, (tempo * 1000.0).round() / 1000.0))
 }
 
-/// Assemble normalized PCM16 mono WAV cues at target timestamps and produce drift report.
+/// Stream-assemble normalized PCM16 mono WAV cues at target timestamps using pure-Rust resampling.
+///
+/// Falls back to FFmpeg per cue only if a cue uses a non-PCM WAV encoding.
 pub async fn assemble_timestamped_track(
     cues: &[TimestampedCue],
     output_wav: &Path,
     sample_rate: u32,
 ) -> Result<(f64, Vec<Value>), AppError> {
+    use std::io::{BufWriter, Seek, SeekFrom};
+
     if let Some(parent) = output_wav.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -584,58 +750,95 @@ pub async fn assemble_timestamped_track(
             .then_with(|| a.index.cmp(&b.index))
     });
 
-    let mut merged: Vec<u8> = Vec::new();
-    let mut cursor_sec = 0.0_f64;
-    let mut timing_report = Vec::with_capacity(ordered.len());
-
-    for cue in &ordered {
-        let norm_path = cue.wav_path.with_extension("norm24k.wav");
-        let norm_res = normalize_to_24k_mono_wav(&cue.wav_path, &norm_path).await;
-        if let Err(err) = norm_res {
-            let _ = fs::remove_file(&norm_path);
-            return Err(err);
+    // Decode/resample in pure Rust first; only fall back to FFmpeg for unsupported encodings.
+    let mut fallback_norm_paths: HashMap<usize, PathBuf> = HashMap::new();
+    for (idx, cue) in ordered.iter().enumerate() {
+        if read_wav_as_pcm16_mono(&cue.wav_path, sample_rate).is_err() {
+            let norm_path = cue.wav_path.with_extension(format!("norm{idx}.wav"));
+            if let Err(err) = normalize_to_24k_mono_wav(&cue.wav_path, &norm_path).await {
+                let _ = fs::remove_file(&norm_path);
+                return Err(err);
+            }
+            fallback_norm_paths.insert(idx, norm_path);
         }
-        let bytes_res = fs::read(&norm_path).map_err(AppError::from);
-        let _ = fs::remove_file(&norm_path);
-        let bytes = bytes_res?;
-        let hdr = parse_wav_header(&bytes)?;
-        if hdr.sample_rate != sample_rate || hdr.channels != 1 {
-            return Err(AppError::BadRequest(format!(
-                "Expected {sample_rate}Hz mono normalized WAV, got {}Hz ch={}",
-                hdr.sample_rate, hdr.channels
-            )));
-        }
-
-        let actual_start = cue.start_sec.max(cursor_sec);
-        let gap_sec = (actual_start - cursor_sec).max(0.0);
-        let gap_frames = (gap_sec * f64::from(sample_rate)).round() as usize;
-        if gap_frames > 0 {
-            merged.resize(merged.len() + gap_frames * 2, 0);
-        }
-
-        let end = hdr
-            .data_offset
-            .saturating_add(hdr.data_len)
-            .min(bytes.len());
-        let data = &bytes[hdr.data_offset..end];
-        let cue_frames = data.len() / 2;
-        merged.extend_from_slice(data);
-
-        let actual_duration = cue_frames as f64 / f64::from(sample_rate.max(1));
-        cursor_sec = actual_start + actual_duration;
-        timing_report.push(json!({
-            "index": cue.index,
-            "target_start": round3(cue.start_sec),
-            "target_end": round3(cue.end_sec),
-            "actual_start": round3(actual_start),
-            "actual_duration": round3(actual_duration),
-            "tempo": cue.tempo,
-            "drift_sec": round3(actual_start - cue.start_sec),
-        }));
     }
 
-    let total_dur = crate::media::write_pcm16_wav(output_wav, &merged, sample_rate, 1)?;
-    Ok((round3(total_dur), timing_report))
+    let out_path = output_wav.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || -> Result<(f64, Vec<Value>), AppError> {
+        let file = File::create(&out_path)?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        write_wav_header_to(&mut writer, 0, sample_rate)?;
+
+        const ZERO_BUF: [u8; 16 * 1024] = [0_u8; 16 * 1024];
+        let mut cursor_sec = 0.0_f64;
+        let mut total_data_bytes: u64 = 0;
+        let mut pcm_bytes: Vec<u8> = Vec::new();
+        let mut timing_report = Vec::with_capacity(ordered.len());
+
+        for (idx, cue) in ordered.iter().enumerate() {
+            let src_path = fallback_norm_paths
+                .get(&idx)
+                .map(PathBuf::as_path)
+                .unwrap_or(&cue.wav_path);
+            let samples = read_wav_as_pcm16_mono(src_path, sample_rate)?;
+            if let Some(tmp_norm) = fallback_norm_paths.get(&idx) {
+                let _ = fs::remove_file(tmp_norm);
+            }
+
+            let actual_start = cue.start_sec.max(cursor_sec);
+            let gap_sec = (actual_start - cursor_sec).max(0.0);
+            let gap_frames = (gap_sec * f64::from(sample_rate)).round() as usize;
+            let mut gap_bytes = gap_frames.saturating_mul(2);
+            while gap_bytes > 0 {
+                let chunk = gap_bytes.min(ZERO_BUF.len());
+                writer.write_all(&ZERO_BUF[..chunk])?;
+                total_data_bytes = total_data_bytes.saturating_add(chunk as u64);
+                gap_bytes -= chunk;
+            }
+
+            pcm_bytes.clear();
+            pcm_bytes.reserve(samples.len().saturating_mul(2));
+            for s in &samples {
+                pcm_bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            writer.write_all(&pcm_bytes)?;
+            total_data_bytes = total_data_bytes.saturating_add(pcm_bytes.len() as u64);
+
+            let actual_duration = samples.len() as f64 / f64::from(sample_rate.max(1));
+            cursor_sec = actual_start + actual_duration;
+            timing_report.push(json!({
+                "index": cue.index,
+                "target_start": round3(cue.start_sec),
+                "target_end": round3(cue.end_sec),
+                "actual_start": round3(actual_start),
+                "actual_duration": round3(actual_duration),
+                "tempo": cue.tempo,
+                "drift_sec": round3(actual_start - cue.start_sec),
+            }));
+        }
+
+        if total_data_bytes > u64::from(u32::MAX - 36) {
+            return Err(AppError::BadRequest(
+                "Merged WAV exceeds 4 GiB RIFF limit; export as MP3 or FLAC for ultra-long projects.".into(),
+            ));
+        }
+
+        writer.flush()?;
+        let mut file = writer
+            .into_inner()
+            .map_err(|e| AppError::Internal(format!("WAV buffer flush failed: {e}")))?;
+        file.seek(SeekFrom::Start(0))?;
+        write_wav_header_to(&mut file, total_data_bytes as u32, sample_rate)?;
+        file.flush()?;
+
+        let total_frames = total_data_bytes / 2;
+        let total_dur = total_frames as f64 / f64::from(sample_rate.max(1));
+        Ok((round3(total_dur), timing_report))
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("WAV assembly task panicked: {e}")))?;
+
+    res
 }
 
 fn round3(v: f64) -> f64 {
@@ -2090,5 +2293,71 @@ mod tests {
         assert!(chain.contains("bass=g=1.50"));
         assert!(chain.contains("treble=g=0.50"));
         assert!(chain.contains("alimiter=limit=0.95"));
+    }
+
+    #[test]
+    fn read_wav_as_pcm16_mono_resamples_48k_and_44k1_without_ffmpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_sine = |path: &Path, sr: u32, dur_sec: f64| {
+            let frames = (f64::from(sr) * dur_sec).round() as usize;
+            let mut bytes = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let t = i as f64 / f64::from(sr);
+                let s = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 16000.0).round() as i16;
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            crate::media::write_pcm16_wav(path, &bytes, sr, 1).unwrap();
+        };
+
+        let p48 = dir.path().join("tone48.wav");
+        make_sine(&p48, 48_000, 0.5);
+        let s24_from_48 = read_wav_as_pcm16_mono(&p48, 24_000).unwrap();
+        assert_eq!(s24_from_48.len(), 12_000);
+
+        let p44 = dir.path().join("tone44.wav");
+        make_sine(&p44, 44_100, 0.5);
+        let s24_from_44 = read_wav_as_pcm16_mono(&p44, 24_000).unwrap();
+        assert!((s24_from_44.len() as isize - 12_000).abs() <= 2);
+    }
+
+    #[tokio::test]
+    async fn assemble_timestamped_track_streams_mixed_rates_accurately() {
+        let dir = tempfile::tempdir().unwrap();
+        let c1 = dir.path().join("c1.wav");
+        let c2 = dir.path().join("c2.wav");
+        let out = dir.path().join("merged.wav");
+
+        let pcm48 = vec![0_u8; 48_000 * 2 / 2]; // 0.5s at 48kHz
+        let pcm24 = vec![0_u8; 24_000 * 2 / 4]; // 0.25s at 24kHz
+        crate::media::write_pcm16_wav(&c1, &pcm48, 48_000, 1).unwrap();
+        crate::media::write_pcm16_wav(&c2, &pcm24, 24_000, 1).unwrap();
+
+        let cues = vec![
+            TimestampedCue {
+                index: 1,
+                start_sec: 0.25,
+                end_sec: 0.75,
+                wav_path: c1,
+                tempo: 1.0,
+            },
+            TimestampedCue {
+                index: 2,
+                start_sec: 0.6, // overlaps c1 end (0.75), should drift +0.15s
+                end_sec: 1.0,
+                wav_path: c2,
+                tempo: 1.2,
+            },
+        ];
+
+        let (dur, report) = assemble_timestamped_track(&cues, &out, 24_000).await.unwrap();
+        let (sr, file_dur) = wav_meta(&out).unwrap();
+        assert_eq!(sr, 24_000);
+        assert!((dur - 1.0).abs() < 0.01);
+        assert!((file_dur - 1.0).abs() < 0.01);
+        assert_eq!(report.len(), 2);
+        assert_eq!(report[0]["actual_start"].as_f64().unwrap(), 0.25);
+        assert_eq!(report[0]["drift_sec"].as_f64().unwrap(), 0.0);
+        assert_eq!(report[1]["actual_start"].as_f64().unwrap(), 0.75);
+        assert_eq!(report[1]["drift_sec"].as_f64().unwrap(), 0.15);
     }
 }
