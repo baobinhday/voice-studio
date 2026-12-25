@@ -686,6 +686,7 @@ export const esDict: LocaleDict = {
   navBarAbout: "Acerca de",
   navBarTelegram: "Unirse al grupo de soporte y reporte de errores",
   navBarTasksRunning: "{count} en curso",
+  navBarTasksRunningWorkers: "{count} en curso ({workers} workers)",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "Estación de voz IA local y privada",
   aboutDescription:

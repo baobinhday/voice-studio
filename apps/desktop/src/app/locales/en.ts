@@ -682,6 +682,7 @@ export const enDict = {
   navBarAbout: "About",
   navBarTelegram: "Join support & bug report group",
   navBarTasksRunning: "{count} running",
+  navBarTasksRunningWorkers: "{count} running ({workers} workers)",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "Private local-first AI voice workstation",
   aboutDescription:

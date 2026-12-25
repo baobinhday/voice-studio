@@ -76,6 +76,7 @@ export interface SystemStatus {
     meta?: {
       repo_id?: string;
       repo_ids?: string[];
+      workers_used?: number;
     };
   }>;
 }
@@ -907,6 +908,7 @@ export interface ProductionJobProgress {
   stage?: string;
   outputStem?: string;
   format?: string;
+  workersUsed?: number;
 }
 
 export interface EngineJobItem {
@@ -931,6 +933,7 @@ export interface EngineJobItem {
     output_stem?: string;
     format?: string;
     cues_count?: number;
+    workers_used?: number;
   };
   created_at: string;
 }
@@ -1947,6 +1950,7 @@ export function useEngineEvents() {
               stage: job.meta?.stage,
               outputStem: job.meta?.output_stem,
               format: job.meta?.format,
+              workersUsed: job.meta?.workers_used,
             });
           }
         }
@@ -2015,6 +2019,7 @@ export function useEngineEvents() {
               stage?: string;
               output_stem?: string;
               format?: string;
+              workers_used?: number;
             };
           };
         };
@@ -2148,6 +2153,7 @@ export function useEngineEvents() {
               stage: job.meta?.stage,
               outputStem: job.meta?.output_stem,
               format: job.meta?.format,
+              workersUsed: job.meta?.workers_used,
             });
           } else {
             const wasTracked = Boolean(useProductionProgressStore.getState().active[prodType]);

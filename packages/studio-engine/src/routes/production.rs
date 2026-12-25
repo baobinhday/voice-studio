@@ -511,6 +511,7 @@ pub async fn render_dialogue_pipeline(
                                 "chunk": total,
                                 "total_chunks": total,
                                 "stage": "finalizing",
+                                "workers_used": 1,
                             })),
                         )
                         .await;
@@ -673,14 +674,12 @@ pub async fn dub_srt_pipeline(
     let filename = format!("dubbed_{work_id}.{fmt}");
 
     let st_job = state.clone();
-    let job_id_slot = Arc::new(RwLock::new(String::new()));
-    let job_id_read = job_id_slot.clone();
     let filename_job = filename.clone();
 
     let safe_stem_meta = sanitize_output_stem(params.output_stem.as_deref());
     let (job_state, rx) = state
         .queue
-        .submit(
+        .submit_with_id(
             "srt_dubbing",
             2,
             json!({
@@ -689,8 +688,7 @@ pub async fn dub_srt_pipeline(
                 "output_stem": (!safe_stem_meta.is_empty()).then_some(safe_stem_meta),
                 "format": fmt,
             }),
-            move || async move {
-            let job_id = job_id_read.read().await.clone();
+            move |job_id| async move {
             let cfg_snapshot = st_job.settings.read().await.clone();
             let outputs_dir = cfg_snapshot.outputs_dir();
             fs::create_dir_all(&outputs_dir).map_err(|e| e.to_string())?;
@@ -837,6 +835,21 @@ pub async fn dub_srt_pipeline(
                         }
                     }
                     workers_used = pool_workers.len();
+                    if !job_id.is_empty() {
+                        st_job
+                            .queue
+                            .update_progress(
+                                &job_id,
+                                0.0,
+                                Some(json!({
+                                    "chunk": 0,
+                                    "total_chunks": total,
+                                    "stage": "synthesizing",
+                                    "workers_used": workers_used,
+                                })),
+                            )
+                            .await;
+                    }
                     let intra_threads_respawn = (cpu_cores / workers_used).max(1);
 
                     let cues_arc = Arc::new(cues.clone());
@@ -1244,6 +1257,7 @@ pub async fn dub_srt_pipeline(
                                 "chunk": total,
                                 "total_chunks": total,
                                 "stage": "finalizing",
+                                "workers_used": 1,
                             })),
                         )
                         .await;
@@ -1363,7 +1377,6 @@ pub async fn dub_srt_pipeline(
         })
         .await;
 
-    *job_id_slot.write().await = job_state.id.clone();
     let mut result = rx
         .await
         .map_err(|_| AppError::Internal("SRT dubbing channel dropped".into()))?
@@ -1653,6 +1666,7 @@ pub async fn export_audiobook_pipeline(
                                 "chunk": total,
                                 "total_chunks": total,
                                 "stage": "finalizing",
+                                "workers_used": 1,
                             })),
                         )
                         .await;

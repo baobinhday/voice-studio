@@ -695,6 +695,7 @@ export const viDict: LocaleDict = {
   navBarAbout: "Giới thiệu",
   navBarTelegram: "Tham gia nhóm hỗ trợ và báo lỗi",
   navBarTasksRunning: "{count} đang chạy",
+  navBarTasksRunningWorkers: "{count} đang chạy ({workers} workers)",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "Phòng thu giọng nói AI chạy hoàn toàn trên máy",
   aboutDescription:

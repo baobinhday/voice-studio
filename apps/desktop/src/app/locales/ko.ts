@@ -677,6 +677,7 @@ export const koDict: LocaleDict = {
   navBarAbout: "정보",
   navBarTelegram: "지원 및 버그 제보 그룹 참여",
   navBarTasksRunning: "{count}개 실행 중",
+  navBarTasksRunningWorkers: "{count} 실행 중 ({workers} 워커)",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "프라이빗 로컬 우선 AI 음성 워크스테이션",
   aboutDescription:

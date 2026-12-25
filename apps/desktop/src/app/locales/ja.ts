@@ -677,6 +677,7 @@ export const jaDict: LocaleDict = {
   navBarAbout: "このアプリについて",
   navBarTelegram: "サポート・バグ報告グループに参加",
   navBarTasksRunning: "{count} 件実行中",
+  navBarTasksRunningWorkers: "{count} 実行中（{workers} ワーカー）",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "ローカル完結・プライベート AI 音声ワークステーション",
   aboutDescription:

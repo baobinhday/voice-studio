@@ -676,6 +676,7 @@ export const zhDict: LocaleDict = {
   navBarAbout: "关于软件",
   navBarTelegram: "加入支持与问题反馈群",
   navBarTasksRunning: "{count} 个任务运行中",
+  navBarTasksRunningWorkers: "{count} 运行中（{workers} 线程）",
   aboutProductName: "Voice Studio Pro Max",
   aboutTagline: "本地优先的私密 AI 语音创作工作站",
   aboutDescription:
