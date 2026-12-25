@@ -102,7 +102,8 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 - Copy `services/engine/drivers` và `packages/adapter-sdk`; đặt `VOICE_STUDIO_DRIVERS_DIR`, `VOICE_STUDIO_SDK_DIR`, `VOICE_STUDIO_NATIVE_WORKERS_DIR`.
 - `HOME=/data`, `VOICE_STUDIO_DATA_DIR=/data/studio`, `HF_HOME=/data/huggingface`. Python do `uv` tải phải nằm trong volume, nếu không venv sẽ trỏ tới đường dẫn đã mất khi tạo lại container.
 - Entrypoint băm `ENGINE_API_KEY` bằng SHA-256, `unset` bản rõ rồi `exec tini` chạy engine. Cần thiết vì worker thừa hưởng môi trường của engine. Không dùng `init: true` của Docker: tiến trình đó giữ key bản rõ và worker cùng user đọc được qua `/proc/1/environ`.
-- `whisper.cpp` mặc định biên dịch theo CPU máy build, nên image có thể chết trên CPU khác. Dockerfile đặt `GGML_NATIVE=OFF` và cố định AVX2/FMA/F16C/BMI2: Whisper và GGUF cần CPU từ Intel Haswell hoặc AMD Zen trở lên.
+- `whisper.cpp` mặc định biên dịch theo CPU máy build, nên image có thể chết trên CPU khác. Dockerfile đặt `GGML_NATIVE=OFF` và cố định AVX2/FMA/F16C/BMI2: Whisper và GGUF cần CPU từ Intel Haswell hoặc AMD Zen trở lên. Trên ARM64 các cờ x86 bị bỏ qua, mức nền là ARMv8-A.
+- `sea-g2p` chỉ có thư viện C dựng sẵn cho Linux x64, nên stage `g2p-build` tự build từ commit của bản v0.13.0 cho cả hai kiến trúc.
 
 **`voice-studio-web`:** stage Node build `apps/web`, stage nginx phục vụ ở cổng 8080 bằng user `nginx`. Đặt `STOPSIGNAL SIGTERM`, vì `SIGQUIT` mặc định chờ SSE của trang đang mở và bị Docker kill sau 10 giây.
 
@@ -110,7 +111,7 @@ export interface LocalVideoFile { /* trường hiện có */ uploadId?: string }
 
 ### 2.7. Workflow
 
-- Trigger: tag `v*.*.*` và `workflow_dispatch`. Matrix hai image, `linux/amd64`. Không dùng cache: mỗi release đổi phiên bản trong `Cargo.toml` nên phần Rust luôn phải build lại, và cache của tag này không dùng được cho tag khác.
+- Trigger: tag `v*.*.*` và `workflow_dispatch`. Matrix hai image × hai kiến trúc (`linux/amd64`, `linux/arm64`), mỗi bản build trên runner cùng kiến trúc và đẩy theo digest; job `publish` gắn tag chung khi cả bốn bản xong. Không dùng cache: mỗi release đổi phiên bản trong `Cargo.toml` nên phần Rust luôn phải build lại, và cache của tag này không dùng được cho tag khác.
 - Quyền tối thiểu: `contents: read`, `packages: write`. Đăng nhập GHCR bằng `GITHUB_TOKEN`.
 - Chỉ đẩy khi ref là tag. Tag prerelease không cập nhật `latest`.
 

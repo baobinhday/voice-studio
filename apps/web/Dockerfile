@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root: docker build -f apps/web/Dockerfile .
 
-FROM node:lts-trixie-slim AS build
+# The output is static files, so build it natively whatever the target platform is.
+FROM --platform=$BUILDPLATFORM node:lts-trixie-slim AS build
 WORKDIR /src
 COPY apps/desktop/package.json apps/desktop/package-lock.json apps/desktop/
 RUN npm ci --prefix apps/desktop

@@ -70,14 +70,14 @@
 
 ### In-Scope
 
-- Bản web, thay đổi engine cần cho web, hai image `linux/amd64`, compose CPU và NVIDIA, workflow phát hành.
+- Bản web, thay đổi engine cần cho web, hai image `linux/amd64` và `linux/arm64`, compose CPU và NVIDIA, workflow phát hành.
 
 ### ❌ Out-of-Scope
 
 - Tài khoản riêng, phân quyền, tách dữ liệu theo người dùng. Mọi người đăng nhập dùng chung dữ liệu.
 - Dictation toàn hệ thống, tự dán, thu âm hệ thống trên web.
 - Cấp chứng chỉ HTTPS. Mic trên domain thật cần reverse proxy HTTPS do người dùng đặt phía trước.
-- Image ARM64, ROCm, CUDA cho native worker.
+- ROCm, CUDA cho native worker.
 - Triển khai lên cloud, Kubernetes.
 - Bổ sung endpoint mới vào engine FastAPI dự phòng (image không chứa engine này).
 
@@ -111,4 +111,5 @@ AC-14 cần máy có GPU NVIDIA; máy phát triển hiện tại không có `nvi
 | 2026-12-24 | Làm bản web theo hướng nào | `apps/web` dùng chung UI, engine Rust, hai image | Người dùng đồng ý; tránh hai bản UI lệch nhau |
 | 2026-12-24 | Đăng nhập | Một mật khẩu chung ở nginx | Người dùng đồng ý; app không có khái niệm tài khoản |
 | 2026-12-24 | Nền tảng image | Chỉ `linux/amd64` | `sea-g2p` thiếu bản Linux ARM64 |
+| 2026-12-25 | Thêm `linux/arm64` | Tự build `sea-g2p` từ mã nguồn, build trên runner ARM | Người dùng yêu cầu; thay quyết định chỉ `linux/amd64` |
 | 2026-12-24 | Giới hạn video 2 GiB, xoá sau 24 giờ | Người dùng duyệt cùng PRD | Đủ cho video thông thường, tránh đầy ổ đĩa |

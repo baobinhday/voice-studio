@@ -326,17 +326,6 @@ impl RuntimeProvisioner {
             ));
         }
 
-        let (lib_asset, lib_target_name) = match (env::consts::OS, env::consts::ARCH) {
-            ("macos", "aarch64") => ("libsea_g2p_rs-macos-aarch64.dylib", "libsea_g2p_rs.dylib"),
-            ("linux", "x86_64") => ("libsea_g2p_rs-linux-x86_64.so", "libsea_g2p_rs.so"),
-            ("windows", "x86_64") => ("sea_g2p_rs-windows-x86_64.dll", "sea_g2p_rs.dll"),
-            (os, arch) => {
-                return Err(AppError::Internal(format!(
-                    "No prebuilt sea-g2p native library for {os}/{arch}"
-                )));
-            }
-        };
-
         let target_dir = settings.runtimes_dir().join("sea-g2p");
         fs::create_dir_all(&target_dir)?;
 
@@ -344,6 +333,16 @@ impl RuntimeProvisioner {
         let lib_path = if let Some(found) = existing_lib {
             found
         } else {
+            let (lib_asset, lib_target_name) = match (env::consts::OS, env::consts::ARCH) {
+                ("macos", "aarch64") => ("libsea_g2p_rs-macos-aarch64.dylib", "libsea_g2p_rs.dylib"),
+                ("linux", "x86_64") => ("libsea_g2p_rs-linux-x86_64.so", "libsea_g2p_rs.so"),
+                ("windows", "x86_64") => ("sea_g2p_rs-windows-x86_64.dll", "sea_g2p_rs.dll"),
+                (os, arch) => {
+                    return Err(AppError::Internal(format!(
+                        "No prebuilt sea-g2p native library for {os}/{arch}"
+                    )));
+                }
+            };
             let dst = target_dir.join(lib_target_name);
             let part = target_dir.join(format!("{lib_target_name}.{}.part", Uuid::new_v4().simple()));
             let url = format!("{SEA_G2P_RELEASE_BASE}/{lib_asset}");

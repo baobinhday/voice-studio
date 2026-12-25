@@ -36,18 +36,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        name: [engine, web]
+        arch: [amd64, arm64]
         include:
           - name: engine
             dockerfile: packages/studio-engine/Dockerfile
-            description: Voice Studio engine with native workers and model drivers
           - name: web
             dockerfile: apps/web/Dockerfile
-            description: Voice Studio web app and authenticating proxy
-    runs-on: ubuntu-latest
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/voice-studio-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,23 +66,74 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Release tags publish X.Y.Z, X.Y and latest; prereleases publish only their own version.
       - uses: docker/metadata-action@v6
         id: meta
         with:
-          images: ghcr.io/${{ github.repository_owner }}/voice-studio-${{ matrix.name }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+          images: ${{ env.IMAGE }}
           labels: |
             org.opencontainers.image.title=voice-studio-${{ matrix.name }}
-            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.description=${{ matrix.name == 'engine' && 'Voice Studio engine with native workers and model drivers' || 'Voice Studio web app and authenticating proxy' }}
+      # Pushed without a tag; the publish job tags both architectures together.
       - name: Build image
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64
-          push: ${{ github.event_name == 'push' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+      - name: Save digest
+        if: github.event_name == 'push'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.name }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs only when every build succeeded, so a version is never published half finished.
+  publish:
+    needs: image
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [engine, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/voice-studio-${{ matrix.name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-${{ matrix.name }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Release tags publish X.Y.Z, X.Y and latest; prereleases publish only their own version.
+      - uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Tag both architectures
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          mapfile -t tags < <(jq -r '.tags[] | "--tag", .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          mapfile -t images < <(printf "$IMAGE@sha256:%s\n" *)
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"

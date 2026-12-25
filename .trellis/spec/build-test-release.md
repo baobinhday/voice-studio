@@ -34,8 +34,10 @@ npm run dev:desktop
 ## Phát hành
 
 - Push tag `vX.Y.Z` chạy `release.yml`, tạo **draft** release: macOS arm64 và x64 (`.dmg`), Windows (NSIS), Linux (AppImage, deb). Bản build chưa ký.
-- Cùng tag đó chạy `docker.yml`. Chỉ khi commit được tag đã nằm trong `dev` thì nó mới đẩy `ghcr.io/<chủ repo>/voice-studio-{engine,web}` (`linux/amd64`) với tag `X.Y.Z`, `X.Y`, `latest`; prerelease chỉ có tag phiên bản. Chạy tay thì chỉ build thử. Image được đẩy ngay, không chờ release nháp được công bố.
-- Image build cho CPU có AVX2. Giữ các biến `GGML_*` trong `packages/studio-engine/Dockerfile`: mặc định whisper.cpp biên dịch theo CPU của runner và sẽ chết trên máy khác.
+- Cùng tag đó chạy `docker.yml`. Chỉ khi commit được tag đã nằm trong `dev` thì nó mới đẩy `ghcr.io/<chủ repo>/voice-studio-{engine,web}` (`linux/amd64` và `linux/arm64`, mỗi kiến trúc build trên runner riêng) với tag `X.Y.Z`, `X.Y`, `latest`; prerelease chỉ có tag phiên bản. Chạy tay thì chỉ build thử. Tag chỉ được gắn khi cả bốn bản build thành công. Image được đẩy ngay, không chờ release nháp được công bố.
+- Image x64 build cho CPU có AVX2, image ARM64 cho mức nền ARMv8-A. Giữ các biến `GGML_*` trong `packages/studio-engine/Dockerfile`: mặc định whisper.cpp biên dịch theo CPU của runner và sẽ chết trên máy khác.
+- `sea-g2p` không phát hành thư viện C cho Linux ARM64, nên Dockerfile của engine tự build từ commit đã ghim. Đổi `SEA_G2P_RELEASE_BASE` trong `runtime_downloader.rs` thì phải đổi commit này theo.
+- Giữ `AWS_LC_SYS_NO_JITTER_ENTROPY=1` khi build engine trong Docker. Mặc định AWS-LC lấy ngẫu nhiên từ độ rung đồng hồ CPU và gọi `abort()` khi đồng hồ quá đều, làm engine chết không để lại log. Đã gặp trên ARM64 giả lập (2026-12-25).
 - `docker-compose.yml` trỏ cố định tới `ghcr.io/baobinhday`; đổi chủ repo thì sửa file này.
 - Build local: `npm run build:release`. `scripts/prepare-bundle.mjs` gom engine, 3 worker, MCP bridge, `uv`, `ffmpeg`, `ffprobe`, driver và SDK.
 - Nâng phiên bản phải sửa đồng bộ `apps/desktop/package.json`, `src-tauri/Cargo.toml`, `tauri.conf.json`, `packages/studio-engine/Cargo.toml`, `packages/mcp-bridge/Cargo.toml`, `packages/native-worker/Cargo.toml`, `services/engine/pyproject.toml`, `services/engine/app/main.py` và các lockfile.

@@ -237,7 +237,7 @@ npm run build:mcp                                                # Build release
 
 Run the studio on one machine and use it from any browser. Everyone signs in with the same password and shares the same models, voices, and outputs.
 
-**Requirements:** Docker with Compose, an x64 CPU (Whisper and GGUF models need AVX2: Intel Haswell, AMD Zen, or newer), 8 GB RAM, and free disk space for the models you install.
+**Requirements:** Docker with Compose, an x64 CPU (Whisper and GGUF models need AVX2: Intel Haswell, AMD Zen, or newer) or a 64-bit ARM CPU (ARMv8), 8 GB RAM, and free disk space for the models you install.
 
 ```bash
 git clone https://github.com/baobinhday/voice-studio.git
