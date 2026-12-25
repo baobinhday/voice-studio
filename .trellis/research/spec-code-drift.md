@@ -9,7 +9,6 @@ Mục 3 và 6 đã tái hiện trên engine Rust chạy với thư mục dữ li
 | # | Vị trí | Vấn đề | Hậu quả |
 |---|---|---|---|
 | 1 | `apps/desktop/src-tauri/src/dictation.rs`, nhánh `Err` sau `upload_to_stt` | Giữ `inner.lock()` rồi `await snapshot()`, hàm này khoá lại cùng mutex Tokio | STT lỗi một lần thì dictation treo đến khi mở lại ứng dụng |
-| 2 | `packages/studio-engine/src/workers/drivers.rs`, chỗ cắt `stderr[stderr.len() - 1000..]` | Cắt chuỗi theo byte, có thể rơi giữa ký tự UTF-8 | Panic; bản release đặt `panic = "abort"` nên sập engine khi cài venv lỗi |
 | 3 | `packages/studio-engine/src/security.rs`, `ALLOWED_ORIGIN_PREFIXES` | So `Origin` bằng `starts_with` | `http://localhost.evil.com` qua được bước kiểm tra Origin. CORS vẫn so khớp chính xác |
 | 4 | `packages/studio-engine/src/workers/process.rs`, `cmd.envs(...)` | Không có `env_clear()` | Worker vẫn thấy toàn bộ biến môi trường của engine, kể cả `HF_TOKEN` nếu có; allowlist không có tác dụng cô lập |
 | 5 | `packages/mcp-bridge/src/lib.rs`, `VOICE_STUDIO_IDLE_EXIT_SEC=900` | Không engine nào đọc biến này | Engine do bridge đánh thức không tự tắt khi nhàn rỗi |

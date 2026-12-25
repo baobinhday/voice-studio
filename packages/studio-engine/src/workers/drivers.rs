@@ -346,11 +346,8 @@ async fn run_cmd(program: &Path, args: &[String]) -> Result<(), AppError> {
         .map_err(|e| AppError::Internal(format!("failed to execute {}: {e}", program.display())))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail = if stderr.len() > 1000 {
-            &stderr[stderr.len() - 1000..]
-        } else {
-            &stderr
-        };
+        let start = stderr.ceil_char_boundary(stderr.len().saturating_sub(1000));
+        let tail = &stderr[start..];
         return Err(AppError::Internal(format!(
             "Command failed ({}): {}",
             program.display(),
@@ -626,5 +623,15 @@ mod tests {
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu126"));
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu124"));
         assert!(legacy.windows(2).any(|w| w == ["--index-strategy", "unsafe-best-match"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_cmd_reports_long_multibyte_stderr() {
+        let script = format!("printf '%s' '{}' >&2; exit 1", "─".repeat(400));
+        let err = run_cmd(Path::new("/bin/sh"), &["-c".to_string(), script])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains('─'));
     }
 }

@@ -22,7 +22,7 @@ Handler trả `Result<_, AppError>` (`error.rs`), không tự dựng response l�
 | `ClientClosed` | 499 | Người dùng huỷ. UI không ghi thành lỗi |
 | `Internal` | 500 | Còn lại |
 
-Release build đặt `panic = "abort"`: một panic làm sập cả engine. Không `unwrap`, và không cắt `&str` theo số byte trên dữ liệu bên ngoài; dùng `chars()` hoặc kiểm tra `is_char_boundary`.
+Release build đặt `panic = "abort"`: một panic làm sập cả engine. Không `unwrap`, và không cắt `&str` theo số byte trên dữ liệu bên ngoài; dùng `chars()`, `ceil_char_boundary` hoặc `split_at_checked`.
 
 ## Tắt êm (`main.rs`)
 

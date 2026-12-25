@@ -205,7 +205,7 @@ async fn run_ffmpeg_checked(args: &[String], context: &str) -> Result<(), AppErr
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail = if stderr.len() > 800 {
-            format!("...{}", &stderr[stderr.len() - 800..])
+            format!("...{}", &stderr[stderr.ceil_char_boundary(stderr.len() - 800)..])
         } else {
             stderr.trim().to_string()
         };
@@ -1166,8 +1166,10 @@ pub async fn export_music_audio(
 #[must_use]
 pub fn sanitize_output_stem(raw: Option<&str>) -> String {
     let mut text = raw.unwrap_or("").trim().to_string();
-    if text.len() >= 4 && text[text.len() - 4..].eq_ignore_ascii_case(".srt") {
-        text.truncate(text.len() - 4);
+    if let Some((stem, ext)) = text.split_at_checked(text.len().saturating_sub(4))
+        && ext.eq_ignore_ascii_case(".srt")
+    {
+        text.truncate(stem.len());
     }
     let replaced: String = text
         .chars()
@@ -2090,5 +2092,23 @@ mod tests {
         assert!(chain.contains("bass=g=1.50"));
         assert!(chain.contains("treble=g=0.50"));
         assert!(chain.contains("alimiter=limit=0.95"));
+    }
+
+    #[test]
+    fn output_stem_accepts_multibyte_names() {
+        assert_eq!(sanitize_output_stem(Some("a日本")), "a日本");
+        assert_eq!(sanitize_output_stem(Some("a日本.SRT")), "a日本");
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_error_keeps_multibyte_stderr() {
+        // Shift the path by one byte at a time so the cut lands inside a character.
+        for pad in ["", "a", "aa"] {
+            let input = format!("/missing/{}{pad}", "─".repeat(400));
+            let err = run_ffmpeg_checked(&["-i".to_string(), input], "test")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains('─'));
+        }
     }
 }
