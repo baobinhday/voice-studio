@@ -12,6 +12,7 @@
     <img src="https://img.shields.io/badge/Desktop-Tauri_v2_+_Rust-f97316?style=flat-square" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Engine-Rust_+_Native_Workers_+_uv-10b981?style=flat-square" alt="Rust Engine + Native Workers + uv" />
     <img src="https://img.shields.io/badge/API-OpenAI_Compatible_+_MCP-6366f1?style=flat-square" alt="OpenAI API & MCP" />
+    <img src="https://img.shields.io/badge/Languages-600%2B_TTS_%7C_99_STT-0891b2?style=flat-square" alt="600+ TTS and 99 STT Languages" />
     <a href="https://t.me/+cnKrptqQetg1NTY1"><img src="https://img.shields.io/badge/Telegram-Support_Group-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram Support Group" /></a>
     <a href="https://github.com/nasa8x/voice-studio/releases/latest"><img src="https://img.shields.io/github/v/release/nasa8x/voice-studio?style=flat-square&color=0ea5e9" alt="Latest Release" /></a>
   </p>
@@ -53,6 +54,7 @@
 
 - **64 Curated One-Click Models (9 Native Rust) + Any Hugging Face Model:** Ready-to-install catalog spanning **52 TTS**, **7 STT**, **3 Music**, **1 Stem Separation**, and **1 Voice Conversion** across **33 drivers**. Nine core models (*VieNeu-TTS v3 Turbo & 0.3B Q4 GGUF, Supertonic 3, ZeroTTS, Kokoro 82M ONNX, KittenTTS v0.8 Nano & Mini, Paradee-8M v1.3, Whisper.cpp*) run on compiled **Native Rust workers** — zero Python/PyTorch setup and near-instant load even on CPU-only machines.
 - **215+ Built-In Preset Voices:** Instant multilingual and 3-region Vietnamese voices out of the box — **XTTS-v2 (58)**, **Kokoro 82M (54)**, **VibeVoice Realtime (21)**, **Kyutai Pocket TTS (14)**, **Supertonic 3 (10)**, **viXTTS (10)**, **Qwen3 CustomVoice (9)**, **KittenTTS (8)**, **Paradee-8M (8)**, **Libra-TTS (8)**, **Orpheus 3B (8)**, plus **VieNeu-TTS** and **ZeroTTS** regional Vietnamese presets.
+- **600+ Speech Languages (TTS, STT & Lyrics):** Synthesize speech in **600+ languages** via *OmniVoice 0.6B*, **80+ languages** via *Fish Audio (Drama 3 / S2 Pro)*, **31 languages** natively via *Supertonic 3 ONNX* and *MOSS-TTS v1.5*, **30 languages** via *VoxCPM2*, **23 languages** via *Chatterbox Multilingual* & *Audio8 TTS*, and **16–20 languages** via *Libra-TTS*, *XTTS-v2*, and *MOSS-TTS Nano*, plus dedicated Vietnamese models (*VieNeu-TTS*, *ZeroTTS*, *OmniVoice Vietnamese*, *Gwen-TTS*, *F5-TTS ViVoice*, *viXTTS*). Transcribe **99 languages** with *Whisper* (**50+** with *VibeVoice-ASR*) and generate lyrics-driven songs in **50+ languages** with *ACE-Step 1.5* — all inside a **7-language desktop UI** (`EN`, `VI`, `ZH`, `JA`, `KO`, `FR`, `ES`).
 - **19 Expression Tags + Natural Pacing (Studio, REST API & MCP):** Insert inline sounds (`[laugh]`, `[chuckle]`, `[gasp]`, `[cough]`, `[sigh]`, `[groan]`, `[sniff]`, `[shush]`, `[clear throat]`), delivery styles (`[angry]`, `[crying]`, `[dramatic]`, `[fear]`, `[happy]`, `[narration]`, `[sarcastic]`, `[surprised]`, `[whispering]`, `[advertisement]`), and exact pauses (`[pause Xs]`). Tags are automatically mapped to each model's native syntax and exposed per-voice through **REST API & MCP** so AI agents can direct lifelike, expressive speech.
 - **Menubar Background Mode (True RAM-Saving) & Status Popover:** Closing the main window **destroys the UI WebView** (freeing ~150–400 MB RAM) and hides the macOS Dock icon while keeping `studio-engine`, REST/MCP, and Global Dictation running. Left-clicking the menubar/tray icon opens a lightweight on-demand popover (CPU/RAM/Engine RSS, loaded models with 1-click unload, queue & usage stats, storage snapshot, Dictation toggle, copyable REST/MCP URLs) that auto-destroys 15 seconds after closing — plus **Launch at Login** and **Start Minimized** toggles.
 - **Sentence-Preserving Long-Form Synthesis:** Balanced sentence-first chunking with seamless crossfade stitching prevents awkward mid-sentence word cutoffs and voice drift in long audiobooks, multi-speaker dialogues, and video dubbing.
@@ -68,7 +70,7 @@
 
 ## Supported AI Models & Hardware
 
-Voice Studio Pro Max ships with **64 curated, hardware-scored presets** across **33 drivers** (**52 TTS**, **7 STT**, **3 Music**, **1 Stem Separation**, **1 Voice Conversion** — including **9 Native Rust** models) plus universal Hugging Face repository inspection.
+Voice Studio Pro Max ships with **64 curated, hardware-scored presets** across **33 drivers** (**52 TTS**, **7 STT**, **3 Music**, **1 Stem Separation**, **1 Voice Conversion** — including **9 Native Rust** models), **215+ built-in preset voices**, and broad multilingual coverage (**600+ TTS languages**, **99 STT languages**, and **50+ music lyric languages**) plus universal Hugging Face repository inspection.
 
 ### Curated Models (One-Click Install)
 
@@ -85,7 +87,7 @@ Voice Studio Pro Max ships with **64 curated, hardware-scored presets** across *
 | **Kyutai Pocket TTS 100M** *(`mlx-community/pocket-tts`, `kyutai/pocket-tts-without-voice-cloning`)* | ~100M CPU/Metal-fast TTS (CC-BY-4.0, ungated); MLX port supports presets + cloning on Apple Silicon; CPU build offers **14 presets** (8 EN + 6 EU) | — | `mlx-audio` / `pocket-tts` | ~0.5 GB |
 | **Libra-TTS 0.3B** *(MLX / CUDA ~1.0 GB, ONNX CPU ~1.75 GB)* | **16 languages**, **8 built-in voices** (`Nina`..`Sam`), hardware-aware weights (MLX 44x RT / CUDA 72x RT / CPU ONNX 2.4x RT) | 12 styles (`warm`..`documentary` + `slow`/`fast`) & 22 inline tags (`<laugh>`, `<sigh>`, `<gasp>`, `<cough>`, `<throat-clearing>`...) | `libra-tts` | ~1.5 GB |
 | **OmniVoice 0.6B** *(MLX 8-bit, PyTorch, Vietnamese fine-tunes)* | **600+ languages**, zero-shot voice cloning & structured Voice Design; includes **`splendor1811/omnivoice-vietnamese`** (1,000h VI, Apache-2.0) & **`g-group-ai-lab/g-omnivoice`** (gated, Apache-2.0) | `[laugh]`, `[sigh]`, `[whispering]` | `mlx-audio` / `omnivoice` | ~1.6–2.6 GB |
-| **MOSS-TTS** *(Nano, Local Transformer v1.5 MLX 4-bit / PyTorch)* | Multilingual expressive synthesis & low-latency speech generation across Apple Silicon, CUDA, and CPU | Delivery & expression controls | `moss-tts-nano` / `moss-tts` / `mlx-audio` | ~1.8–4.5 GB |
+| **MOSS-TTS** *(Nano, Local Transformer v1.5 MLX 4-bit / PyTorch)* | **20–31 languages**, expressive synthesis & low-latency speech generation across Apple Silicon, CUDA, and CPU | Delivery & expression controls | `moss-tts-nano` / `moss-tts` / `mlx-audio` | ~1.8–4.5 GB |
 | **Microsoft VibeVoice Realtime 0.5B** *(MLX 4-bit / PyTorch)* | Streaming-friendly English TTS with **21 built-in preset speakers** | — | `vibevoice-tts` / `mlx-audio` | ~1.5–2.5 GB |
 | **VoxCPM2 2B** *(MLX 4-bit / PyTorch)* | **48 kHz studio audio**, 30 languages (incl. VI), cloning & Voice Design | — | `mlx-audio` / `voxcpm` | ~3.6–6.2 GB |
 | **Audio8 TTS · Realistic Air** *(Apache 2.0)* | 0.6B, **23 languages (incl. VI)**, 44.1 kHz zero-shot cloning (`trust_remote_code` gate) | — | `audio8-tts` | ~2.5 GB |
@@ -107,13 +109,13 @@ Voice Studio Pro Max ships with **64 curated, hardware-scored presets** across *
 | **Whisper Large v3 Turbo · GGML** *(`ggerganov/whisper.cpp`)* | ⚡ **Native Rust**, instant `mmap` load (~548 MB disk), ideal for Global Dictation | `faster-whisper` (`vs-worker-whisper`) | ~1.2 GB |
 | **Whisper Large v3 Turbo** *(MLX / Transformers)* | High-speed 99-language transcription & English translation | `mlx-audio` / `transformers` | ~3.0 GB |
 | **Faster-Whisper** *(Large v3 / Small)* | High-precision long-form transcription, subtitles & dictation | `faster-whisper` | ~1.2–4.9 GB |
-| **Microsoft VibeVoice-ASR** *(MLX 4-bit / HF PyTorch)* | Speaker-attributed long-form meeting & conversation transcription | `mlx-audio` / `vibevoice-asr` | ~4.0–7.0 GB |
+| **Microsoft VibeVoice-ASR** *(MLX 4-bit / HF PyTorch)* | **50+ languages**, speaker-attributed long-form meeting & conversation transcription | `mlx-audio` / `vibevoice-asr` | ~4.0–7.0 GB |
 
 #### Music, Stem Separation & Voice Conversion — 5 Models
 
 | Model | Task | Highlight Capabilities | Driver / Runtime | Est. RAM |
 | :--- | :--- | :--- | :--- | :--- |
-| **ACE-Step 1.5** | Music | Full-song local generation with lyrics, style tags, cover & repaint | `ace-step` | ~8.0 GB |
+| **ACE-Step 1.5** | Music | **50+ lyric languages**, full-song local generation with style tags, cover & repaint | `ace-step` | ~8.0 GB |
 | **HeartMuLa 3B** | Music | Expressive lyrics-conditioned local music synthesis | `heartmula` | ~6.5 GB |
 | **MusicGen Small** | Music | Fast instrumental background music generation | `transformers` | ~2.2 GB |
 | **Audio Separator** | Stem | Vocal/instrumental & multi-stem separation (RoFormer / Demucs) | `audio-separator` | ~2.0 GB |
