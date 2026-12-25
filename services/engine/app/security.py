@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -15,12 +16,16 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .config import Settings
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
-ALLOWED_ORIGIN_PREFIXES = (
+# Any port is accepted, but the host must match exactly.
+ALLOWED_ORIGINS = (
     "http://127.0.0.1",
     "http://localhost",
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
+)
+_ALLOWED_ORIGIN_RE = re.compile(
+    rf"(?:{'|'.join(map(re.escape, ALLOWED_ORIGINS))})(?::[0-9]{{1,5}})?"
 )
 
 
@@ -72,7 +77,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         origin = request.headers.get("origin")
-        if origin and not origin.startswith(ALLOWED_ORIGIN_PREFIXES):
+        if origin and not _ALLOWED_ORIGIN_RE.fullmatch(origin):
             return JSONResponse(status_code=403, content={"detail": "Disallowed Origin header"})
 
         sec_state: SecurityRuntimeState | None = getattr(

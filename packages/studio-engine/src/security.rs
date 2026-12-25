@@ -19,7 +19,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1", "[::1]", "testserver"];
-const ALLOWED_ORIGIN_PREFIXES: &[&str] = &[
+/// Allowed `scheme://host` values. Any port is accepted.
+const ALLOWED_ORIGINS: &[&str] = &[
     "http://127.0.0.1",
     "http://localhost",
     "tauri://localhost",
@@ -138,11 +139,21 @@ fn error_response(status: StatusCode, detail: &str) -> Response {
     (status, Json(json!({ "detail": detail }))).into_response()
 }
 
+/// Return `true` when `origin` is an allowed `scheme://host`, optionally followed by a port.
+fn is_allowed_origin(origin: &str) -> bool {
+    ALLOWED_ORIGINS.iter().any(|allowed| {
+        origin.strip_prefix(allowed).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|port| port.parse::<u16>().is_ok())
+        })
+    })
+}
+
 fn validate_origin(headers: &HeaderMap) -> Result<(), Response> {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        && !ALLOWED_ORIGIN_PREFIXES
-            .iter()
-            .any(|prefix| origin.starts_with(prefix))
+        && !is_allowed_origin(origin)
     {
         return Err(error_response(
             StatusCode::FORBIDDEN,
@@ -213,5 +224,35 @@ pub async fn security_middleware(
             StatusCode::FORBIDDEN,
             "LAN mode enabled without configured API key",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_origin;
+
+    #[test]
+    fn origin_host_must_match_exactly() {
+        for origin in [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:6868",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert!(is_allowed_origin(origin), "{origin} should be allowed");
+        }
+        for origin in [
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "https://tauri.localhost.evil.com:443",
+            "http://localhost:80@evil.com",
+            "http://localhost:",
+            "https://evil.com",
+            "null",
+        ] {
+            assert!(!is_allowed_origin(origin), "{origin} should be rejected");
+        }
     }
 }
