@@ -12,7 +12,7 @@ body:
     attributes:
       label: App Version
       description: Version shown in the About dialog or latest commit hash.
-      placeholder: "v1.1.1"
+      placeholder: "v1.1.2"
     validations:
       required: true
   - type: dropdown

@@ -1,6 +1,6 @@
 [project]
 name = "voice-studio-engine"
-version = "1.1.1"
+version = "1.1.2"
 description = "Voice Studio FastAPI Orchestrator, Universal HF Hub & Isolated uv Worker Manager"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
