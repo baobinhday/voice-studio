@@ -40,6 +40,7 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
   - `stream: true` với `wav` hoặc `pcm` gửi audio dần, kèm header `X-Sample-Rate`; WAV có độ dài `0xFFFFFFFF`. Định dạng khác bỏ qua `stream`.
   - Lỗi trước đoạn audio đầu tiên trả mã HTTP bình thường; lỗi sau đó ngắt body. Client ngắt kết nối thì job dừng ở ranh giới segment, không huỷ giữa lời gọi worker vì sẽ phải nạp lại model.
   - Setting `tts_streaming` (mặc định bật) tắt tính năng này: request `stream: true` vẫn chạy nhưng nhận audio trọn vẹn.
+  - `save_history` (mặc định `true`): khi `false`, không ghi lịch sử và xoá file WAV sau khi đọc xong, kể cả khi client đã ngắt kết nối.
 - `POST /v1/audio/transcriptions`: multipart; `response_format` là `json`, `text`, `srt`, `vtt`, `verbose_json`.
 - `GET /v1/audio/voices` là phần mở rộng, không có trong API của OpenAI.
 

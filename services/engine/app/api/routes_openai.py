@@ -40,6 +40,7 @@ class OpenAISpeechRequest(BaseModel):
     voice: str | None = None
     response_format: Literal["mp3", "opus", "aac", "flac", "wav", "pcm"] = "mp3"
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    save_history: bool = True
 
 
 @router.get("/models")
@@ -98,6 +99,7 @@ async def openai_audio_speech(payload: OpenAISpeechRequest, request: Request) ->
             voice_id_or_name=payload.voice,
             speed=max(0.5, min(payload.speed, 2.0)),
             priority=1,
+            record_history=payload.save_history,
         )
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -108,17 +110,18 @@ async def openai_audio_speech(payload: OpenAISpeechRequest, request: Request) ->
 
     wav_path = Path(str(tts_res["audio_path"]))
     fmt = payload.response_format.lower()
-    if fmt == "wav":
-        return Response(content=wav_path.read_bytes(), media_type=AUDIO_MIME_TYPES["wav"])
-
     converted_path = state.settings.outputs_dir / f".openai_{uuid4().hex[:10]}.{fmt}"
     try:
+        if fmt == "wav":
+            return Response(content=wav_path.read_bytes(), media_type=AUDIO_MIME_TYPES["wav"])
         convert_wav_to_format(wav_path, fmt, converted_path)
         data = converted_path.read_bytes()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Audio encoding failed: {exc}") from exc
     finally:
         converted_path.unlink(missing_ok=True)
+        if not payload.save_history:
+            wav_path.unlink(missing_ok=True)
 
     return Response(content=data, media_type=AUDIO_MIME_TYPES[fmt])
 

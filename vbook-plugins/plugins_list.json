@@ -10,7 +10,7 @@
 			"icon": "https://raw.githubusercontent.com/baobinhday/voice-studio/dev/vbook-plugins/voice-studio-tts/icon.png",
 			"name": "Voice Studio TTS",
 			"author": "baobinhday, phineas-pta",
-			"version": 1,
+			"version": 2,
 			"description": "Nghe truyện bằng giọng đọc của Voice Studio",
 			"source": "https://github.com/baobinhday/voice-studio",
 			"type": "tts",

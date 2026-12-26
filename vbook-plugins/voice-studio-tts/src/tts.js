@@ -1,3 +1,4 @@
+// Modified in 2026 by baobinhday/voice-studio from phineas-pta/my-vbook-ext (MIT). See ../LICENSE.
 load("vietnamese-processor.js");
 
 /**
@@ -5,13 +6,14 @@ load("vietnamese-processor.js");
  * @see https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create
  * @param {string} text
  * @param {string} voiceId
- * @returns {string} base64-encoded wav
+ * @returns {string} base64-encoded audio
  */
 function execute(text, voiceId) {
 	let req_body = {
 		model: OPENAI_API_MODEL,
 		voice: voiceId,
-		response_format: "wav",
+		response_format: AUDIO_FORMAT,
+		save_history: false,
 		input: localConfig.getItem("VI_processor", "false") === "true" ? processVietnameseText(text) : text
 	};
 	const audiocpp_options = get_audiocpp_options();

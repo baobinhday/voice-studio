@@ -62,6 +62,13 @@ struct OpenAiSpeechRequest {
     /// Send `wav`/`pcm` audio while it is generated. Other formats are always sent complete.
     #[serde(default)]
     stream: bool,
+    /// Keep the audio file and list it in the history. When `false`, only the response has the audio.
+    #[serde(default = "default_save_history")]
+    save_history: bool,
+}
+
+const fn default_save_history() -> bool {
+    true
 }
 
 fn default_format() -> String {
@@ -173,7 +180,7 @@ async fn audio_speech(
         language: None,
         extra_params: json!({}),
         priority: 1,
-        record_history: true,
+        record_history: payload.save_history,
         pcm_tx: None,
     };
     if payload.stream
@@ -182,34 +189,49 @@ async fn audio_speech(
     {
         return stream_speech(state, request, &fmt).await;
     }
-    let res = run_tts_pipeline(state.clone(), request).await?;
-
-    let wav_path_str = res
-        .get("audio_path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Internal("TTS pipeline did not return audio_path".into()))?;
-    let wav_path = Path::new(wav_path_str);
-
-    let bytes = if fmt == "wav" {
-        fs::read(wav_path)?
-    } else {
-        let outputs_dir = state.settings.read().await.outputs_dir();
-        let converted = outputs_dir.join(format!(
-            ".openai_{}.{}",
-            &Uuid::new_v4().simple().to_string()[..10],
-            fmt
-        ));
-        let conv_res = convert_wav_to_format(wav_path, &fmt, &converted).await;
-        let data = conv_res.and_then(|()| fs::read(&converted).map_err(AppError::from));
-        let _ = fs::remove_file(&converted);
-        data?
-    };
+    let mime = mime_for_format(&fmt);
+    // A separate task, so an unsaved file is still deleted when the client disconnects.
+    let bytes = tokio::spawn(async move {
+        let save = request.record_history;
+        let res = run_tts_pipeline(state.clone(), request).await?;
+        let wav_path = pipeline_audio_path(&res)?;
+        let bytes = read_as_format(&state, wav_path, &fmt).await;
+        if !save {
+            let _ = fs::remove_file(wav_path);
+        }
+        bytes
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))??;
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime_for_format(&fmt))
+        .header(header::CONTENT_TYPE, mime)
         .body(Body::from(bytes))
         .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+fn pipeline_audio_path(res: &Value) -> Result<&Path, AppError> {
+    res.get("audio_path")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .ok_or_else(|| AppError::Internal("TTS pipeline did not return audio_path".into()))
+}
+
+async fn read_as_format(state: &AppState, wav_path: &Path, fmt: &str) -> Result<Vec<u8>, AppError> {
+    if fmt == "wav" {
+        return Ok(fs::read(wav_path)?);
+    }
+    let outputs_dir = state.settings.read().await.outputs_dir();
+    let converted = outputs_dir.join(format!(
+        ".openai_{}.{}",
+        &Uuid::new_v4().simple().to_string()[..10],
+        fmt
+    ));
+    let conv_res = convert_wav_to_format(wav_path, fmt, &converted).await;
+    let data = conv_res.and_then(|()| fs::read(&converted).map_err(AppError::from));
+    let _ = fs::remove_file(&converted);
+    data
 }
 
 /// Answer with audio as the pipeline produces it.
@@ -223,7 +245,14 @@ async fn stream_speech(
 ) -> Result<Response, AppError> {
     let (tx, mut rx) = unbounded_channel();
     request.pcm_tx = Some(tx);
-    let job = tokio::spawn(run_tts_pipeline(state, request));
+    let job = tokio::spawn(async move {
+        let save = request.record_history;
+        let res = run_tts_pipeline(state, request).await?;
+        if !save {
+            let _ = fs::remove_file(pipeline_audio_path(&res)?);
+        }
+        Ok::<_, AppError>(())
+    });
 
     let Some(first) = rx.recv().await else {
         job.await.map_err(|e| AppError::Internal(e.to_string()))??;
@@ -242,7 +271,7 @@ async fn stream_speech(
             return Some((Ok(Bytes::from(chunk.data)), Some((rx, job))));
         }
         let error = match job.await {
-            Ok(Ok(_)) => return None,
+            Ok(Ok(())) => return None,
             Ok(Err(err)) => err.to_string(),
             Err(err) => err.to_string(),
         };

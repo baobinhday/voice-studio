@@ -599,6 +599,42 @@ async fn openai_speech_stream_reports_failure_before_audio_as_status() {
 }
 
 #[tokio::test]
+async fn openai_speech_without_history_keeps_no_file() {
+    let (_tmp, state) = state_with_tts_model().await;
+    let app = build_router(state.clone());
+    let outputs = state.settings.read().await.outputs_dir();
+    let saved_files = || {
+        fs::read_dir(&outputs)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "wav"))
+            .count()
+    };
+
+    for (save, stream) in [(false, false), (false, true), (true, false)] {
+        let body = json!({
+            "model": "org/fake-tts",
+            "input": "xin chao",
+            "response_format": "wav",
+            "stream": stream,
+            "save_history": save,
+        });
+        let req = Request::post("/v1/audio/speech")
+            .header(header::HOST, "127.0.0.1:6868")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.into_body().collect().await.unwrap().to_bytes().starts_with(b"RIFF"));
+
+        let expected = usize::from(save);
+        assert_eq!(state.db.list_generations(10).await.unwrap().len(), expected);
+        assert_eq!(saved_files(), expected);
+    }
+    state.queue.stop().await;
+}
+
+#[tokio::test]
 async fn tts_streaming_setting_turns_streaming_off() {
     let (_tmp, state) = state_with_tts_model().await;
     let app = build_router(state.clone());

@@ -2,7 +2,7 @@
 	"metadata": {
 		"name": "Voice Studio TTS",
 		"author": "baobinhday, phineas-pta",
-		"version": 1,
+		"version": 2,
 		"description": "Nghe truyện bằng giọng đọc của Voice Studio",
 		"source": "https://github.com/baobinhday/voice-studio",
 		"type": "tts",
@@ -34,6 +34,15 @@
 			"mode": "input",
 			"format": "text",
 			"default": ""
+		},
+		"AUDIO_FORMAT": {
+			"title": "Định dạng âm thanh (mp3 nhẹ hơn, cần FFmpeg trên máy chủ)",
+			"mode": "select",
+			"values": [
+				"mp3",
+				"wav"
+			],
+			"default": "mp3"
 		},
 		"OPENAI_API_show_advanced": {
 			"title": "ADVANCED OPTIONS: for power users who selfhost audio.cpp and know their model capabilities",

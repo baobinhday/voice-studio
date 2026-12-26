@@ -449,6 +449,8 @@ curl -X POST http://127.0.0.1:6868/v1/audio/transcriptions \
 
 Add `"stream": true` with `response_format` `wav` or `pcm` to `/v1/audio/speech` to start playback before the whole text is done. The `X-Sample-Rate` header gives the PCM rate. You can turn this off under **Settings → General**.
 
+Add `"save_history": false` to keep the request out of the history and delete the server's copy of the audio. Without it, every request is saved.
+
 In addition to `/v1/models`, `/v1/audio/speech`, and `/v1/audio/transcriptions`, the native API (`/api/v1/*`) exposes full endpoints for Voice Cloning, Voice Design, Model Hub inspection, Multi-Speaker Dialogue, SRT Video Dubbing, `.M4B` Audiobooks, and Multi-Track Timeline export. Live interactive specs are built right into the **API & MCP** page inside the app.
 
 ### MCP Server Setup (Claude Desktop, Cursor, Windsurf, Antigravity)

@@ -128,6 +128,22 @@ async def test_openai_speech_and_transcriptions(
         assert wav_res.headers["content-type"].startswith("audio/wav")
         assert wav_res.content[:4] == b"RIFF"
 
+        # save_history=False leaves no file behind
+        outputs_dir = app.state.settings.outputs_dir
+        files_before = set(outputs_dir.iterdir())
+        unsaved_res = await client.post(
+            "/v1/audio/speech",
+            json={
+                "model": "mock/tts-demo",
+                "input": "Xin chào",
+                "response_format": "wav",
+                "save_history": False,
+            },
+        )
+        assert unsaved_res.status_code == 200
+        assert unsaved_res.content[:4] == b"RIFF"
+        assert set(outputs_dir.iterdir()) == files_before
+
         # POST /v1/audio/speech (MP3 when ffmpeg is available)
         if shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").is_file():
             mp3_res = await client.post(
