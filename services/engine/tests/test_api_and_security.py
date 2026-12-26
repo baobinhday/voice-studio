@@ -50,6 +50,7 @@ async def test_dns_rebinding_host_and_origin_guard(tmp_path: Path) -> None:
                 "https://evil.com",
                 "http://localhost.evil.com",
                 "http://127.0.0.1.evil.com:6868",
+                "http://localhost:65536",
             ):
                 bad_origin = await client.get(
                     "/api/v1/system/status", headers={"Origin": origin}

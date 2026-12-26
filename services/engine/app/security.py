@@ -25,8 +25,13 @@ ALLOWED_ORIGINS = (
     "https://tauri.localhost",
 )
 _ALLOWED_ORIGIN_RE = re.compile(
-    rf"(?:{'|'.join(map(re.escape, ALLOWED_ORIGINS))})(?::[0-9]{{1,5}})?"
+    rf"(?:{'|'.join(map(re.escape, ALLOWED_ORIGINS))})(?::([0-9]{{1,5}}))?"
 )
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    match = _ALLOWED_ORIGIN_RE.fullmatch(origin)
+    return match is not None and int(match[1] or 0) <= 65535
 
 
 @dataclass
@@ -77,7 +82,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         origin = request.headers.get("origin")
-        if origin and not _ALLOWED_ORIGIN_RE.fullmatch(origin):
+        if origin and not _is_allowed_origin(origin):
             return JSONResponse(status_code=403, content={"detail": "Disallowed Origin header"})
 
         sec_state: SecurityRuntimeState | None = getattr(
