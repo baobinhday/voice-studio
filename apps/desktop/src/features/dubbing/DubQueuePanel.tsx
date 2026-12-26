@@ -35,6 +35,8 @@ export interface LocalVideoFile {
 }
 
 export interface DubbingResult {
+  session_id?: string;
+  revision?: number;
   audio_url: string;
   video_url?: string | null;
   is_video?: boolean;

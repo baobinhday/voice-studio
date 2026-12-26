@@ -31,8 +31,9 @@ use crate::media::{convert_wav_to_format, prepare_speech_segments_with_limits, s
 use crate::media_production::{
     MAX_BOOK_UPLOAD_BYTES, SrtEntry, TimestampedCue, VIDEO_MEDIA_EXTENSIONS,
     assemble_timestamped_track, bundle_outputs_zip, export_m4b_audiobook, mux_dubbed_video,
-    normalize_loudness, parse_ebook_bytes, parse_srt, sanitize_output_stem, time_stretch_wav,
-    write_silence_wav, write_zip_entries,
+    normalize_loudness, normalize_to_24k_mono_wav, parse_ebook_bytes, parse_srt, patch_wav_region,
+    read_wav_as_pcm16_mono, sanitize_output_stem, time_stretch_wav, write_silence_wav,
+    write_zip_entries,
 };
 use crate::security::is_loopback_ip;
 use crate::state::AppState;
@@ -46,6 +47,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/tts/dialogue", post(render_dialogue))
         .route("/api/v1/dubbing/srt/parse", post(parse_srt_endpoint))
         .route("/api/v1/dubbing/srt", post(dub_srt))
+        .route("/api/v1/dubbing/srt/patch", post(patch_dub_srt))
         .route("/api/v1/dubbing/bundle-zip", post(bundle_dubbing_zip))
         .route("/api/v1/batch", post(run_batch))
         .route("/api/v1/audiobook/import", post(import_audiobook_file))
@@ -676,6 +678,179 @@ fn is_speakable_cue(text: &str, target: &PreparedTtsTarget) -> bool {
         0.0,
     )
     .is_empty()
+}
+
+const MAX_DUB_SESSIONS: usize = 5;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DubSessionCueMeta {
+    index: u32,
+    start_sec: f64,
+    end_sec: f64,
+    actual_start: f64,
+    actual_duration: f64,
+    tempo: f64,
+    #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
+    voice_id: Option<String>,
+    #[serde(default = "default_speed_f32")]
+    speed: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DubSessionFailedCue {
+    index: u32,
+    error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DubSessionManifest {
+    session_id: String,
+    created_at_epoch_ms: u64,
+    sample_rate: u32,
+    output_filename: String,
+    download_filename: String,
+    folder_name: String,
+    output_format: String,
+    normalize_lufs: Option<f64>,
+    time_stretch: bool,
+    max_speedup: f64,
+    video_path: Option<String>,
+    original_audio_mode: String,
+    original_volume: f64,
+    default_model_id: Option<String>,
+    default_voice_id: Option<String>,
+    revision: u32,
+    skipped_cues_count: usize,
+    cues: Vec<DubSessionCueMeta>,
+    failed_cues: Vec<DubSessionFailedCue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchCueInput {
+    index: u32,
+    text: String,
+    #[serde(default)]
+    voice_id: Option<String>,
+    #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
+    speed: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SrtDubPatchRequest {
+    session_id: String,
+    cues: Vec<PatchCueInput>,
+}
+
+fn dub_sessions_root(outputs_dir: &Path) -> PathBuf {
+    outputs_dir.join(".dub_sessions")
+}
+
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn prune_dub_sessions(outputs_dir: &Path, keep: usize) {
+    let root = dub_sessions_root(outputs_dir);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    let mut dirs: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest_path = path.join("manifest.json");
+        let ts = fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<DubSessionManifest>(&s).ok())
+            .map(|m| m.created_at_epoch_ms)
+            .or_else(|| {
+                fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+            })
+            .unwrap_or(0);
+        dirs.push((ts, path));
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_dir) in dirs.into_iter().skip(keep) {
+        let _ = fs::remove_dir_all(old_dir);
+    }
+}
+
+fn build_timing_report_from_session(cues: &[DubSessionCueMeta]) -> Vec<Value> {
+    cues.iter()
+        .map(|c| {
+            let drift = ((c.actual_start - c.start_sec) * 1000.0).round() / 1000.0;
+            json!({
+                "index": c.index,
+                "target_start": (c.start_sec * 1000.0).round() / 1000.0,
+                "target_end": (c.end_sec * 1000.0).round() / 1000.0,
+                "actual_start": (c.actual_start * 1000.0).round() / 1000.0,
+                "actual_duration": (c.actual_duration * 1000.0).round() / 1000.0,
+                "tempo": c.tempo,
+                "drift_sec": drift,
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_dubbed_output(
+    raw_wav: &Path,
+    mastered_wav: &Path,
+    final_path: &Path,
+    fmt: &str,
+    lufs: Option<f64>,
+    video_path: Option<&Path>,
+    original_audio_mode: &str,
+    original_volume: f64,
+) -> Result<(), String> {
+    if fmt == "mp4" {
+        let vp = video_path
+            .ok_or_else(|| "MP4 video export requires a source video".to_string())?;
+        let mux_src = if let Some(target_lufs) = lufs {
+            normalize_loudness(raw_wav, mastered_wav, target_lufs, "wav")
+                .await
+                .map_err(|e| e.to_string())?;
+            mastered_wav
+        } else {
+            raw_wav
+        };
+        mux_dubbed_video(vp, mux_src, final_path, original_audio_mode, original_volume)
+            .await
+            .map_err(|e| e.to_string())
+    } else if let Some(target_lufs) = lufs {
+        normalize_loudness(raw_wav, final_path, target_lufs, fmt)
+            .await
+            .map_err(|e| e.to_string())
+    } else if fmt == "wav" {
+        fs::copy(raw_wav, final_path)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        convert_wav_to_format(raw_wav, fmt, final_path)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 struct CueResultSlot {
@@ -1315,41 +1490,17 @@ pub async fn dub_srt_pipeline(
                         .await
                         .map_err(|e| e.to_string())?;
 
-                if fmt == "mp4" {
-                    let video_path = params
-                        .video_path
-                        .as_ref()
-                        .ok_or_else(|| "MP4 video export requires a source video".to_string())?;
-                    let mux_src = if let Some(target_lufs) = lufs {
-                        normalize_loudness(&raw_wav, &mastered_wav, target_lufs, "wav")
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        &mastered_wav
-                    } else {
-                        &raw_wav
-                    };
-                    mux_dubbed_video(
-                        video_path,
-                        mux_src,
-                        &final_path,
-                        &params.original_audio_mode,
-                        params.original_volume,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-                } else if let Some(target_lufs) = lufs {
-                    normalize_loudness(&raw_wav, &final_path, target_lufs, &fmt)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                } else if fmt == "wav" {
-                    fs::rename(&raw_wav, &final_path)
-                        .or_else(|_| fs::copy(&raw_wav, &final_path).map(|_| ()))
-                        .map_err(|e| e.to_string())?;
-                } else {
-                    convert_wav_to_format(&raw_wav, &fmt, &final_path)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
+                finalize_dubbed_output(
+                    &raw_wav,
+                    &mastered_wav,
+                    &final_path,
+                    &fmt,
+                    lufs,
+                    params.video_path.as_deref(),
+                    &params.original_audio_mode,
+                    params.original_volume,
+                )
+                .await?;
 
                 let safe_stem = sanitize_output_stem(params.output_stem.as_deref());
                 let download_filename = if safe_stem.is_empty() {
@@ -1369,10 +1520,91 @@ pub async fn dub_srt_pipeline(
 
                 let mut failed_list = failed_cues.lock().await;
                 failed_list.sort_by_key(|v| v.get("index").and_then(Value::as_u64).unwrap_or(0));
+                let skipped_n = skipped_count.load(Ordering::Relaxed);
+
+                // Persist lightweight session (raw.wav + manifest.json) for instant single-cue patching.
+                let cue_by_index: HashMap<u32, &SrtEntry> =
+                    cues.iter().map(|c| (c.index, c)).collect();
+                let session_cues: Vec<DubSessionCueMeta> = timing_report
+                    .iter()
+                    .filter_map(|rep| {
+                        let idx = rep.get("index").and_then(Value::as_u64)? as u32;
+                        let orig = cue_by_index.get(&idx)?;
+                        Some(DubSessionCueMeta {
+                            index: idx,
+                            start_sec: orig.start_sec,
+                            end_sec: orig.end_sec,
+                            actual_start: rep
+                                .get("actual_start")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(orig.start_sec),
+                            actual_duration: rep
+                                .get("actual_duration")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0),
+                            tempo: rep.get("tempo").and_then(Value::as_f64).unwrap_or(1.0),
+                            model_id: orig.model_id.clone(),
+                            voice_id: orig.voice_id.clone(),
+                            speed: orig.speed,
+                        })
+                    })
+                    .collect();
+                let session_failed: Vec<DubSessionFailedCue> = failed_list
+                    .iter()
+                    .filter_map(|v| {
+                        Some(DubSessionFailedCue {
+                            index: v.get("index").and_then(Value::as_u64)? as u32,
+                            error: v.get("error").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect();
+
+                let session_dir = dub_sessions_root(&outputs_dir).join(&work_id);
+                let session_raw = session_dir.join("raw.wav");
+                let mut session_saved = false;
+                if fs::create_dir_all(&session_dir).is_ok()
+                    && (fs::rename(&raw_wav, &session_raw).is_ok()
+                        || fs::copy(&raw_wav, &session_raw).is_ok())
+                {
+                    let manifest = DubSessionManifest {
+                        session_id: work_id.clone(),
+                        created_at_epoch_ms: now_epoch_ms(),
+                        sample_rate: 24_000,
+                        output_filename: filename_job.clone(),
+                        download_filename: download_filename.clone(),
+                        folder_name: folder_name.clone(),
+                        output_format: fmt.clone(),
+                        normalize_lufs: lufs,
+                        time_stretch: params.time_stretch,
+                        max_speedup,
+                        video_path: params
+                            .video_path
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                        original_audio_mode: params.original_audio_mode.clone(),
+                        original_volume: params.original_volume,
+                        default_model_id: params.default_model_id.clone(),
+                        default_voice_id: params.default_voice_id.clone(),
+                        revision: 1,
+                        skipped_cues_count: skipped_n,
+                        cues: session_cues,
+                        failed_cues: session_failed,
+                    };
+                    if let Ok(manifest_json) = serde_json::to_string(&manifest)
+                        && fs::write(session_dir.join("manifest.json"), manifest_json).is_ok()
+                    {
+                        session_saved = true;
+                        prune_dub_sessions(&outputs_dir, MAX_DUB_SESSIONS);
+                    } else {
+                        let _ = fs::remove_dir_all(&session_dir);
+                    }
+                }
 
                 let output_url = format!("/api/v1/outputs/{filename_job}");
                 let video_url = (fmt == "mp4").then(|| output_url.clone());
                 Ok(json!({
+                    "session_id": session_saved.then(|| work_id.clone()),
+                    "revision": 1,
                     "filename": filename_job,
                     "download_filename": download_filename,
                     "folder_name": folder_name,
@@ -1385,7 +1617,7 @@ pub async fn dub_srt_pipeline(
                     "format": fmt,
                     "timing_report": timing_report,
                     "workers_used": workers_used,
-                    "skipped_cues_count": skipped_count.load(Ordering::Relaxed),
+                    "skipped_cues_count": skipped_n,
                     "failed_cues": *failed_list,
                 }))
             }
@@ -1431,6 +1663,378 @@ pub async fn dub_srt_pipeline(
         obj.insert("job_id".to_string(), json!(job_state.id));
     }
     Ok(result)
+}
+
+async fn patch_dub_srt(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<SrtDubPatchRequest>,
+) -> Result<Json<Value>, AppError> {
+    if !is_valid_session_id(&payload.session_id) {
+        return Err(AppError::BadRequest("Invalid dubbing session_id".into()));
+    }
+    if payload.cues.is_empty() {
+        return Err(AppError::BadRequest(
+            "Patch requires at least one cue".into(),
+        ));
+    }
+    let outputs_dir = state.settings.read().await.outputs_dir();
+    let session_dir = dub_sessions_root(&outputs_dir).join(&payload.session_id);
+    let manifest_path = session_dir.join("manifest.json");
+    let raw_wav = session_dir.join("raw.wav");
+    if !manifest_path.is_file() || !raw_wav.is_file() {
+        return Err(AppError::NotFound(
+            "Dubbing session not found or expired; please re-run full dubbing once.".into(),
+        ));
+    }
+    let manifest: DubSessionManifest = fs::read_to_string(&manifest_path)
+        .map_err(AppError::from)
+        .and_then(|s| {
+            serde_json::from_str(&s)
+                .map_err(|e| AppError::Internal(format!("Corrupt dub session manifest: {e}")))
+        })?;
+
+    let st_job = state.clone();
+    let total_patch = payload.cues.len();
+    let session_id = payload.session_id.clone();
+    let patch_cues = payload.cues;
+    let folder_stem = manifest.folder_name.clone();
+    let out_fmt = manifest.output_format.clone();
+
+    let (job_state, rx) = state
+        .queue
+        .submit_with_id(
+            "srt_dubbing",
+            2,
+            json!({
+                "total_chunks": total_patch,
+                "stage": "synthesizing",
+                "session_id": session_id,
+                "output_stem": folder_stem,
+                "format": out_fmt,
+            }),
+            move |job_id| async move {
+                let cfg_snapshot = st_job.settings.read().await.clone();
+                let outputs_dir = cfg_snapshot.outputs_dir();
+                let session_dir = dub_sessions_root(&outputs_dir).join(&session_id);
+                let manifest_path = session_dir.join("manifest.json");
+                let raw_wav = session_dir.join("raw.wav");
+                let final_path = outputs_dir.join(&manifest.output_filename);
+                let mastered_wav = outputs_dir.join(format!(".dub_patch_master_{session_id}.wav"));
+
+                let mut manifest = manifest;
+                let mut temp_files: Vec<PathBuf> = vec![mastered_wav.clone()];
+                let mut patched_indices: Vec<u32> = Vec::new();
+                let mut still_failed: Vec<DubSessionFailedCue> = Vec::new();
+
+                let exec: Result<Value, String> = async {
+                    let registry = load_driver_registry(&cfg_snapshot);
+
+                    for (step_i, patch_cue) in patch_cues.iter().enumerate() {
+                        if !job_id.is_empty() && st_job.queue.is_cancelled(&job_id).await {
+                            return Err("SRT cue patch cancelled".to_string());
+                        }
+                        let Some(pos) = manifest.cues.iter().position(|c| c.index == patch_cue.index)
+                        else {
+                            still_failed.push(DubSessionFailedCue {
+                                index: patch_cue.index,
+                                error: format!("Cue #{} not found in dubbing session", patch_cue.index),
+                            });
+                            continue;
+                        };
+
+                        let cue_meta = manifest.cues[pos].clone();
+                        let next_actual_start = manifest.cues.get(pos + 1).map(|c| c.actual_start);
+                        let slot_dur = (cue_meta.end_sec - cue_meta.start_sec).max(0.05);
+                        let available_slot = next_actual_start
+                            .map(|ns| (ns - cue_meta.actual_start).max(0.05))
+                            .unwrap_or(slot_dur);
+                        let target_dur = if next_actual_start.is_some() {
+                            slot_dur.min(available_slot)
+                        } else {
+                            slot_dur
+                        };
+
+                        let eff_model = patch_cue
+                            .model_id
+                            .clone()
+                            .or_else(|| cue_meta.model_id.clone())
+                            .or_else(|| manifest.default_model_id.clone());
+                        let eff_voice = patch_cue
+                            .voice_id
+                            .clone()
+                            .or_else(|| cue_meta.voice_id.clone())
+                            .or_else(|| manifest.default_voice_id.clone());
+                        let eff_speed = patch_cue.speed.unwrap_or(cue_meta.speed).clamp(0.5, 2.0);
+
+                        let target = match prepare_tts_target(
+                            &st_job,
+                            &registry,
+                            eff_model.as_deref(),
+                            eff_voice.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(t) => t,
+                            Err(err) => {
+                                let msg = err.to_string();
+                                manifest.failed_cues.retain(|f| f.index != patch_cue.index);
+                                manifest.failed_cues.push(DubSessionFailedCue {
+                                    index: patch_cue.index,
+                                    error: msg.clone(),
+                                });
+                                still_failed.push(DubSessionFailedCue {
+                                    index: patch_cue.index,
+                                    error: msg,
+                                });
+                                continue;
+                            }
+                        };
+
+                        let patch_id = Uuid::new_v4().simple().to_string()[..8].to_string();
+                        let cue_wav = outputs_dir
+                            .join(format!(".dub_patch_{session_id}_{}_{patch_id}.wav", patch_cue.index));
+                        temp_files.push(cue_wav.clone());
+
+                        let (actual_dur, mut final_cue_wav, mut tempo) =
+                            if !is_speakable_cue(&patch_cue.text, &target) {
+                                let dur = write_silence_wav(
+                                    &cue_wav,
+                                    slot_dur.max(0.05),
+                                    manifest.sample_rate,
+                                )
+                                .map_err(|e| e.to_string())?;
+                                (dur, cue_wav.clone(), 1.0)
+                            } else {
+                                let worker = acquire_driver_worker(
+                                    &st_job,
+                                    &target.model,
+                                    &target.driver,
+                                    "tts",
+                                )
+                                .await;
+                                let mut synth_res = match worker {
+                                    Ok(w) => {
+                                        synthesize_prepared_to_wav(
+                                            &target,
+                                            &w,
+                                            &patch_cue.text,
+                                            eff_speed,
+                                            None,
+                                            &cue_wav,
+                                            &outputs_dir,
+                                            None,
+                                        )
+                                        .await
+                                    }
+                                    Err(err) => Err(err),
+                                };
+                                if synth_res.is_err()
+                                    && let Ok(retry_w) = acquire_driver_worker(
+                                        &st_job,
+                                        &target.model,
+                                        &target.driver,
+                                        "tts",
+                                    )
+                                    .await
+                                {
+                                    synth_res = synthesize_prepared_to_wav(
+                                        &target,
+                                        &retry_w,
+                                        &patch_cue.text,
+                                        eff_speed,
+                                        None,
+                                        &cue_wav,
+                                        &outputs_dir,
+                                        None,
+                                    )
+                                    .await;
+                                }
+                                match synth_res {
+                                    Ok((_, dur)) => (dur, cue_wav.clone(), 1.0),
+                                    Err(err) => {
+                                        let msg = err.to_string();
+                                        manifest.failed_cues.retain(|f| f.index != patch_cue.index);
+                                        manifest.failed_cues.push(DubSessionFailedCue {
+                                            index: patch_cue.index,
+                                            error: msg.clone(),
+                                        });
+                                        still_failed.push(DubSessionFailedCue {
+                                            index: patch_cue.index,
+                                            error: msg,
+                                        });
+                                        if !job_id.is_empty() {
+                                            st_job
+                                                .queue
+                                                .update_progress(
+                                                    &job_id,
+                                                    (step_i + 1) as f64 / (total_patch + 1) as f64,
+                                                    Some(json!({
+                                                        "chunk": step_i + 1,
+                                                        "total_chunks": total_patch,
+                                                        "stage": "synthesizing",
+                                                    })),
+                                                )
+                                                .await;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            };
+
+                        let would_overflow_next =
+                            next_actual_start.is_some() && actual_dur > available_slot + 0.02;
+                        if (manifest.time_stretch && actual_dur > target_dur + 0.02)
+                            || would_overflow_next
+                        {
+                            let stretch_target = if manifest.time_stretch {
+                                target_dur
+                            } else {
+                                available_slot
+                            };
+                            let stretch_max = if would_overflow_next {
+                                manifest.max_speedup.max(2.0)
+                            } else {
+                                manifest.max_speedup
+                            };
+                            let stretched_wav = outputs_dir.join(format!(
+                                ".dub_patch_stretch_{session_id}_{}_{patch_id}.wav",
+                                patch_cue.index
+                            ));
+                            temp_files.push(stretched_wav.clone());
+                            if let Ok((_, used_tempo)) =
+                                time_stretch_wav(&final_cue_wav, &stretched_wav, stretch_target, stretch_max)
+                                    .await
+                            {
+                                final_cue_wav = stretched_wav;
+                                tempo = used_tempo;
+                            }
+                        }
+
+                        let sr = manifest.sample_rate;
+                        let samples = match read_wav_as_pcm16_mono(&final_cue_wav, sr) {
+                            Ok(s) => s,
+                            Err(_) => {
+                                let norm_wav = outputs_dir.join(format!(
+                                    ".dub_patch_norm_{session_id}_{}_{patch_id}.wav",
+                                    patch_cue.index
+                                ));
+                                temp_files.push(norm_wav.clone());
+                                normalize_to_24k_mono_wav(&final_cue_wav, &norm_wav)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                read_wav_as_pcm16_mono(&norm_wav, sr).map_err(|e| e.to_string())?
+                            }
+                        };
+
+                        let raw_clone = raw_wav.clone();
+                        let actual_start = cue_meta.actual_start;
+                        let old_dur = cue_meta.actual_duration;
+                        let (_, written_dur) = tokio::task::spawn_blocking(move || {
+                            patch_wav_region(&raw_clone, sr, actual_start, old_dur, next_actual_start, &samples)
+                        })
+                        .await
+                        .map_err(|e| format!("WAV patch task panicked: {e}"))?
+                        .map_err(|e| e.to_string())?;
+
+                        manifest.cues[pos].actual_duration = written_dur;
+                        manifest.cues[pos].tempo = tempo;
+                        manifest.cues[pos].model_id = patch_cue.model_id.clone().or(cue_meta.model_id);
+                        manifest.cues[pos].voice_id = patch_cue.voice_id.clone().or(cue_meta.voice_id);
+                        manifest.cues[pos].speed = eff_speed;
+                        manifest.failed_cues.retain(|f| f.index != patch_cue.index);
+                        patched_indices.push(patch_cue.index);
+
+                        if !job_id.is_empty() {
+                            st_job
+                                .queue
+                                .update_progress(
+                                    &job_id,
+                                    (step_i + 1) as f64 / (total_patch + 1) as f64,
+                                    Some(json!({
+                                        "chunk": step_i + 1,
+                                        "total_chunks": total_patch,
+                                        "stage": "synthesizing",
+                                    })),
+                                )
+                                .await;
+                        }
+                    }
+
+                    if !patched_indices.is_empty() {
+                        if !job_id.is_empty() {
+                            st_job
+                                .queue
+                                .update_progress(
+                                    &job_id,
+                                    total_patch as f64 / (total_patch + 1) as f64,
+                                    Some(json!({
+                                        "chunk": total_patch,
+                                        "total_chunks": total_patch,
+                                        "stage": "finalizing",
+                                    })),
+                                )
+                                .await;
+                        }
+                        manifest.revision = manifest.revision.saturating_add(1);
+                        manifest.failed_cues.sort_by_key(|f| f.index);
+                        finalize_dubbed_output(
+                            &raw_wav,
+                            &mastered_wav,
+                            &final_path,
+                            &manifest.output_format,
+                            manifest.normalize_lufs,
+                            manifest.video_path.as_deref().map(Path::new),
+                            &manifest.original_audio_mode,
+                            manifest.original_volume,
+                        )
+                        .await?;
+                        let updated_json =
+                            serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+                        fs::write(&manifest_path, updated_json).map_err(|e| e.to_string())?;
+                    }
+
+                    let duration_sec = wav_meta(&raw_wav).map(|(_, d)| d).unwrap_or(0.0);
+                    let rev = manifest.revision;
+                    let output_url = format!("/api/v1/outputs/{}?v={rev}", manifest.output_filename);
+                    let is_video = manifest.output_format == "mp4";
+                    let video_url = is_video.then(|| output_url.clone());
+
+                    Ok(json!({
+                        "session_id": manifest.session_id,
+                        "revision": rev,
+                        "filename": manifest.output_filename,
+                        "download_filename": manifest.download_filename,
+                        "folder_name": manifest.folder_name,
+                        "audio_path": final_path.to_string_lossy(),
+                        "audio_url": output_url,
+                        "is_video": is_video,
+                        "video_url": video_url,
+                        "duration_sec": (duration_sec * 1000.0).round() / 1000.0,
+                        "cues_count": manifest.cues.len(),
+                        "format": manifest.output_format,
+                        "timing_report": build_timing_report_from_session(&manifest.cues),
+                        "skipped_cues_count": manifest.skipped_cues_count,
+                        "failed_cues": manifest.failed_cues,
+                        "patched_indices": patched_indices,
+                        "still_failed_cues": still_failed,
+                    }))
+                }
+                .await;
+
+                cleanup_paths(&temp_files);
+                exec
+            },
+        )
+        .await;
+
+    let mut result = rx
+        .await
+        .map_err(|_| AppError::Internal("SRT cue patch channel dropped".into()))?
+        .map_err(AppError::Internal)?;
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("job_id".to_string(), json!(job_state.id));
+    }
+    Ok(Json(result))
 }
 
 /// Synthesize a batch of items and optionally bundle them into a ZIP file.

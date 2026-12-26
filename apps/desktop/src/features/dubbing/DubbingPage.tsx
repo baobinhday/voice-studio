@@ -12,6 +12,7 @@ import {
   Spinner,
   Switch,
   TextArea,
+  Tooltip,
   toast,
 } from "@heroui/react";
 import {
@@ -23,6 +24,7 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Square,
@@ -49,6 +51,7 @@ import {
   isTauriRuntime,
   type ModelPresetVoice,
   type ModelVoicesResponse,
+  patchDubbingCues,
   saveEngineFilesToFolder,
   saveEngineZipToFolder,
   setLocalDubbingRunnerActive,
@@ -355,9 +358,13 @@ export function DubbingPage() {
 
   const [viewMode, setViewMode] = useState<"cues" | "raw">("cues");
   const [searchQuery, setSearchQuery] = useState("");
-  const [timingFilter, setTimingFilter] = useState<"all" | "spedUp" | "drifted">("all");
+  const [timingFilter, setTimingFilter] = useState<"all" | "failed" | "spedUp" | "drifted">("all");
   const [visibleCount, setVisibleCount] = useState(CUE_PAGE_SIZE);
   const [isDraggingSrt, setIsDraggingSrt] = useState(false);
+  const [patchingState, setPatchingState] = useState<{
+    itemId: string;
+    indices: Set<number>;
+  } | null>(null);
 
   const [defaultVoiceId, setDefaultVoiceId] = useState("");
   const [timeStretch, setTimeStretch] = useState(true);
@@ -842,8 +849,18 @@ export function DubbingPage() {
       toast(t("toastProdCancelled"));
     } else if (targetIds.length === 1 && getDubbingQueueItems().length === 1) {
       if (doneCount === 1) {
-        setTimingFilter("all");
-        toast.success(t("toastExportReady"));
+        const finished = getDubbingQueueItems().find((item) => item.id === targetIds[0]);
+        const failedCount = finished?.result?.failed_cues?.length ?? 0;
+        if (failedCount > 0) {
+          setTimingFilter("failed");
+          toast.warning(
+            t("dubFinishedWithFailedCuesToast").replace("{count}", String(failedCount)),
+            { timeout: 8000 },
+          );
+        } else {
+          setTimingFilter("all");
+          toast.success(t("toastExportReady"));
+        }
       } else {
         const failed = getDubbingQueueItems().find((item) => item.id === targetIds[0]);
         if (failed?.error) {
@@ -867,6 +884,76 @@ export function DubbingPage() {
     setActiveRunningItemId(null);
     setIsQueueRunning(false);
     setQueueCancelRequested(false);
+  };
+
+  const patchCuesForItem = async (item: DubQueueItem, targetCues: SrtEntryItem[]) => {
+    const sessionId = item.result?.session_id;
+    if (!sessionId || isQueueRunning || patchingState || targetCues.length === 0) return;
+
+    setPatchingState({
+      itemId: item.id,
+      indices: new Set(targetCues.map((c) => c.index)),
+    });
+    setLocalDubbingRunnerActive(true);
+    try {
+      const modelId = getEffectiveModelId(item) || null;
+      const inheritedVoice = item.voiceId || getItemInheritedVoiceId(item) || null;
+      const res = await patchDubbingCues({
+        session_id: sessionId,
+        cues: targetCues.map((c) => ({
+          index: c.index,
+          text: c.text,
+          voice_id: c.voice_id || inheritedVoice,
+          model_id: modelId,
+          speed: c.speed,
+        })),
+      });
+      updateQueueItem(item.id, (prev) => {
+        if (!prev.result) return prev;
+        return {
+          ...prev,
+          result: {
+            ...prev.result,
+            session_id: res.session_id,
+            revision: res.revision,
+            audio_url: res.audio_url,
+            video_url: res.video_url,
+            duration_sec: res.duration_sec,
+            timing_report: res.timing_report,
+            failed_cues: res.failed_cues,
+          },
+        };
+      });
+      const patchedCount = res.patched_indices.length;
+      const stillFailedCount = res.still_failed_cues.length;
+      if (stillFailedCount === 0) {
+        if ((res.failed_cues?.length ?? 0) === 0 && timingFilter === "failed") {
+          setTimingFilter("all");
+        }
+        toast.success(
+          t("dubPatchSuccessToast").replace("{count}", String(patchedCount)),
+        );
+      } else if (patchedCount > 0) {
+        toast.warning(
+          t("dubPatchPartialToast")
+            .replace("{patched}", String(patchedCount))
+            .replace("{failed}", String(stillFailedCount)),
+          { timeout: 8000 },
+        );
+      } else {
+        const firstErr = res.still_failed_cues[0]?.error || t("toastErrorTitle");
+        toast.danger(t("toastErrorTitle"), { description: firstErr, timeout: 8000 });
+      }
+    } catch (err) {
+      toast.danger(t("toastErrorTitle"), {
+        description: err instanceof Error ? err.message : String(err),
+        timeout: 8000,
+      });
+    } finally {
+      useProductionProgressStore.getState().clearJob("srt_dubbing");
+      setLocalDubbingRunnerActive(false);
+      setPatchingState(null);
+    }
   };
 
   const handleCancelActiveRun = () => {
@@ -1163,12 +1250,21 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
               </Chip>
             )}
             {(res.failed_cues?.length ?? 0) > 0 && (
-              <Chip size="sm" variant="soft" color="warning">
-                {t("dubSummarySkippedFailed").replace(
-                  "{count}",
-                  String(res.failed_cues?.length ?? 0),
-                )}
-              </Chip>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimingFilter("failed");
+                  setVisibleCount(CUE_PAGE_SIZE);
+                }}
+                className="cursor-pointer"
+              >
+                <Chip size="sm" variant="soft" color="danger">
+                  {t("dubSummarySkippedFailed").replace(
+                    "{count}",
+                    String(res.failed_cues?.length ?? 0),
+                  )}
+                </Chip>
+              </button>
             )}
           </div>
 
@@ -1240,9 +1336,18 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
   const renderItemWorkbench = (item: DubQueueItem, boundedScroll: boolean) => {
     const { byIndex: itemTimingMap, spedUp: itemSpedUp, drifted: itemDrifted } =
       summarizeTimingReport(item.result?.timing_report);
+    const failedCueMap = new Map<number, string>(
+      (item.result?.failed_cues ?? []).map((f) => [f.index, f.error]),
+    );
+    const failedCuesList = item.cues.filter((c) => failedCueMap.has(c.index));
+    const hasSession = Boolean(item.result?.session_id);
+    const isPatchingThisItem = patchingState?.itemId === item.id;
+    const isPatchingBatch =
+      isPatchingThisItem && (patchingState?.indices.size ?? 0) > 1;
     const q = searchQuery.trim().toLowerCase();
     const itemFilteredCues = item.cues.filter((cue) => {
       if (q && !cue.text.toLowerCase().includes(q)) return false;
+      if (timingFilter === "failed") return failedCueMap.has(cue.index);
       const rep = itemTimingMap.get(cue.index);
       if (timingFilter === "spedUp") return Boolean(rep && rep.tempo > 1.02);
       if (timingFilter === "drifted") return Boolean(rep && rep.drift_sec > 0.1);
@@ -1328,26 +1433,60 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 />
               </div>
 
-              {itemTimingMap.size > 0 && (
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: "all", label: t("dubFilterAll") },
-                      { id: "spedUp", label: `${t("dubFilterSpedUp")} (${itemSpedUp})` },
-                      { id: "drifted", label: `${t("dubFilterDrifted")} (${itemDrifted})` },
-                    ] as const
-                  ).map((f) => (
+              {(itemTimingMap.size > 0 || failedCueMap.size > 0) && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    variant={timingFilter === "all" ? "primary" : "secondary"}
+                    onPress={() => {
+                      setTimingFilter("all");
+                      setVisibleCount(CUE_PAGE_SIZE);
+                    }}
+                  >
+                    {t("dubFilterAll")}
+                  </Button>
+                  {failedCueMap.size > 0 && (
                     <Button
-                      key={f.id}
-                      variant={timingFilter === f.id ? "primary" : "secondary"}
+                      variant={timingFilter === "failed" ? "danger" : "danger-soft"}
                       onPress={() => {
-                        setTimingFilter(f.id);
+                        setTimingFilter("failed");
                         setVisibleCount(CUE_PAGE_SIZE);
                       }}
                     >
-                      {f.label}
+                      {`${t("dubFilterFailed")} (${failedCueMap.size})`}
                     </Button>
-                  ))}
+                  )}
+                  <Button
+                    variant={timingFilter === "spedUp" ? "primary" : "secondary"}
+                    onPress={() => {
+                      setTimingFilter("spedUp");
+                      setVisibleCount(CUE_PAGE_SIZE);
+                    }}
+                  >
+                    {`${t("dubFilterSpedUp")} (${itemSpedUp})`}
+                  </Button>
+                  <Button
+                    variant={timingFilter === "drifted" ? "primary" : "secondary"}
+                    onPress={() => {
+                      setTimingFilter("drifted");
+                      setVisibleCount(CUE_PAGE_SIZE);
+                    }}
+                  >
+                    {`${t("dubFilterDrifted")} (${itemDrifted})`}
+                  </Button>
+                  {failedCuesList.length > 0 && hasSession && (
+                    <Button
+                      variant="danger"
+                      isPending={isPatchingBatch}
+                      isDisabled={isQueueRunning || Boolean(patchingState)}
+                      onPress={() => void patchCuesForItem(item, failedCuesList)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {t("dubRetryAllFailedBtn").replace(
+                        "{count}",
+                        String(failedCuesList.length),
+                      )}
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -1390,11 +1529,18 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                 {itemDisplayedCues.map((entry) => {
                   const cuePos = item.cues.findIndex((c) => c.index === entry.index);
                   const report = itemTimingMap.get(entry.index);
+                  const failedError = failedCueMap.get(entry.index);
                   const isPlayingThis = previewingCueIndex === entry.index;
+                  const isPatchingThisCue =
+                    isPatchingThisItem && Boolean(patchingState?.indices.has(entry.index));
                   return (
                     <div
                       key={entry.index}
-                      className="space-y-2 rounded-xl border border-separator bg-surface p-3"
+                      className={`space-y-2 rounded-xl border p-3 ${
+                        failedError
+                          ? "border-danger/60 bg-danger/5"
+                          : "border-separator bg-surface"
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-muted">
@@ -1404,6 +1550,11 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             {formatCueTimestamp(entry.end_sec)}
                           </span>
                           <span>({(entry.end_sec - entry.start_sec).toFixed(1)}s)</span>
+                          {failedError && (
+                            <Chip size="sm" variant="soft" color="danger">
+                              {t("dubCueFailedBadge")}
+                            </Chip>
+                          )}
                           {report && report.tempo > 1.02 && (
                             <Chip size="sm" variant="soft" color="warning">
                               {report.tempo}x
@@ -1482,6 +1633,38 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                             )}
                           </Button>
 
+                          {hasSession &&
+                            (failedError ? (
+                              <Button
+                                size="sm"
+                                variant="danger-soft"
+                                isPending={isPatchingThisCue}
+                                isDisabled={
+                                  isQueueRunning || Boolean(patchingState) || !entry.text.trim()
+                                }
+                                onPress={() => void patchCuesForItem(item, [entry])}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                {t("dubRetryCueBtn")}
+                              </Button>
+                            ) : (
+                              <Tooltip delay={200}>
+                                <Button
+                                  isIconOnly
+                                  variant="secondary"
+                                  aria-label={t("dubRepatchCueTooltip")}
+                                  isPending={isPatchingThisCue}
+                                  isDisabled={
+                                    isQueueRunning || Boolean(patchingState) || !entry.text.trim()
+                                  }
+                                  onPress={() => void patchCuesForItem(item, [entry])}
+                                >
+                                  <RotateCcw className="h-4 w-4" />
+                                </Button>
+                                <Tooltip.Content>{t("dubRepatchCueTooltip")}</Tooltip.Content>
+                              </Tooltip>
+                            ))}
+
                           <Button
                             isIconOnly
                             variant="ghost"
@@ -1512,6 +1695,9 @@ function summarizeTimingReport(reportList?: DubTimingReportItem[]) {
                           });
                         }}
                       />
+                      {failedError && (
+                        <p className="text-[11px] leading-snug text-danger">{failedError}</p>
+                      )}
                     </div>
                   );
                 })}

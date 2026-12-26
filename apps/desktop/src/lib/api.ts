@@ -1860,6 +1860,43 @@ export async function downloadEngineFile(url: string, filename?: string): Promis
   }
 }
 
+export interface DubbingPatchCueInput {
+  index: number;
+  text: string;
+  voice_id?: string | null;
+  model_id?: string | null;
+  speed?: number;
+}
+
+export interface DubbingPatchResponse {
+  session_id: string;
+  revision: number;
+  filename: string;
+  download_filename: string;
+  folder_name: string;
+  audio_url: string;
+  video_url?: string | null;
+  is_video: boolean;
+  duration_sec: number;
+  cues_count: number;
+  format: string;
+  timing_report: DubTimingReportItem[];
+  skipped_cues_count?: number;
+  failed_cues: Array<{ index: number; error: string }>;
+  patched_indices: number[];
+  still_failed_cues: Array<{ index: number; error: string }>;
+}
+
+export function patchDubbingCues(payload: {
+  session_id: string;
+  cues: DubbingPatchCueInput[];
+}): Promise<DubbingPatchResponse> {
+  return apiFetch<DubbingPatchResponse>("/api/v1/dubbing/srt/patch", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function bundleDubbingZip(payload: {
   files?: Array<{ output_filename: string; archive_name: string }>;
   packages?: Array<{ package_zip_filename: string; folder_name: string }>;

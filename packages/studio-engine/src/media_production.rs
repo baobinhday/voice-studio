@@ -730,6 +730,161 @@ pub async fn time_stretch_wav(
     Ok((out_dur, (tempo * 1000.0).round() / 1000.0))
 }
 
+/// Patch a single cue's PCM16 mono region in-place inside `raw_wav` without loading the full file into RAM.
+///
+/// For interior cues (`max_end_sec` is `Some`), samples are capped cleanly before the next cue's start
+/// and any leftover tail from the previous cue is zeroed so neighboring cues stay bit-for-bit untouched.
+/// For the last cue (`max_end_sec` is `None`), the WAV file is truncated or extended to fit `new_samples`.
+pub fn patch_wav_region(
+    raw_wav: &Path,
+    sample_rate: u32,
+    actual_start_sec: f64,
+    old_duration_sec: f64,
+    max_end_sec: Option<f64>,
+    new_samples: &[i16],
+) -> Result<(f64, f64), AppError> {
+    use std::fs::OpenOptions;
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = OpenOptions::new().read(true).write(true).open(raw_wav)?;
+    let file_len = file.metadata()?.len();
+    let head_len = file_len.min(4096) as usize;
+    let mut head_buf = vec![0_u8; head_len];
+    file.read_exact(&mut head_buf)?;
+    let hdr = parse_wav_header(&head_buf)?;
+    if hdr.audio_format != 1 || hdr.bits_per_sample != 16 || hdr.channels != 1 {
+        return Err(AppError::BadRequest(format!(
+            "Cannot patch non-PCM16 mono WAV (format={}, bits={}, ch={})",
+            hdr.audio_format, hdr.bits_per_sample, hdr.channels
+        )));
+    }
+    if hdr.sample_rate != sample_rate {
+        return Err(AppError::BadRequest(format!(
+            "WAV sample rate mismatch: expected {sample_rate}, got {}",
+            hdr.sample_rate
+        )));
+    }
+
+    let sr = f64::from(sample_rate.max(1));
+    let actual_data_bytes = file_len.saturating_sub(hdr.data_offset as u64);
+    let declared_data_bytes = if hdr.data_offset >= 4 {
+        u32::from_le_bytes([
+            head_buf[hdr.data_offset - 4],
+            head_buf[hdr.data_offset - 3],
+            head_buf[hdr.data_offset - 2],
+            head_buf[hdr.data_offset - 1],
+        ]) as u64
+    } else {
+        actual_data_bytes
+    };
+    let valid_data_bytes = actual_data_bytes.min(declared_data_bytes.max(actual_data_bytes));
+    let total_frames = (valid_data_bytes / 2) as usize;
+    let start_frame = (actual_start_sec.max(0.0) * sr).round() as usize;
+    let old_frames = (old_duration_sec.max(0.0) * sr).round() as usize;
+
+    let (clear_end_frame, max_write_frames, is_last_cue) = if let Some(next_start) = max_end_sec {
+        let limit_frame = (next_start.max(actual_start_sec) * sr).round() as usize;
+        (
+            start_frame.saturating_add(old_frames).min(limit_frame).min(total_frames),
+            limit_frame.saturating_sub(start_frame),
+            false,
+        )
+    } else {
+        (
+            total_frames.max(start_frame.saturating_add(old_frames)),
+            usize::MAX,
+            true,
+        )
+    };
+
+    let mut was_truncated = false;
+    let cap_frames = if !is_last_cue && new_samples.len() > max_write_frames {
+        was_truncated = true;
+        if max_write_frames > 120 {
+            max_write_frames - 60
+        } else {
+            max_write_frames
+        }
+    } else {
+        new_samples.len().min(max_write_frames)
+    };
+
+    let mut write_samples = new_samples[..cap_frames].to_vec();
+    let len = write_samples.len();
+    if len > 4 {
+        let fade_in = 72_usize.min(len / 4);
+        for (i, s) in write_samples[..fade_in].iter_mut().enumerate() {
+            let gain = (i as f32 + 1.0) / fade_in as f32;
+            *s = (f32::from(*s) * gain).round() as i16;
+        }
+        let fade_out_target = if was_truncated { 240_usize } else { 72_usize };
+        let fade_out = fade_out_target.min(len / 4);
+        for (i, s) in write_samples[len - fade_out..].iter_mut().enumerate() {
+            let gain = 1.0 - (i as f32 + 1.0) / fade_out as f32;
+            *s = (f32::from(*s) * gain).round() as i16;
+        }
+    }
+
+    const ZERO_BUF: [u8; 16 * 1024] = [0_u8; 16 * 1024];
+    let write_zeros = |f: &mut fs::File, mut count_bytes: usize| -> std::io::Result<()> {
+        while count_bytes > 0 {
+            let chunk = count_bytes.min(ZERO_BUF.len());
+            f.write_all(&ZERO_BUF[..chunk])?;
+            count_bytes -= chunk;
+        }
+        Ok(())
+    };
+
+    if start_frame > total_frames {
+        let pad_bytes = (start_frame - total_frames).saturating_mul(2);
+        file.seek(SeekFrom::Start(hdr.data_offset as u64 + (total_frames as u64) * 2))?;
+        write_zeros(&mut file, pad_bytes)?;
+    }
+
+    let mut pcm_bytes = Vec::with_capacity(write_samples.len().saturating_mul(2));
+    for s in &write_samples {
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    file.seek(SeekFrom::Start(hdr.data_offset as u64 + (start_frame as u64) * 2))?;
+    file.write_all(&pcm_bytes)?;
+
+    let written_end = start_frame.saturating_add(write_samples.len());
+    let new_total_frames = if is_last_cue {
+        let new_bytes_len = hdr.data_offset as u64 + (written_end as u64) * 2;
+        file.set_len(new_bytes_len)?;
+        written_end
+    } else {
+        if written_end < clear_end_frame {
+            write_zeros(&mut file, (clear_end_frame - written_end).saturating_mul(2))?;
+        }
+        total_frames.max(written_end)
+    };
+
+    let new_data_bytes = (new_total_frames as u64).saturating_mul(2);
+    if new_data_bytes > u64::from(u32::MAX - 36) {
+        return Err(AppError::BadRequest(
+            "Patched WAV exceeds 4 GiB RIFF limit; export as MP3 or FLAC for ultra-long projects."
+                .into(),
+        ));
+    }
+
+    if new_total_frames != total_frames {
+        if hdr.data_offset == 44 {
+            file.seek(SeekFrom::Start(0))?;
+            write_wav_header_to(&mut file, new_data_bytes as u32, sample_rate)?;
+        } else {
+            let riff_len = 36_u32.saturating_add(new_data_bytes as u32);
+            file.seek(SeekFrom::Start(4))?;
+            file.write_all(&riff_len.to_le_bytes())?;
+            file.seek(SeekFrom::Start((hdr.data_offset - 4) as u64))?;
+            file.write_all(&(new_data_bytes as u32).to_le_bytes())?;
+        }
+    }
+    file.flush()?;
+
+    Ok((round3(new_total_frames as f64 / sr), round3(write_samples.len() as f64 / sr)))
+}
+
 /// Stream-assemble normalized PCM16 mono WAV cues at target timestamps using pure-Rust resampling.
 ///
 /// Falls back to FFmpeg per cue only if a cue uses a non-PCM WAV encoding.
@@ -2359,5 +2514,65 @@ mod tests {
         assert_eq!(report[0]["drift_sec"].as_f64().unwrap(), 0.0);
         assert_eq!(report[1]["actual_start"].as_f64().unwrap(), 0.75);
         assert_eq!(report[1]["drift_sec"].as_f64().unwrap(), 0.15);
+    }
+
+    #[test]
+    fn patch_wav_region_replaces_interior_and_last_cues_without_corrupting_neighbors() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw_path = dir.path().join("raw.wav");
+        let sr = 24_000_u32;
+
+        // Build 3-cue track: [0.0..0.5: 1000] [0.5..1.0: 0] [1.0..1.5: 2000]
+        let mut initial = vec![0_i16; 36_000];
+        for s in &mut initial[0..12_000] {
+            *s = 1000;
+        }
+        for s in &mut initial[12_000..24_000] {
+            *s = 500;
+        }
+        for s in &mut initial[24_000..36_000] {
+            *s = 2000;
+        }
+        let mut init_bytes = Vec::with_capacity(initial.len() * 2);
+        for s in &initial {
+            init_bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        crate::media::write_pcm16_wav(&raw_path, &init_bytes, sr, 1).unwrap();
+
+        // 1. Shorter replacement for cue 2 (0.25s instead of 0.5s) zeros leftover tail & keeps cue 3 intact.
+        let short_new = vec![3000_i16; 6_000];
+        let (total_dur, written_dur) =
+            patch_wav_region(&raw_path, sr, 0.5, 0.5, Some(1.0), &short_new).unwrap();
+        assert!((total_dur - 1.5).abs() < 0.002);
+        assert!((written_dur - 0.25).abs() < 0.002);
+        let after_short = read_wav_as_pcm16_mono(&raw_path, sr).unwrap();
+        assert_eq!(after_short.len(), 36_000);
+        assert_eq!(after_short[6_000], 1000);
+        assert_eq!(after_short[15_000], 3000);
+        assert_eq!(after_short[20_000], 0); // old tail zeroed
+        assert_eq!(after_short[24_000], 2000); // next cue untouched
+
+        // 2. Overflowing replacement for cue 2 (0.8s) is capped safely before cue 3 (1.0s).
+        let long_new = vec![4000_i16; 19_200];
+        let (total_dur, written_dur) =
+            patch_wav_region(&raw_path, sr, 0.5, 0.25, Some(1.0), &long_new).unwrap();
+        assert!((total_dur - 1.5).abs() < 0.002);
+        assert!(written_dur < 0.5);
+        let after_long = read_wav_as_pcm16_mono(&raw_path, sr).unwrap();
+        assert_eq!(after_long.len(), 36_000);
+        assert_eq!(after_long[15_000], 4000);
+        assert_eq!(after_long[23_999], 0); // safety margin gap before next cue
+        assert_eq!(after_long[24_000], 2000); // next cue bit-for-bit untouched
+
+        // 3. Last cue extension grows file & updates header.
+        let last_new = vec![-1500_i16; 18_000]; // 0.75s instead of 0.5s
+        let (total_dur, written_dur) =
+            patch_wav_region(&raw_path, sr, 1.0, 0.5, None, &last_new).unwrap();
+        assert!((total_dur - 1.75).abs() < 0.002);
+        assert!((written_dur - 0.75).abs() < 0.002);
+        let after_ext = read_wav_as_pcm16_mono(&raw_path, sr).unwrap();
+        assert_eq!(after_ext.len(), 42_000);
+        assert_eq!(after_ext[6_000], 1000);
+        assert_eq!(after_ext[30_000], -1500);
     }
 }

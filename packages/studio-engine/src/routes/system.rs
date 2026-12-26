@@ -229,6 +229,16 @@ async fn clear_outputs(
             }
         }
     }
+    let sessions_dir = outputs_dir.join(".dub_sessions");
+    if sessions_dir.is_dir() {
+        let stats = dir_stats(&sessions_dir);
+        let sess_bytes = stats["bytes"].as_u64().unwrap_or(0);
+        let sess_files = stats["files"].as_u64().unwrap_or(0);
+        if fs::remove_dir_all(&sessions_dir).is_ok() {
+            deleted_files += sess_files;
+            freed_bytes += sess_bytes;
+        }
+    }
     state.db.clear_generations().await?;
     Ok(Json(json!({
         "deleted_files": deleted_files,
