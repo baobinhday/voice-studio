@@ -1,7 +1,7 @@
 # Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 [package]
 name = "voice-studio-mcp"
-version = "1.1.5"
+version = "1.1.6"
 description = "Thin stdio-to-Streamable-HTTP MCP bridge for Voice Studio"
 edition = "2024"
 license = "Apache-2.0"

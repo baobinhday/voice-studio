@@ -1,7 +1,7 @@
 # Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 [project]
 name = "voice-studio-engine"
-version = "1.1.5"
+version = "1.1.6"
 description = "Voice Studio FastAPI Orchestrator, Universal HF Hub & Isolated uv Worker Manager"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
