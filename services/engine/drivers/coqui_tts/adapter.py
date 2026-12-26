@@ -225,7 +225,7 @@ def _split_long_sentence_balanced_xtts(sentence: str, limit: int) -> list[str]:
         max_left = max(1, min(limit, rem_len - min_tail_chars))
         min_left = min(max_left, max(ideal // 2, min_tail_chars))
 
-        def _is_orphan(left: str, right: str) -> bool:
+        def _is_orphan(left: str, right: str, total_words: int = total_words) -> bool:
             if total_words < min_orphan_words * 2:
                 return False
             return (

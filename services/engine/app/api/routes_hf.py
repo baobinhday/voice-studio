@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import time
@@ -47,7 +48,6 @@ from ..hf.catalog import (
     resolve_install_plan,
     summarize_hardware,
 )
-from ..media.text_processor import resolve_model_expression_support, resolve_model_supported_tags
 from ..hf.downloader import (
     SecurityApprovalRequiredError,
     install_bundle_job,
@@ -57,6 +57,7 @@ from ..hf.downloader import (
 )
 from ..hf.inspector import inspect_repo_sync, search_hf_models_sync
 from ..media.audio_ops import get_wav_duration_sec
+from ..media.text_processor import resolve_model_expression_support, resolve_model_supported_tags
 from ..workers.manager import (
     acquire_driver_worker,
     load_driver_registry,
@@ -68,6 +69,7 @@ from ..workers.runtimes import (
     is_format_compatible_with_native_binary,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 
 
@@ -143,7 +145,7 @@ async def _get_cached_hf_metrics(
     endpoint: str,
     token: str | None,
 ) -> dict[str, tuple[int, int]]:
-    global _HF_METRICS_FETCHED_AT, _HF_METRICS_IN_FLIGHT
+    global _HF_METRICS_IN_FLIGHT
     if os.environ.get("VOICE_STUDIO_DISABLE_HF_METRICS", "").lower() in {"1", "true"}:
         return {}
     now = time.monotonic()
@@ -172,8 +174,8 @@ async def _get_cached_hf_metrics(
                                         int(data.get("downloads") or 0),
                                         int(data.get("likes") or 0),
                                     )
-                            except Exception:
-                                pass
+                            except Exception as exc:  # noqa: BLE001 - metrics are optional
+                                logger.debug("HF metrics fetch failed for %s: %s", rid, exc)
 
                     await asyncio.gather(*(_one(r) for r in missing))
                 _HF_METRICS_FETCHED_AT = time.monotonic()

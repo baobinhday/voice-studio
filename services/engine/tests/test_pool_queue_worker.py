@@ -134,6 +134,7 @@ def test_sanitized_env_and_vieneu_adapter_low_ram(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import importlib.machinery
     import importlib.util
     import struct
     import types
@@ -242,6 +243,18 @@ def test_sanitized_env_and_vieneu_adapter_low_ram(
     fake_mod = types.ModuleType("vieneu")
     fake_mod.Vieneu = _FakeVieneu  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "vieneu", fake_mod)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda **_kwargs: "model.onnx")
+    # The non-GGUF repo below needs torch to look installed.
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, package=None: (
+            importlib.machinery.ModuleSpec("torch", loader=None)
+            if name == "torch"
+            else real_find_spec(name, package)
+        ),
+    )
 
     adapter_path = Path(__file__).resolve().parents[1] / "drivers" / "vieneu_tts" / "adapter.py"
     spec = importlib.util.spec_from_file_location("test_vieneu_adapter", adapter_path)

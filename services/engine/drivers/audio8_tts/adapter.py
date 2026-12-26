@@ -72,7 +72,7 @@ def _load_arktts_processor(model_dir: str) -> Any:
         proc = AutoProcessor.from_pretrained(model_dir, trust_remote_code=True)
         if _is_arktts_processor(proc):
             return proc
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fall back to the bundled processor file
         auto_err = exc
 
     proc_file = Path(model_dir) / "processing_arktts.py"
