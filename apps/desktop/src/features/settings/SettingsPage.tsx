@@ -34,7 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { SUPPORTED_LOCALES, useT } from "../../app/i18n";
+import { type Locale, SUPPORTED_LOCALES, useT } from "../../app/i18n";
 import { type ThemeMode, useThemeStore } from "../../app/theme";
 import { LocaleFlag } from "../../components/LocaleFlag";
 import {
@@ -443,7 +443,7 @@ export function SettingsPage() {
               </div>
             </Card.Header>
 
-            <Card.Content className="grid gap-5 sm:grid-cols-2">
+            <Card.Content className="grid items-start gap-5 sm:grid-cols-2">
               <div className="flex flex-col gap-2">
                 <Label>{t("themeLabel")}</Label>
                 <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface-secondary p-1">
@@ -469,29 +469,33 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2">
+              <Select
+                fullWidth
+                variant="secondary"
+                value={locale}
+                onChange={(val) => {
+                  if (val) setLocale(String(val) as Locale);
+                }}
+              >
                 <Label>{t("languageLabel")}</Label>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-surface-secondary p-1 sm:grid-cols-3 lg:grid-cols-4">
-                  {SUPPORTED_LOCALES.map((opt) => {
-                    const selected = locale === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setLocale(opt.id)}
-                        className={`flex items-center justify-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
-                          selected
-                            ? "bg-surface text-foreground shadow-xs"
-                            : "text-muted hover:text-foreground"
-                        }`}
-                      >
-                        <LocaleFlag locale={opt.id} />
-                        <span className="truncate">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                <Select.Trigger>
+                  <Select.Value />
+                  <Select.Indicator />
+                </Select.Trigger>
+                <Select.Popover>
+                  <ListBox>
+                    {SUPPORTED_LOCALES.map((opt) => (
+                      <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                        <div className="flex items-center gap-2">
+                          <LocaleFlag locale={opt.id} />
+                          <span>{opt.label}</span>
+                        </div>
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                    ))}
+                  </ListBox>
+                </Select.Popover>
+              </Select>
             </Card.Content>
           </Card>
 
@@ -545,9 +549,9 @@ export function SettingsPage() {
                   />
                 </div>
 
-                <div className="flex flex-col gap-2 sm:col-span-2">
+                <div className="flex flex-col gap-2">
                   <Label>{t("perfModeLabel")}</Label>
-                  <div className="grid max-w-md grid-cols-3 gap-1 rounded-xl bg-surface-secondary p-1">
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface-secondary p-1">
                     {(
                       [
                         { mode: "eco", label: t("perfModeEco"), hint: t("perfModeEcoHint"), icon: Leaf },
@@ -562,7 +566,7 @@ export function SettingsPage() {
                           key={opt.mode}
                           type="button"
                           onClick={() => setPerformanceMode(opt.mode)}
-                          className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+                          className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
                             selected
                               ? "bg-surface text-foreground shadow-xs"
                               : "text-muted hover:text-foreground"
@@ -583,17 +587,18 @@ export function SettingsPage() {
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-2 sm:col-span-2">
+                <div className="flex flex-col gap-2">
                   <Label htmlFor="settings-custom-port">{t("customPortLabel")}</Label>
                   <Input
                     id="settings-custom-port"
+                    fullWidth
                     variant="secondary"
                     type="number"
                     min={1024}
                     max={65535}
                     value={portInput}
                     onChange={(e) => setPortInput(e.target.value)}
-                    className="w-44 font-mono tabular-nums"
+                    className="font-mono tabular-nums"
                   />
                   <p className="text-xs text-muted">{t("customPortHint")}</p>
                 </div>
