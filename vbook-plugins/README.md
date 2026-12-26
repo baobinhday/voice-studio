@@ -11,13 +11,13 @@ Nghe truyện trong vBook bằng giọng đọc của Voice Studio.
    ```
 
 2. Mở phần cài đặt của plugin và điền:
-   - **Địa chỉ API**: địa chỉ Voice Studio mà điện thoại mở được, kết thúc bằng `/v1`.
+   - **Địa chỉ API**: địa chỉ Voice Studio mà điện thoại mở được, kết thúc bằng `/v1`. Nếu dùng ngoài mạng nhà, hãy dùng địa chỉ `https://`: với `http://`, người khác trong cùng mạng có thể đọc được API key.
    - **API key**: tạo ở trang **API & MCP** của Voice Studio.
-   - **Model TTS**: chỉ hiện giọng có sẵn của model này. Để trống thì hiện giọng của mọi model và cả giọng đã clone.
+   - **Model TTS**: chỉ hiện giọng có sẵn của model này. Để trống thì hiện giọng của mọi model và cả giọng đã clone; giọng clone khi đó được đọc bằng model TTS cài gần nhất.
    - **Định dạng âm thanh**: `mp3` tải nhẹ hơn và cần FFmpeg trên máy chạy Voice Studio (bản Docker đã có sẵn). Chọn `wav` nếu không có FFmpeg.
 3. Trong phần TTS của vBook, chọn **Voice Studio TTS**, rồi chọn giọng đọc.
 
-Trong **ADVANCED OPTIONS**, chỉ mục xử lý văn bản tiếng Việt có tác dụng với Voice Studio. Các mục còn lại dành cho máy chủ `audio.cpp`.
+Chỉ bật **Đổi số và ký hiệu thành chữ tiếng Việt** khi model đọc sai số.
 
 Plugin gửi `save_history: false`, nên các đoạn đã đọc không nằm trong lịch sử của Voice Studio. Bản Voice Studio cũ chưa có tùy chọn này vẫn đọc được nhưng vẫn lưu lịch sử.
 

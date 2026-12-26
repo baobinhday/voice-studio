@@ -1,5 +1,7 @@
 /* copied with change from https://github.com/nghimestudio/nghitts/blob/main/src/utils/vietnamese-processor.js
  * copyright NghiTTS - Apache 2.0 - all rights reserved
+ * Modified in 2026 by baobinhday/voice-studio: read decimals with leading zeros and in currency amounts;
+ * avoid case-insensitive accented ranges, which Rhino rejects.
  */
 
 // Vietnamese number words
@@ -140,6 +142,24 @@ function numberToWords(numStr) {
 }
 
 /**
+ * Read the digits after a decimal comma: 25 -> hai mươi lăm, 05 -> không năm
+ */
+function fractionToWords(digits) {
+	return digits.startsWith('0') ? digits.split('').map(d => DIGITS[d]).join(' ') : numberToWords(digits);
+}
+
+/**
+ * Read a currency amount. A comma before one or two final digits is a decimal separator (1,5),
+ * any other comma separates thousands (100,000).
+ */
+function amountToWords(num) {
+	var decimal = num.match(/^(\d+),(\d{1,2})$/);
+	return decimal
+		? numberToWords(decimal[1]) + ' phẩy ' + fractionToWords(decimal[2])
+		: numberToWords(num.replace(/,/g, ''));
+}
+
+/**
  * Remove thousand separators (dots) from numbers
  * In Vietnamese, dots are used as thousand separators: 1.000, 140.000, 1.000.000
  */
@@ -163,8 +183,7 @@ function convertDecimal(text) {
 	// Pattern: digits, comma, one or more digits
 	return text.replace(/(\d+),(\d+)(?=\s|$|[^\d,])/g, (match, integerPart, decimalPart) => {
 		var integerWords = numberToWords(integerPart);
-		// Read decimal part as a number (remove leading zeros)
-		var decimalWords = numberToWords(decimalPart.replace(/^0+/, '') || '0');
+		var decimalWords = fractionToWords(decimalPart);
 		return `${integerWords} phẩy ${decimalWords}`;
 	});
 }
@@ -186,7 +205,7 @@ function convertPercentage(text) {
 	// Then handle percentages with decimals (e.g., "3,2%")
 	text = text.replace(/(\d+),(\d+)\s*%/g, (match, integerPart, decimalPart) => {
 		var integerWords = numberToWords(integerPart);
-		var decimalWords = numberToWords(decimalPart.replace(/^0+/, '') || '0');
+		var decimalWords = fractionToWords(decimalPart);
 		return `${integerWords} phẩy ${decimalWords} phần trăm`;
 	});
 
@@ -206,21 +225,17 @@ function convertPercentage(text) {
 function convertCurrency(text) {
 	// Vietnamese Dong - be specific to avoid matching "đ" in other words like "độ"
 	function replaceVND(match, num) {
-		// Remove comma (decimal separator) - dots should already be removed
-		var cleanNum = num.replace(/,/g, '');
-		return numberToWords(cleanNum) + ' đồng';
+		return amountToWords(num) + ' đồng';
 	}
 
 	// Only match currency patterns: number followed by currency symbol at word boundary
 	// Note: dots should already be removed, so we only look for commas (decimals)
 	text = text.replace(/(\d+(?:,\d+)?)\s*(?:đồng|VND|vnđ)\b/gi, replaceVND);
-	text = text.replace(/(\d+(?:,\d+)?)đ(?![a-zà-ỹ])/gi, replaceVND);
+	text = text.replace(/(\d+(?:,\d+)?)[đĐ](?![a-zA-ZÀ-ỹ])/g, replaceVND);
 
 	// USD
 	function replaceUSD(match, num) {
-		// Remove comma (decimal separator) - dots should already be removed
-		var cleanNum = num.replace(/,/g, '');
-		return numberToWords(cleanNum) + ' đô la';
+		return amountToWords(num) + ' đô la';
 	}
 
 	text = text.replace(/\$\s*(\d+(?:,\d+)?)/g, replaceUSD);
@@ -323,7 +338,7 @@ function convertTime(text) {
 	});
 
 	// xxhxx format: 15h30 -> mười lăm giờ ba mươi
-	text = text.replace(/(\d{1,2})h(\d{2})(?![a-zà-ỹ])/gi, (match, hour, minute) => {
+	text = text.replace(/(\d{1,2})[hH](\d{2})(?![a-zA-ZÀ-ỹ])/g, (match, hour, minute) => {
 		// Validate hour (0-23) and minute (0-59)
 		var h = parseInt(hour, 10);
 		var m = parseInt(minute, 10);
@@ -334,7 +349,7 @@ function convertTime(text) {
 	});
 
 	// xxh format: 15h -> mười lăm giờ, 8h -> tám giờ
-	text = text.replace(/(\d{1,2})h(?![a-zà-ỹ\d])/gi, (match, hour) => {
+	text = text.replace(/(\d{1,2})[hH](?![a-zA-ZÀ-ỹ\d])/g, (match, hour) => {
 		// Validate hour (0-23)
 		var h = parseInt(hour, 10);
 		if (h >= 0 && h <= 23) {
@@ -835,16 +850,23 @@ function convertMeasurementUnits(text) {
 	for (var unit of sortedUnits) {
 		var escapedUnit = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+		// Rhino rejects accented ranges such as à-ỹ in case-insensitive patterns, so list both cases here
+		var flags = 'gi';
+		if (unit.length === 1) {
+			escapedUnit = `[${unit.toLowerCase()}${unit.toUpperCase()}]`;
+			flags = 'g';
+		}
+
 		// Pattern 1: digits + optional space + unit
 		let digitPattern;
 		if (unit.length === 1) {
 			// Single char: must NOT be followed by a letter (even with space in between)
-			digitPattern = `(\\d+)\\s*${escapedUnit}(?!\\s*[a-zA-Zà-ỹ])(?=\\s*[^a-zA-Zà-ỹ]|$)`;
+			digitPattern = `(\\d+)\\s*${escapedUnit}(?!\\s*[a-zA-ZÀ-ỹ])(?=\\s*[^a-zA-ZÀ-ỹ]|$)`;
 		} else {
 			// Multi-char: just check for space/punctuation/end
 			digitPattern = `(\\d+)\\s*${escapedUnit}(?=\\s|[^\\w]|$)`;
 		}
-		var digitRegex = new RegExp(digitPattern, 'gi');
+		var digitRegex = new RegExp(digitPattern, flags);
 
 		// Pattern 2: Vietnamese number words + optional space + unit
 		// Match sequences of Vietnamese words that represent numbers, including decimals
@@ -860,12 +882,12 @@ function convertMeasurementUnits(text) {
 		if (unit.length === 1) {
 			// Single char: must NOT be followed by a letter
 			// Also ensure the unit is followed by a word boundary (not part of another word)
-			wordPattern = `(${numberWordPattern})\\s*\\b${escapedUnit}\\b(?!\\s*[a-zA-Zà-ỹ])(?=\\s*[^a-zA-Zà-ỹ]|$)`;
+			wordPattern = `(${numberWordPattern})\\s*\\b${escapedUnit}\\b(?!\\s*[a-zA-ZÀ-ỹ])(?=\\s*[^a-zA-ZÀ-ỹ]|$)`;
 		} else {
 			// Multi-char: just check for space/punctuation/end
 			wordPattern = `(${numberWordPattern})\\s*\\b${escapedUnit}\\b(?=\\s|[^\\w]|$)`;
 		}
-		var wordRegex = new RegExp(wordPattern, 'gi');
+		var wordRegex = new RegExp(wordPattern, flags);
 
 		// First, replace digits + unit
 		text = text.replace(digitRegex, (match, digits) => {

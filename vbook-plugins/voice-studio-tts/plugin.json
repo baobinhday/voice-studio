@@ -9,7 +9,6 @@
 		"locale": "global"
 	},
 	"script": {
-		"config": "config.js",
 		"voice": "voice.js",
 		"tts": "tts.js"
 	},
@@ -44,9 +43,9 @@
 			],
 			"default": "mp3"
 		},
-		"OPENAI_API_show_advanced": {
-			"title": "ADVANCED OPTIONS: for power users who selfhost audio.cpp and know their model capabilities",
-			"subtitle": "toggle the button, exit and comeback to activate; change the values you want, UNCHANGED VALUES WILL BE IGNORED",
+		"VI_PROCESSOR": {
+			"title": "Đổi số và ký hiệu thành chữ tiếng Việt",
+			"subtitle": "Chỉ bật khi model đọc sai số, ví dụ OmniVoice",
 			"mode": "toggle",
 			"default": "false"
 		}
