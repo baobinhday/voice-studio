@@ -1,0 +1,45 @@
+{
+	"metadata": {
+		"name": "Voice Studio TTS",
+		"author": "baobinhday, phineas-pta",
+		"version": 1,
+		"description": "Nghe truyện bằng giọng đọc của Voice Studio",
+		"source": "https://github.com/baobinhday/voice-studio",
+		"type": "tts",
+		"locale": "global"
+	},
+	"script": {
+		"config": "config.js",
+		"voice": "voice.js",
+		"tts": "tts.js"
+	},
+	"config": {
+		"preload_size": 5,
+		"preload_parallel": true,
+		"max_length": 1000,
+		"OPENAI_API_URL": {
+			"title": "Địa chỉ API của Voice Studio (kết thúc bằng /v1)",
+			"mode": "input",
+			"format": "text",
+			"default": "http://192.168.1.10:8080/v1"
+		},
+		"OPENAI_API_KEY": {
+			"title": "API key (tạo ở trang API & MCP)",
+			"mode": "input",
+			"format": "text",
+			"default": ""
+		},
+		"OPENAI_API_MODEL": {
+			"title": "Model TTS (để trống: hiện giọng của mọi model)",
+			"mode": "input",
+			"format": "text",
+			"default": ""
+		},
+		"OPENAI_API_show_advanced": {
+			"title": "ADVANCED OPTIONS: for power users who selfhost audio.cpp and know their model capabilities",
+			"subtitle": "toggle the button, exit and comeback to activate; change the values you want, UNCHANGED VALUES WILL BE IGNORED",
+			"mode": "toggle",
+			"default": "false"
+		}
+	}
+}
