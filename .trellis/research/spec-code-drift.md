@@ -4,15 +4,12 @@ Khảo sát ngày 2026-12-24 trên nhánh `dev`, commit `6d4538b`, phiên bản 
 
 ## Nghi vấn lỗi
 
-Mục 3 và 6 đã tái hiện trên engine Rust chạy với thư mục dữ liệu tạm. Các mục còn lại chỉ dựa trên đọc code.
+Các mục dưới đây chỉ dựa trên đọc code.
 
 | # | Vị trí | Vấn đề | Hậu quả |
 |---|---|---|---|
-| 1 | `apps/desktop/src-tauri/src/dictation.rs`, nhánh `Err` sau `upload_to_stt` | Giữ `inner.lock()` rồi `await snapshot()`, hàm này khoá lại cùng mutex Tokio | STT lỗi một lần thì dictation treo đến khi mở lại ứng dụng |
-| 3 | `packages/studio-engine/src/security.rs`, `ALLOWED_ORIGIN_PREFIXES` | So `Origin` bằng `starts_with` | `http://localhost.evil.com` qua được bước kiểm tra Origin. CORS vẫn so khớp chính xác |
 | 4 | `packages/studio-engine/src/workers/process.rs`, `cmd.envs(...)` | Không có `env_clear()` | Worker vẫn thấy toàn bộ biến môi trường của engine, kể cả `HF_TOKEN` nếu có; allowlist không có tác dụng cô lập |
 | 5 | `packages/mcp-bridge/src/lib.rs`, `VOICE_STUDIO_IDLE_EXIT_SEC=900` | Không engine nào đọc biến này | Engine do bridge đánh thức không tự tắt khi nhàn rỗi |
-| 6 | `packages/studio-engine/src/main.rs`, `idle.clamp(30, 86_400)` | API nhận `idle_unload_sec = 0` (không gỡ model) nhưng lúc khởi động lại giá trị lưu bị kẹp về 30 | Người dùng tắt tự gỡ thì sau khi mở lại, model bị gỡ sau 30 giây |
 | 7 | `resolve_voice_reference` trong `packages/studio-engine/src/inference.rs` | Tên giọng không khớp trả về rỗng thay vì lỗi | Client API gõ sai tên giọng vẫn nhận audio bằng giọng mặc định, không có cảnh báo |
 
 ## Hành vi khác với tài liệu
