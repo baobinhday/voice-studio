@@ -42,7 +42,7 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
   - Setting `tts_streaming` (mặc định bật) tắt tính năng này: request `stream: true` vẫn chạy nhưng nhận audio trọn vẹn.
   - `save_history` (mặc định `true`): khi `false`, không ghi lịch sử và xoá file WAV sau khi đọc xong, kể cả khi client đã ngắt kết nối.
 - `POST /v1/audio/transcriptions`: multipart; `response_format` là `json`, `text`, `srt`, `vtt`, `verbose_json`.
-- `GET /v1/audio/voices` là phần mở rộng, không có trong API của OpenAI.
+- `GET /v1/audio/voices` là phần mở rộng, không có trong API của OpenAI. Khi có `model`, giọng mẫu trả về là đúng danh sách của `GET /api/v1/models/{id}/voices`; dòng cũ mà model không còn cung cấp vẫn nằm trong cơ sở dữ liệu nhưng không được liệt kê.
 
 ## MCP
 

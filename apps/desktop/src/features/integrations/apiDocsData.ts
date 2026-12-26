@@ -335,7 +335,7 @@ export const API_GROUPS: ApiGroupDoc[] = [
         descVi: "Trả về toàn bộ giọng clone lẫn giọng mẫu có sẵn của các TTS model đang cài đặt.",
         openaiSupported: true,
         params: [
-          { name: "model", type: "string", descEn: "Optional model UUID or HF repo filter", descVi: "Tùy chọn lọc theo UUID hoặc HF repo" },
+          { name: "model", type: "string", descEn: "Optional model UUID or HF repo filter; returns only the voices that model currently offers", descVi: "Tùy chọn lọc theo UUID hoặc HF repo; chỉ trả về các giọng model đang có" },
         ],
       },
       {

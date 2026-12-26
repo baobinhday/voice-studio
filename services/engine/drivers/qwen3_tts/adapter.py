@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Curated Qwen3-TTS driver adapter (isolated uv venv)."""
 
 from __future__ import annotations
@@ -221,10 +222,9 @@ class Adapter(BaseTTSAdapter):
                             continue
                         meta = _CUSTOM_VOICE_BY_LOW.get(sid.lower())
                         if meta is not None:
-                            entry = dict(meta)
-                            entry["id"] = sid
-                            entry["is_default"] = idx == 0 or sid.lower() == "vivian"
-                            voices.append(entry)
+                            # Keep the preset id: the model reports its speakers in lowercase, and
+                            # a second spelling would be saved as a second voice.
+                            voices.append(dict(meta))
                         else:
                             voices.append(
                                 {

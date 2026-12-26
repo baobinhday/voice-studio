@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU16;
 
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use studio_engine::build_router;
 use studio_engine::config::Settings;
-use studio_engine::db::Database;
+use studio_engine::db::{Database, NewVoiceProfile};
 use studio_engine::events::EventBus;
 use studio_engine::hardware::detect_hardware;
 use studio_engine::hf::catalog::find_catalog_entry;
@@ -661,4 +662,169 @@ async fn qwen3_custom_voices_and_new_catalog_entries() {
         let (rec, _) = select_driver(repo, &[], &[], &json!({}), &state.hardware);
         assert_eq!(rec, driver);
     }
+}
+
+async fn get_voices(app: &axum::Router, uri: &str) -> Vec<Value> {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    read_json(resp).await["voices"].as_array().unwrap().clone()
+}
+
+fn sorted_field(voices: &[Value], key: &str) -> Vec<String> {
+    let mut out: Vec<String> = voices
+        .iter()
+        .map(|v| v[key].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn openai_voices_for_a_model_match_its_current_presets() {
+    let (tmp, state) = make_test_state().await;
+    let workers_dir = tmp.path().join("workers");
+    fs::create_dir_all(&workers_dir).unwrap();
+    let exe = format!("vs-worker-vieneu{}", std::env::consts::EXE_SUFFIX);
+    fs::write(workers_dir.join(exe), b"").unwrap();
+    let envs_dir = {
+        let mut cfg = state.settings.write().await;
+        cfg.native_workers_dir = Some(workers_dir);
+        cfg.drivers_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/engine/drivers");
+        cfg.envs_dir()
+    };
+
+    let model_dir = tmp.path().join("models/q8");
+    fs::create_dir_all(model_dir.join("gguf/voices")).unwrap();
+    fs::write(
+        model_dir.join("gguf/vieneu-v3-turbo-q8_0.gguf"),
+        b"GGUF\x03\x00\x00\x00general.architecture\x00audiocpp",
+    )
+    .unwrap();
+    fs::write(model_dir.join("speaker_encoder.onnx"), b"onnx").unwrap();
+    fs::write(
+        model_dir.join("gguf/voices/manifest.json"),
+        json!({
+            "default": "ngoc_linh",
+            "voices": [
+                { "id": "ngoc_linh", "name": "Ngọc Linh" },
+                { "id": "mai_anh", "name": "Mai Anh" },
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The Python SDK, installed for another VieNeu model, names the same voices differently.
+    let sdk_assets = envs_dir.join("vieneu-tts/lib/python3.12/site-packages/vieneu/assets");
+    fs::create_dir_all(&sdk_assets).unwrap();
+    fs::write(
+        sdk_assets.join("voices_v3_turbo.json"),
+        json!({ "presets": { "Ngọc Linh": {}, "Hải Đăng": {} } }).to_string(),
+    )
+    .unwrap();
+
+    let repo = "pnnbao-ump/VieNeu-TTS-v3-Turbo-q8-gguf";
+    let model = state
+        .db
+        .insert_model(
+            repo,
+            "main",
+            "tts",
+            "vieneu-tts",
+            &model_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    // A row left by an earlier version that listed the SDK voices.
+    let stale = state
+        .db
+        .create_voice_profile(NewVoiceProfile {
+            voice_type: "preset",
+            source_model_id: Some(&model.id),
+            preset_voice_id: Some("Ngọc Linh"),
+            name: "Ngọc Linh",
+            language: "vi",
+            description: "",
+            default_model_id: Some(&model.id),
+            design_prompt: None,
+            tags_json: "[]",
+            gender: "",
+            age: "",
+            accent: "",
+            style: "",
+            favorite: false,
+            is_default: false,
+        })
+        .await
+        .unwrap();
+
+    let app = build_router(state.clone());
+    let native = get_voices(&app, &format!("/api/v1/models/{}/voices", model.id)).await;
+    assert_eq!(sorted_field(&native, "id"), ["mai_anh", "ngoc_linh"]);
+
+    for model_ref in [model.id.as_str(), repo] {
+        let listed = get_voices(&app, &format!("/v1/audio/voices?model={model_ref}")).await;
+        assert_eq!(sorted_field(&listed, "id"), sorted_field(&native, "profile_id"));
+    }
+
+    // The stale row is hidden, not deleted, so a client that saved its id keeps working.
+    assert!(state.db.get_voice_profile(&stale.id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn native_vieneu_gguf_lists_only_its_own_voices() {
+    let (tmp, state) = make_test_state().await;
+    let workers_dir = tmp.path().join("workers");
+    fs::create_dir_all(&workers_dir).unwrap();
+    let exe = format!("vs-worker-gguf{}", std::env::consts::EXE_SUFFIX);
+    fs::write(workers_dir.join(exe), b"").unwrap();
+    let mut cfg = state.settings.read().await.clone();
+    cfg.native_workers_dir = Some(workers_dir);
+    cfg.drivers_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/engine/drivers");
+
+    let model_dir = tmp.path().join("models/v2");
+    fs::create_dir_all(&model_dir).unwrap();
+    fs::write(model_dir.join("model-q4.gguf"), b"GGUF\x03\x00\x00\x00").unwrap();
+    fs::write(
+        model_dir.join("voices.json"),
+        json!({ "default_voice": "Tuyen", "presets": { "Tuyen": {} } }).to_string(),
+    )
+    .unwrap();
+    let sdk_assets = cfg
+        .envs_dir()
+        .join("vieneu-tts/lib/python3.12/site-packages/vieneu/assets");
+    fs::create_dir_all(&sdk_assets).unwrap();
+    fs::write(
+        sdk_assets.join("voices.json"),
+        json!({ "presets": { "Tuyen": {}, "Doan": {} } }).to_string(),
+    )
+    .unwrap();
+
+    let model = state
+        .db
+        .insert_model(
+            "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+            "main",
+            "tts",
+            "vieneu-tts",
+            &model_dir.to_string_lossy(),
+            1024,
+            "ready",
+        )
+        .await
+        .unwrap();
+    let (_, voices) = discover_model_voices(&model, &cfg, None).await;
+    let ids: Vec<&str> = voices.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["Tuyen"]);
 }

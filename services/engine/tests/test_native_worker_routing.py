@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Tests for Phase 1 hybrid native worker routing, runtimes, notifications, and pinned ModelPool."""
 
 from __future__ import annotations
@@ -680,3 +681,101 @@ def test_tier2_adapters_use_low_cpu_mem_usage_and_dtype(monkeypatch: pytest.Monk
         ("qwen", {"device_map": "mps", "torch_dtype": "bf16", "low_cpu_mem_usage": True}),
         ("omni", {"device_map": "mps", "dtype": "fp16", "low_cpu_mem_usage": True, "load_asr": False}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_openai_voices_for_a_model_match_its_current_presets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from httpx import ASGITransport, AsyncClient
+
+    from app.db.models import ModelRecord, VoiceProfile
+    from app.main import create_app
+
+    monkeypatch.setenv("VOICE_STUDIO_NATIVE_WORKERS_DIR", str(tmp_path / "empty_native"))
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    cfg.ensure_dirs()
+    bin_name = "vs-worker-onnx.exe" if sys.platform == "win32" else "vs-worker-onnx"
+    _write_executable(cfg.runtimes_dir / "bin" / bin_name, FAKE_NATIVE_WORKER)
+
+    model_dir = tmp_path / "v3_turbo"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "onnx" / "vieneu_prefill.onnx").write_bytes(b"onnx")
+    (model_dir / "gguf" / "voices").mkdir(parents=True)
+    manifest = {
+        "default": "ngoc_linh",
+        "voices": [{"id": "ngoc_linh", "name": "Ngọc Linh"}, {"id": "mai_anh", "name": "Mai Anh"}],
+    }
+    (model_dir / "gguf" / "voices" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # The Python SDK, installed for another VieNeu model, names the same voices differently.
+    sdk_assets = cfg.envs_dir / "vieneu-tts/lib/python3.12/site-packages/vieneu/assets"
+    sdk_assets.mkdir(parents=True)
+    (sdk_assets / "voices_v3_turbo.json").write_text(
+        json.dumps({"presets": {"Ngọc Linh": {}, "Hải Đăng": {}}}), encoding="utf-8"
+    )
+
+    repo = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        async with app.state.db.session_factory() as session:
+            session.add(
+                ModelRecord(
+                    id="m_turbo",
+                    hf_repo_id=repo,
+                    revision_sha="main",
+                    task_type="tts",
+                    driver_id="vieneu-tts",
+                    local_path=str(model_dir),
+                    size_bytes=1024,
+                    trust_remote_code_approved=False,
+                    status="ready",
+                )
+            )
+            # A row left by an earlier version that listed the SDK voices.
+            stale = VoiceProfile(
+                voice_type="preset",
+                source_model_id="m_turbo",
+                preset_voice_id="Ngọc Linh",
+                name="Ngọc Linh",
+                language="vi",
+                default_model_id="m_turbo",
+                tags_json="[]",
+            )
+            session.add(stale)
+            await session.commit()
+            stale_id = stale.id
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            native = (await client.get("/api/v1/models/m_turbo/voices")).json()["voices"]
+            assert {v["id"] for v in native} == {"ngoc_linh", "mai_anh"}
+            for ref in ("m_turbo", repo):
+                listed = (await client.get("/v1/audio/voices", params={"model": ref})).json()["voices"]
+                assert len(listed) == 2
+                assert {v["id"] for v in listed} == {v["profile_id"] for v in native}
+
+        # The stale row is hidden, not deleted, so a client that saved its id keeps working.
+        async with app.state.db.session_factory() as session:
+            assert await session.get(VoiceProfile, stale_id) is not None
+
+
+def test_qwen3_worker_voices_keep_the_preset_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "drivers" / "qwen3_tts" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("test_qwen3_adapter", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
+    spec.loader.exec_module(mod)
+
+    adapter = mod.Adapter()
+    adapter._variant = "customvoice"
+    # The real library returns lowercase names, sorted.
+    adapter._model = SimpleNamespace(get_supported_speakers=lambda: ["aiden", "uncle_fu", "vivian"])
+
+    voices = adapter.list_voices()
+    assert [v["id"] for v in voices] == ["Aiden", "Uncle_Fu", "Vivian"]
+    assert [v["id"] for v in voices if v["is_default"]] == ["Vivian"]

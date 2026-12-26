@@ -1,6 +1,7 @@
 // Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! OpenAI-compatible audio endpoints (`/v1/models`, `/v1/audio/voices`, `/v1/audio/speech`, `/v1/audio/transcriptions`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::inference::{SttPipelineRequest, TtsPipelineRequest, run_stt_pipeline,
 use crate::media::{
     TranscriptSegment, convert_wav_to_format, format_segments_as_srt, format_segments_as_vtt,
 };
+use crate::model_voices::sync_model_preset_voices;
 use crate::pcm_stream::streaming_wav_header;
 use crate::routes::voices::{
     collect_loaded_model_ids, serialize_voice_enriched, sync_all_tts_presets_if_needed,
@@ -118,28 +120,39 @@ async fn list_voices(
     let cfg = state.settings.read().await.clone();
     sync_all_tts_presets_if_needed(&state, &cfg, Some(query.voice_type.as_str())).await?;
 
-    let model_id_filter = if let Some(ref model_ref) = query.model {
-        let trimmed = model_ref.trim();
-        if trimmed.is_empty() {
-            None
-        } else if let Some(m) = state.db.get_model(trimmed).await? {
-            Some(m.id)
-        } else if let Some(m) = state.db.get_model_by_repo(trimmed).await? {
-            Some(m.id)
-        } else {
-            Some(trimmed.to_string())
+    let model_ref = query.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let model = match model_ref {
+        Some(r) => match state.db.get_model(r).await? {
+            Some(m) => Some(m),
+            None => state.db.get_model_by_repo(r).await?,
+        },
+        None => None,
+    };
+    let model_id_filter = model
+        .as_ref()
+        .map(|m| m.id.clone())
+        .or_else(|| model_ref.map(str::to_string));
+
+    // Same list as `/api/v1/models/{id}/voices`: saved presets the model no longer offers are left out.
+    let current_presets: Option<HashSet<String>> = match &model {
+        Some(m) if m.task_type == "tts" && query.voice_type != "cloned" => {
+            let (_, synced) =
+                sync_model_preset_voices(&state.db, m, &cfg, Some(&state.pool)).await?;
+            Some(synced.into_iter().map(|row| row.id).collect())
         }
-    } else {
-        None
+        _ => None,
     };
 
     let models = state.db.list_models().await?;
     let registry = load_driver_registry(&cfg);
     let loaded_ids = collect_loaded_model_ids(&state).await;
-    let rows = state
+    let mut rows = state
         .db
         .list_voice_profiles(Some(&query.voice_type), model_id_filter.as_deref())
         .await?;
+    if let Some(current) = &current_presets {
+        rows.retain(|row| row.voice_type != "preset" || current.contains(&row.id));
+    }
     let mut items = Vec::with_capacity(rows.len());
     for p in rows {
         items.push(
