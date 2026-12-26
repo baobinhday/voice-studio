@@ -393,7 +393,7 @@ function VoiceCard({
   ].flatMap((key) => (key ? [t(key)] : []));
 
   return (
-    <div className="flex flex-col justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 p-4">
+    <div className="flex flex-col gap-3 rounded-xl border border-separator bg-surface-secondary/20 p-3 sm:p-4">
       <div className="flex items-start gap-3">
         <VoiceAvatar
           name={option.displayName}
@@ -413,19 +413,6 @@ function VoiceCard({
           </div>
           <p className="text-xs text-muted">{[option.language, ...attributes].join(" · ")}</p>
           {option.description && <p className="text-xs text-muted">{option.description}</p>}
-          <div className="space-y-0.5">
-            <CopyableId label={t("modelDetailVoiceId")} value={option.rawId} />
-            {isPreset && (
-              <CopyableId
-                label={t("modelDetailApiId")}
-                value={`preset:${model.hf_repo_id}:${option.rawId}`}
-              />
-            )}
-            {profileId && <CopyableId label={t("modelDetailProfileId")} value={profileId} />}
-          </div>
-          {!hasSample && (
-            <p className="text-xs text-warning">{t("modelDetailNeedsSample")}</p>
-          )}
         </div>
         <Button
           isIconOnly
@@ -453,7 +440,19 @@ function VoiceCard({
           )}
         </Button>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Below the avatar row, so long IDs get the full card width on phones. */}
+      <div className="space-y-0.5 sm:pl-13">
+        <CopyableId label={t("modelDetailVoiceId")} value={option.rawId} />
+        {isPreset && (
+          <CopyableId
+            label={t("modelDetailApiId")}
+            value={`preset:${model.hf_repo_id}:${option.rawId}`}
+          />
+        )}
+        {profileId && <CopyableId label={t("modelDetailProfileId")} value={profileId} />}
+        {!hasSample && <p className="text-xs text-warning">{t("modelDetailNeedsSample")}</p>}
+      </div>
+      <div className="mt-auto flex flex-wrap items-center gap-2">
         {!isChosen && (
           <Button
             size="sm"

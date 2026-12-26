@@ -1599,7 +1599,7 @@ export function ModelHubPage() {
     const hasUpdate = Boolean(updateInfo?.has_update);
     const isUpdatingRepo = Boolean(findDownloadState(m.hf_repo_id, catalogMatch?.aliases));
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {hasUpdate && updateInfo && !isUpdatingRepo && (
           <Button
             size="sm"
@@ -2498,9 +2498,9 @@ export function ModelHubPage() {
                   return (
                     <div
                       key={m.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 px-4 py-3 transition-[border-color,background-color] hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator bg-surface-secondary/20 px-3 py-3 transition-[border-color,background-color] sm:px-4 hover:border-accent/55 hover:bg-surface-secondary/45 focus-within:border-accent/65"
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="min-w-0 flex-1 basis-64 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           {HAS_MODEL_DETAILS ? (
                             <button
@@ -2549,7 +2549,7 @@ export function ModelHubPage() {
                             githubUrl={catalogMatch?.github_url}
                           />
                         </div>
-                        <div className="truncate text-[11px] text-muted tabular-nums">
+                        <div className="text-[11px] wrap-anywhere text-muted tabular-nums">
                           {t(taskLabelKey(m.task_type))} · {m.driver_id} ·{" "}
                           {formatBytes(m.size_bytes)} ·{" "}
                           <span className="font-mono">{m.hf_repo_id}</span>
