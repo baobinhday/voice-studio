@@ -1,10 +1,10 @@
 // Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toast } from "@heroui/react";
 
 import { AppShell } from "./app/AppShell";
-import { useNavStore } from "./app/nav";
+import { type NavTab, useNavStore } from "./app/nav";
 import { useThemeSync } from "./app/theme";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { installGlobalErrorReporting } from "./lib/bugReport";
@@ -23,21 +23,63 @@ import { TimelinePage } from "./features/timeline/TimelinePage";
 import { VoicesPage } from "./features/voices/VoicesPage";
 
 const queryClient = new QueryClient();
+const KEEP_ALIVE_TABS = new Set<NavTab>(["stt", "dubbing", "dialogue", "audiobook"]);
 
 function WorkspaceContent() {
   const activeTab = useNavStore((s) => s.activeTab);
+  const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() =>
+    KEEP_ALIVE_TABS.has(activeTab) ? new Set([activeTab]) : new Set(),
+  );
+
+  useEffect(() => {
+    if (!KEEP_ALIVE_TABS.has(activeTab)) return;
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
 
   return (
     <AppShell>
       {activeTab === "studio" && <StudioPage />}
-      {activeTab === "stt" && (
-        <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      {visitedTabs.has("stt") && (
+        <div
+          className={
+            activeTab === "stt" ? "min-h-0 flex-1 overflow-y-auto p-6" : "hidden"
+          }
+        >
           <SpeechToTextPage />
         </div>
       )}
-      {activeTab === "dubbing" && <DubbingPage />}
-      {activeTab === "dialogue" && <DialoguePage />}
-      {activeTab === "audiobook" && <AudiobookPage />}
+      {visitedTabs.has("dubbing") && (
+        <div
+          className={
+            activeTab === "dubbing" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+          }
+        >
+          <DubbingPage />
+        </div>
+      )}
+      {visitedTabs.has("dialogue") && (
+        <div
+          className={
+            activeTab === "dialogue" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+          }
+        >
+          <DialoguePage />
+        </div>
+      )}
+      {visitedTabs.has("audiobook") && (
+        <div
+          className={
+            activeTab === "audiobook" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+          }
+        >
+          <AudiobookPage />
+        </div>
+      )}
       {activeTab === "music" && <MusicPage />}
       {activeTab === "voices" && (
         <div className="min-h-0 flex-1 overflow-y-auto p-6">

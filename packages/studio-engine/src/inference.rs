@@ -1,6 +1,7 @@
 // Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Shared TTS & STT inference pipelines reused by Native, OpenAI, and Voices endpoints.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,9 +19,10 @@ use crate::db::{ModelRow, VoiceProfileRow, VoiceSampleRow};
 use crate::error::AppError;
 use crate::events::EventBus;
 use crate::media::{
-    TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav, is_libra_tts_model,
-    is_omnivoice_model, prepare_speech_segments_with_limits, read_wav_data, resolve_model_chunk_limits,
-    resolve_model_native_inline_tags, stitch_wav_files, supports_delivery_instruct, wav_meta,
+    ChunkLimits, TranscriptSegment, delivery_tag_to_instruction, extract_stt_wav,
+    is_libra_tts_model, is_omnivoice_model, prepare_speech_segments_with_limits, read_wav_data,
+    resolve_model_chunk_limits, resolve_model_native_inline_tags, stitch_wav_files,
+    supports_delivery_instruct, wav_meta,
 };
 use crate::media_production::{VoiceToneDsp, apply_voice_tone_dsp};
 use crate::pcm_stream::{PcmChunk, PcmStreamer};
@@ -1022,6 +1024,7 @@ pub async fn synthesize_to_wav_unlocked(
         .filter(|_| effective_dsp.is_neutral())
         .map(|tx| Arc::new(Mutex::new(PcmStreamer::new(tx.clone()))));
 
+    let single_direct = total == 1 && segments[0].pause_after_sec == 0.0;
     let exec_res: Result<(u32, f64), AppError> = async {
         for (idx, seg) in segments.iter().enumerate() {
             if !job_id.is_empty() && state.queue.is_cancelled(&job_id).await {
@@ -1032,11 +1035,15 @@ pub async fn synthesize_to_wav_unlocked(
                 state.queue.cancel(&job_id).await;
                 return Err(AppError::ClientClosed("TTS stream closed by client".into()));
             }
-            let chunk_path = outputs_dir.join(format!(
-                ".chunk_{}_{}.wav",
-                &Uuid::new_v4().simple().to_string()[..10],
-                idx
-            ));
+            let chunk_path = if single_direct {
+                params.output_path.clone()
+            } else {
+                outputs_dir.join(format!(
+                    ".chunk_{}_{}.wav",
+                    &Uuid::new_v4().simple().to_string()[..10],
+                    idx
+                ))
+            };
             let cb = if params.report_progress && !job_id.is_empty() {
                 let mut meta = Map::new();
                 meta.insert("recycling".to_string(), json!(false));
@@ -1182,7 +1189,11 @@ pub async fn synthesize_to_wav_unlocked(
         if let Some(ref streamer) = live {
             lock_streamer(streamer).finish();
         }
-        stitch_wav_files(&chunk_files, &params.output_path)
+        if single_direct {
+            wav_meta(&params.output_path)
+        } else {
+            stitch_wav_files(&chunk_files, &params.output_path)
+        }
     }
     .await;
 
@@ -1199,8 +1210,10 @@ pub async fn synthesize_to_wav_unlocked(
     if let Some(ref anchor_path) = ephemeral_anchor_path {
         let _ = fs::remove_file(anchor_path);
     }
-    for (path, _) in &chunk_files {
-        let _ = fs::remove_file(path);
+    if !single_direct {
+        for (path, _) in &chunk_files {
+            let _ = fs::remove_file(path);
+        }
     }
     let (sample_rate, duration_sec) = match exec_res {
         Ok(meta) => meta,
@@ -1257,6 +1270,364 @@ pub async fn synthesize_to_wav_unlocked(
         chunks_count: total,
         output_path: params.output_path,
     })
+}
+
+/// Pre-resolved TTS model, driver, voice profile, and DSP config reused across thousands of cues.
+#[derive(Debug, Clone)]
+pub struct PreparedTtsTarget {
+    pub model: ModelRow,
+    pub driver: DriverSpec,
+    pub voice_profile: Option<VoiceProfileRow>,
+    pub voice_sample: Option<VoiceSampleRow>,
+    pub preset_id: Option<String>,
+    pub effective_dsp: VoiceToneDsp,
+    pub native_inline_tags: Vec<String>,
+    pub chunk_limits: ChunkLimits,
+    pub can_auto_anchor: bool,
+    pub has_explicit_voice: bool,
+    pub is_omnivoice: bool,
+    pub is_libra: bool,
+    pub is_qwen3: bool,
+    pub can_instruct: bool,
+}
+
+/// Resolve model, driver (from a preloaded `registry`), voice reference, and tone DSP once.
+pub async fn prepare_tts_target(
+    state: &AppState,
+    registry: &HashMap<String, DriverSpec>,
+    model_id_or_repo: Option<&str>,
+    voice_id_or_name: Option<&str>,
+) -> Result<PreparedTtsTarget, AppError> {
+    let (mut voice_profile, mut voice_sample, mut preset_id, preset_model_id) =
+        resolve_voice_reference(state, voice_id_or_name).await?;
+    let effective_model_ref = preset_model_id.as_deref().or(model_id_or_repo);
+    let model = resolve_model(state, effective_model_ref, "tts").await?;
+    if voice_profile.is_none()
+        && preset_id.is_none()
+        && let Some((profile, sample, preset)) =
+            resolve_model_default_voice(state, &model, false).await?
+    {
+        voice_profile = profile;
+        voice_sample = sample;
+        preset_id = preset;
+    }
+    let driver = registry
+        .get(&model.driver_id)
+        .cloned()
+        .ok_or_else(|| AppError::NotFound(format!("Driver '{}' not found", model.driver_id)))?;
+
+    let effective_dsp = if let Some(ref vp) = voice_profile {
+        VoiceToneDsp {
+            pitch_semitones: vp.pitch_semitones,
+            warmth_db: vp.warmth_db,
+            brightness_db: vp.brightness_db,
+        }
+    } else if let Some(ref pid) = preset_id {
+        if let Some(pv) = state
+            .db
+            .get_preset_voice_profile(&model.id, pid)
+            .await
+            .ok()
+            .flatten()
+        {
+            VoiceToneDsp {
+                pitch_semitones: pv.pitch_semitones,
+                warmth_db: pv.warmth_db,
+                brightness_db: pv.brightness_db,
+            }
+        } else {
+            VoiceToneDsp::default()
+        }
+    } else {
+        VoiceToneDsp::default()
+    }
+    .clamped();
+
+    let has_explicit_voice = voice_sample.is_some() || preset_id.is_some();
+    let can_auto_anchor = driver.manifest.capabilities.voice_cloning
+        && !AUTO_ANCHOR_EXCLUDED_DRIVERS.contains(&driver.manifest.id.as_str());
+    let native_inline_tags = resolve_model_native_inline_tags(
+        &model.hf_repo_id,
+        &model.driver_id,
+        &driver.manifest.capabilities.emotions,
+    );
+    let chunk_limits = resolve_model_chunk_limits(&model.hf_repo_id, &model.driver_id);
+
+    Ok(PreparedTtsTarget {
+        is_omnivoice: is_omnivoice_model(&model.hf_repo_id, &model.driver_id),
+        is_libra: is_libra_tts_model(&model.hf_repo_id, &model.driver_id),
+        is_qwen3: model.driver_id.eq_ignore_ascii_case("qwen3-tts")
+            || model.hf_repo_id.to_ascii_lowercase().contains("qwen3-tts"),
+        can_instruct: supports_delivery_instruct(&model.hf_repo_id, &model.driver_id),
+        model,
+        driver,
+        voice_profile,
+        voice_sample,
+        preset_id,
+        effective_dsp,
+        native_inline_tags,
+        chunk_limits,
+        can_auto_anchor,
+        has_explicit_voice,
+    })
+}
+
+/// Spawn a standalone extra TTS worker outside [`ModelPool`] with capped thread counts.
+///
+/// The caller owns the returned worker and MUST call `worker.terminate().await` when done.
+pub async fn spawn_ephemeral_tts_worker(
+    state: &AppState,
+    model: &ModelRow,
+    driver: &DriverSpec,
+    intra_threads: usize,
+) -> Result<Arc<WorkerProcess>, AppError> {
+    let cfg = state.settings.read().await.clone();
+    let model_dir_path = Path::new(&model.local_path);
+    let local_fmt = detect_local_model_format(model_dir_path);
+    let python_compatible = can_python_adapter_load_format(&driver.manifest.id, local_fmt)
+        && !is_vieneu_v3_q8_dir(model_dir_path);
+    let native_bin = resolve_native_binary_for_driver(driver, Some(model_dir_path), &cfg);
+    let load_config = json!({
+        "task_type": "tts",
+        "hf_repo_id": model.hf_repo_id,
+        "trust_remote_code": model.trust_remote_code_approved,
+    });
+    let device = state.hardware.preferred_device.clone();
+
+    let mut env = build_sanitized_env(&cfg);
+    let threads_str = intra_threads.max(1).to_string();
+    env.insert("VOICE_STUDIO_INTRA_THREADS".to_string(), threads_str.clone());
+    env.insert("OMP_NUM_THREADS".to_string(), threads_str.clone());
+    env.insert("ORT_NUM_THREADS".to_string(), threads_str.clone());
+    // The VieNeu q8 worker takes its thread count from here.
+    env.insert("RAYON_NUM_THREADS".to_string(), threads_str);
+
+    let worker = if let Some(bin) = native_bin {
+        Arc::new(WorkerProcess::native(bin, env))
+    } else if python_compatible && let Some(adapter_path) = driver.adapter_path.clone() {
+        if !state
+            .provisioner
+            .is_env_ready(driver, &state.hardware, None, &cfg)
+        {
+            return Err(AppError::BadRequest(
+                "Driver Python environment not ready for parallel helper worker".into(),
+            ));
+        }
+        let python_exe = state
+            .provisioner
+            .ensure_env(driver, &state.hardware, None, &cfg)
+            .await?;
+        Arc::new(WorkerProcess::python(python_exe, adapter_path, env))
+    } else {
+        return Err(AppError::Internal(
+            "No compatible runtime available for ephemeral TTS worker".into(),
+        ));
+    };
+
+    worker.start().await?;
+    if let Err(err) = worker
+        .call(
+            "load",
+            json!({
+                "model_dir": model.local_path,
+                "device": device,
+                "config": load_config,
+            }),
+            Duration::from_secs(180),
+            None,
+        )
+        .await
+    {
+        worker.terminate().await;
+        return Err(err);
+    }
+    Ok(worker)
+}
+
+/// Synthesize text directly through a pre-resolved [`PreparedTtsTarget`] and warm [`WorkerProcess`].
+///
+/// Zero SQLite queries and zero `manifest.yaml` scans per cue.
+#[allow(clippy::too_many_arguments)]
+pub async fn synthesize_prepared_to_wav(
+    target: &PreparedTtsTarget,
+    worker: &Arc<WorkerProcess>,
+    text: &str,
+    speed: f32,
+    language: Option<&str>,
+    output_path: &Path,
+    outputs_dir: &Path,
+    voice_anchor_path: Option<&Path>,
+) -> Result<(u32, f64), AppError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest("text cannot be empty".into()));
+    }
+    let segments = prepare_speech_segments_with_limits(
+        trimmed,
+        &target.native_inline_tags,
+        target.chunk_limits,
+        0.0,
+        0.0,
+    );
+    if segments.is_empty() {
+        return Err(AppError::BadRequest(
+            "Input text produced no speakable segments".into(),
+        ));
+    }
+
+    let mut base_extra = Map::new();
+    if let Some(ref pid) = target.preset_id {
+        base_extra.insert("preset_voice_id".to_string(), json!(pid));
+    }
+    if target.voice_sample.is_none()
+        && let Some(ref vp) = target.voice_profile
+        && let Some(ref dp) = vp.design_prompt
+        && !dp.trim().is_empty()
+    {
+        base_extra.insert("voice_design_prompt".to_string(), json!(dp));
+    }
+    let base_design_prompt = base_extra
+        .get("voice_design_prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let ref_audio_path = target
+        .voice_sample
+        .as_ref()
+        .map(|s| s.audio_path.clone())
+        .or_else(|| {
+            voice_anchor_path
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().to_string())
+        });
+    let ref_text = target.voice_sample.as_ref().map(|s| s.transcript.clone());
+    let speed = speed.clamp(0.5, 2.0);
+    let lang = language.filter(|l| !l.trim().is_empty() && !l.eq_ignore_ascii_case("auto"));
+
+    let total = segments.len();
+    let single_direct = total == 1 && segments[0].pause_after_sec == 0.0;
+    let mut chunk_files: Vec<(PathBuf, f64)> = Vec::with_capacity(total);
+
+    let exec_res: Result<(u32, f64), AppError> = async {
+        for (idx, seg) in segments.iter().enumerate() {
+            let chunk_path = if single_direct {
+                output_path.to_path_buf()
+            } else {
+                outputs_dir.join(format!(
+                    ".chunk_{}_{}.wav",
+                    &Uuid::new_v4().simple().to_string()[..10],
+                    idx
+                ))
+            };
+            let mut seg_extra = base_extra.clone();
+            if target.is_qwen3 && ref_audio_path.is_some() {
+                seg_extra.remove("voice_design_prompt");
+            } else if target.can_instruct {
+                if let Some(inst) = seg
+                    .delivery_tag
+                    .as_deref()
+                    .and_then(delivery_tag_to_instruction)
+                {
+                    let merged = match base_design_prompt.as_deref() {
+                        Some(up) => format!("{up} {inst}"),
+                        None => inst.to_string(),
+                    };
+                    seg_extra.insert("voice_design_prompt".to_string(), json!(merged));
+                }
+            } else if target.is_omnivoice {
+                seg_extra.remove("emotion");
+                if seg.delivery_tag.as_deref() == Some("[whispering]") {
+                    let next_prompt = if ref_audio_path.is_none()
+                        && let Some(base) = base_design_prompt.as_deref()
+                    {
+                        if base.to_ascii_lowercase().contains("whisper") {
+                            base.to_string()
+                        } else {
+                            format!("{base}, whisper")
+                        }
+                    } else {
+                        "whisper".to_string()
+                    };
+                    seg_extra.insert("voice_design_prompt".to_string(), json!(next_prompt));
+                }
+            } else if target.is_libra
+                && let Some(tag) = seg.delivery_tag.as_deref()
+            {
+                seg_extra.insert("delivery_tag".to_string(), json!(tag));
+            }
+
+            let rpc_params = json!({
+                "text": seg.text,
+                "output_path": chunk_path.to_string_lossy(),
+                "voice_sample_path": ref_audio_path,
+                "reference_text": ref_text,
+                "language": lang,
+                "speed": speed,
+                "extra_params": seg_extra,
+            });
+            let synth_res = worker
+                .call("synthesize", rpc_params, Duration::from_secs(300), None)
+                .await?;
+            if !chunk_path.is_file() {
+                let reported = synth_res
+                    .get("audio_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<missing>");
+                return Err(AppError::Internal(format!(
+                    "worker ({}, {}) did not produce WAV '{}', reported '{reported}'",
+                    target.model.hf_repo_id,
+                    worker.runtime_kind(),
+                    chunk_path.display()
+                )));
+            }
+            chunk_files.push((chunk_path, seg.pause_after_sec));
+        }
+
+        if single_direct {
+            wav_meta(output_path)
+        } else {
+            stitch_wav_files(&chunk_files, output_path)
+        }
+    }
+    .await;
+
+    let first_chunk = chunk_files.first().map(|(p, _)| p.clone());
+    if exec_res.is_ok()
+        && target.voice_sample.is_none()
+        && let Some(anchor_dst) = voice_anchor_path
+        && !anchor_dst.is_file()
+        && let Some(src_chunk) = first_chunk
+    {
+        let _ = fs::copy(src_chunk, anchor_dst);
+    }
+
+    if !single_direct {
+        for (path, _) in &chunk_files {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    let (sr, dur) = match exec_res {
+        Ok(meta) => meta,
+        Err(err) => {
+            let _ = fs::remove_file(output_path);
+            return Err(err);
+        }
+    };
+
+    if !target.effective_dsp.is_neutral() {
+        match apply_voice_tone_dsp(output_path, target.effective_dsp).await {
+            Ok(meta) => Ok(meta),
+            Err(err) => {
+                warn!("Post-TTS voice tone DSP skipped due to error: {err}");
+                Ok((sr, dur))
+            }
+        }
+    } else {
+        Ok((sr, dur))
+    }
 }
 
 fn map_queue_err(err: String) -> AppError {

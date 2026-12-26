@@ -672,9 +672,34 @@ async fn hf_inspect(
         .flatten();
     let disk_space = disk_snap
         .map(|snap| assess_disk_space(&snap, estimated_disk_bytes, default_venv_bytes));
+    let token_configured = token
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"].iter().any(|k| {
+            std::env::var(k)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+        });
+    let gated_requirement = val
+        .get("gated_repo_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|gid| {
+            let alt = val
+                .get("recommended_ungated_repo_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            json!({
+                "gated_repo_id": gid,
+                "gated_repo_url": format!("https://huggingface.co/{gid}"),
+                "token_configured": token_configured,
+                "recommended_ungated_repo_id": alt,
+            })
+        });
     if let Some(obj) = val.as_object_mut() {
         obj.insert("driver_venv_bytes_map".to_string(), json!(driver_venv_bytes_map));
         obj.insert("disk_space".to_string(), json!(disk_space));
+        obj.insert("gated_requirement".to_string(), json!(gated_requirement));
     }
     Ok(Json(val))
 }

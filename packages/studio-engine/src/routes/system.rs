@@ -101,6 +101,7 @@ async fn system_status(State(state): State<Arc<AppState>>) -> Json<Value> {
             "data_dir": cfg.data_dir.to_string_lossy(),
             "lan_mode": state.security.lan_mode().await,
             "idle_unload_sec": cfg.idle_unload_sec,
+            "performance_mode": cfg.performance_mode.as_str(),
         },
     }))
 }
@@ -183,23 +184,31 @@ async fn storage_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
     let result = tokio::task::spawn_blocking(move || {
         let hf_home = dir_stats(&cfg.hf_home);
         let envs = dir_stats(&cfg.envs_dir());
+        let uv_cache = dir_stats(&cfg.uv_cache_dir());
+        let runtimes = dir_stats(&cfg.runtimes_dir());
         let outputs = dir_stats(&cfg.outputs_dir());
         let voices = dir_stats(&cfg.voices_dir());
         let data_dir = dir_stats(&cfg.data_dir);
         let disk = crate::hardware::disk_space_for_path(&cfg.hf_home);
+        let data_disk = crate::hardware::disk_space_for_path(&cfg.data_dir);
         let total_bytes = hf_home["bytes"].as_u64().unwrap_or(0)
             + envs["bytes"].as_u64().unwrap_or(0)
+            + uv_cache["bytes"].as_u64().unwrap_or(0)
+            + runtimes["bytes"].as_u64().unwrap_or(0)
             + outputs["bytes"].as_u64().unwrap_or(0)
             + voices["bytes"].as_u64().unwrap_or(0);
         json!({
             "hf_home": hf_home,
             "envs": envs,
+            "uv_cache": uv_cache,
+            "runtimes": runtimes,
             "outputs": outputs,
             "voices": voices,
             "data_dir": data_dir,
             "total_bytes": total_bytes,
             "ffmpeg_available": has_ffmpeg(),
             "disk": disk,
+            "data_disk": data_disk,
         })
     })
     .await
@@ -234,6 +243,16 @@ async fn clear_outputs(
                 deleted_files += 1;
                 freed_bytes += meta.len();
             }
+        }
+    }
+    let sessions_dir = outputs_dir.join(".dub_sessions");
+    if sessions_dir.is_dir() {
+        let stats = dir_stats(&sessions_dir);
+        let sess_bytes = stats["bytes"].as_u64().unwrap_or(0);
+        let sess_files = stats["files"].as_u64().unwrap_or(0);
+        if fs::remove_dir_all(&sessions_dir).is_ok() {
+            deleted_files += sess_files;
+            freed_bytes += sess_bytes;
         }
     }
     state.db.clear_generations().await?;

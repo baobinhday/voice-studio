@@ -254,6 +254,7 @@ class Adapter(BaseTTSAdapter):
         self._engine: Any = None
         self._preset_voices: list[dict[str, Any]] = []
         self._default_voice: str | None = None
+        self._synth_calls: int = 0
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         del device  # ZeroTTS runs ONNX Runtime internally on CPU/CUDA via package defaults.
@@ -367,7 +368,9 @@ class Adapter(BaseTTSAdapter):
         ):
             sr, duration = _read_wav_meta(out_path)
 
-        gc.collect()
+        self._synth_calls += 1
+        if self._synth_calls % 50 == 0:
+            gc.collect()
         return SynthesisResult(
             audio_path=req.output_path,
             sample_rate=sr,
@@ -378,4 +381,5 @@ class Adapter(BaseTTSAdapter):
         self._engine = None
         self._preset_voices = []
         self._default_voice = None
+        self._synth_calls = 0
         gc.collect()

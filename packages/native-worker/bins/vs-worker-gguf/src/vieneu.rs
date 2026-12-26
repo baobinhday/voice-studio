@@ -65,16 +65,28 @@ fn ensure_ort_env() -> Result<&'static Environment, WorkerError> {
     }
 }
 
+fn effective_worker_threads(default_threads: usize) -> usize {
+    let fallback = default_threads.clamp(1, 32);
+    if let Ok(raw) = std::env::var("VOICE_STUDIO_INTRA_THREADS")
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+        && parsed >= 1
+    {
+        return parsed.clamp(1, 32);
+    }
+    fallback
+}
+
 fn build_codec_session(
     env: &Environment,
     model_path: &Path,
     intra_threads: usize,
 ) -> Result<Session, WorkerError> {
+    let threads = effective_worker_threads(intra_threads);
     let mut builder = Session::builder(env)
         .map_err(|e| WorkerError::Runtime(format!("failed to create ort session builder: {e}")))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| WorkerError::Runtime(format!("failed to set ort optimization level: {e}")))?
-        .with_intra_threads(intra_threads)
+        .with_intra_threads(threads)
         .map_err(|e| WorkerError::Runtime(format!("failed to set ort intra threads: {e}")))?
         .with_inter_threads(1)
         .map_err(|e| WorkerError::Runtime(format!("failed to set ort inter threads: {e}")))?;
@@ -569,9 +581,10 @@ impl VieNeuEngine {
             return Ok(Vec::new());
         }
 
-        let n_threads = thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8) as i32)
+        let default_threads = thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 8))
             .unwrap_or(4);
+        let n_threads = effective_worker_threads(default_threads) as i32;
         let n_ctx = NonZeroU32::new(DEFAULT_N_CTX).unwrap_or(NonZeroU32::MIN);
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(Some(n_ctx))

@@ -31,6 +31,8 @@ export interface HardwareProfile {
   recommended_slot_mode: "dual" | "single";
 }
 
+export type PerformanceMode = "eco" | "balanced" | "max";
+
 export interface SystemStatus {
   status: string;
   hardware: HardwareProfile;
@@ -57,6 +59,7 @@ export interface SystemStatus {
     data_dir: string;
     lan_mode: boolean;
     idle_unload_sec: number;
+    performance_mode?: PerformanceMode;
   };
   pool: {
     slot_mode: "dual" | "single";
@@ -82,6 +85,7 @@ export interface SystemStatus {
     meta?: {
       repo_id?: string;
       repo_ids?: string[];
+      workers_used?: number;
     };
   }>;
 }
@@ -140,6 +144,9 @@ export interface CatalogModelItem {
   featured: boolean;
   native_supported?: boolean;
   native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  requires_hf_token?: boolean;
+  gated_repo_id?: string | null;
+  recommended_ungated_repo_id?: string | null;
   github_url?: string | null;
   compatibility: ModelCompatibility;
   installed: boolean;
@@ -236,6 +243,12 @@ export interface HFInspectResult {
   };
   compatibility?: ModelCompatibility;
   disk_space?: DiskSpaceAssessment | null;
+  gated_requirement?: {
+    gated_repo_id: string;
+    gated_repo_url: string;
+    token_configured: boolean;
+    recommended_ungated_repo_id?: string | null;
+  } | null;
   driver_venv_bytes_map?: Record<string, number>;
   tags: string[];
 }
@@ -926,6 +939,41 @@ export interface ProductionJobProgress {
   subChunk?: number;
   subTotal?: number;
   stage?: string;
+  outputStem?: string;
+  format?: string;
+  workersUsed?: number;
+}
+
+export interface EngineJobItem {
+  id: string;
+  job_type: string;
+  priority: number;
+  status: string;
+  progress: number;
+  error_message: string | null;
+  result?: Record<string, unknown>;
+  meta?: {
+    model_id?: string;
+    repo_id?: string;
+    chunk?: number;
+    total_chunks?: number;
+    sub_chunk?: number;
+    sub_total?: number;
+    processed_sec?: number;
+    total_sec?: number;
+    recycling?: boolean;
+    stage?: string;
+    output_stem?: string;
+    format?: string;
+    cues_count?: number;
+    workers_used?: number;
+  };
+  created_at: string;
+}
+
+export async function listEngineJobs(): Promise<EngineJobItem[]> {
+  const res = await apiFetch<{ jobs: EngineJobItem[] }>("/api/v1/jobs");
+  return res.jobs ?? [];
 }
 
 interface ProductionProgressState {
@@ -1004,6 +1052,33 @@ export interface DesktopPrefs {
   close_to_tray: boolean;
   start_minimized: boolean;
   launch_at_login: boolean;
+  custom_data_dir?: string | null;
+}
+
+export interface RelocateDataDirResult {
+  data_dir: string;
+  moved_bytes: number;
+  freed_bytes: number;
+  url: string;
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<string | null>("pick_folder");
+}
+
+export async function relocateDataDir(
+  newDataDir: string,
+  migrateData: boolean,
+): Promise<RelocateDataDirResult> {
+  const result = await tauriInvoke<RelocateDataDirResult>("relocate_data_dir", {
+    newDataDir,
+    migrateData,
+  });
+  if (result?.url) {
+    useEngineUrlStore.getState().setBaseUrl(result.url);
+  }
+  return result;
 }
 
 export async function getDesktopPrefs(): Promise<DesktopPrefs> {
@@ -1900,6 +1975,43 @@ export async function downloadEngineFile(url: string, filename?: string): Promis
   }
 }
 
+export interface DubbingPatchCueInput {
+  index: number;
+  text: string;
+  voice_id?: string | null;
+  model_id?: string | null;
+  speed?: number;
+}
+
+export interface DubbingPatchResponse {
+  session_id: string;
+  revision: number;
+  filename: string;
+  download_filename: string;
+  folder_name: string;
+  audio_url: string;
+  video_url?: string | null;
+  is_video: boolean;
+  duration_sec: number;
+  cues_count: number;
+  format: string;
+  timing_report: DubTimingReportItem[];
+  skipped_cues_count?: number;
+  failed_cues: Array<{ index: number; error: string }>;
+  patched_indices: number[];
+  still_failed_cues: Array<{ index: number; error: string }>;
+}
+
+export function patchDubbingCues(payload: {
+  session_id: string;
+  cues: DubbingPatchCueInput[];
+}): Promise<DubbingPatchResponse> {
+  return apiFetch<DubbingPatchResponse>("/api/v1/dubbing/srt/patch", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function bundleDubbingZip(payload: {
   files?: Array<{ output_filename: string; archive_name: string }>;
   packages?: Array<{ package_zip_filename: string; folder_name: string }>;
@@ -1950,6 +2062,52 @@ export function useEngineEvents() {
       .then((res) => {
         if (res.downloads?.length) {
           useDownloadStore.getState().hydrateDownloads(res.downloads);
+        }
+      })
+      .catch(() => {});
+
+    void listEngineJobs()
+      .then((jobs) => {
+        for (const job of jobs) {
+          if (job.status !== "running" && job.status !== "queued") continue;
+          if (job.job_type === "tts_generate") {
+            useTtsProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              stage: job.meta?.stage,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else if (job.job_type === "stt_transcribe") {
+            useSttProgressStore.getState().setActive({
+              jobId: job.id,
+              status: job.status,
+              progress: job.progress,
+              stage: job.meta?.stage,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              processedSec: job.meta?.processed_sec,
+              totalSec: job.meta?.total_sec,
+              recycling: Boolean(job.meta?.recycling),
+            });
+          } else if (PRODUCTION_JOB_TYPES.has(job.job_type as ProductionJobType)) {
+            useProductionProgressStore.getState().setJob({
+              jobId: job.id,
+              jobType: job.job_type as ProductionJobType,
+              status: job.status,
+              progress: job.progress,
+              chunk: job.meta?.chunk,
+              totalChunks: job.meta?.total_chunks,
+              subChunk: job.meta?.sub_chunk,
+              subTotal: job.meta?.sub_total,
+              stage: job.meta?.stage,
+              outputStem: job.meta?.output_stem,
+              format: job.meta?.format,
+              workersUsed: job.meta?.workers_used,
+            });
+          }
         }
       })
       .catch(() => {});
@@ -2014,6 +2172,9 @@ export function useEngineEvents() {
               total_sec?: number;
               recycling?: boolean;
               stage?: string;
+              output_stem?: string;
+              format?: string;
+              workers_used?: number;
             };
           };
         };
@@ -2145,9 +2306,21 @@ export function useEngineEvents() {
               subChunk: job.meta?.sub_chunk,
               subTotal: job.meta?.sub_total,
               stage: job.meta?.stage,
+              outputStem: job.meta?.output_stem,
+              format: job.meta?.format,
+              workersUsed: job.meta?.workers_used,
             });
           } else {
+            const wasTracked = Boolean(useProductionProgressStore.getState().active[prodType]);
             useProductionProgressStore.getState().clearJob(prodType);
+            queryClient.invalidateQueries({ queryKey: ["engine-jobs"] });
+            if (prodType === "srt_dubbing" && job.status === "completed" && wasTracked) {
+              if (!isLocalDubbingRunnerActive()) {
+                toast.success(translate("toastExportReady"), {
+                  description: job.meta?.output_stem || undefined,
+                });
+              }
+            }
           }
 
           if (MUSIC_JOB_TYPES.has(prodType)) {
@@ -2352,6 +2525,14 @@ export function useEngineEvents() {
       es.close();
     };
   }, [baseUrl, clearProgress, queryClient, setProgress]);
+}
+
+let _localDubbingRunnerActive = false;
+export function setLocalDubbingRunnerActive(active: boolean): void {
+  _localDubbingRunnerActive = active;
+}
+export function isLocalDubbingRunnerActive(): boolean {
+  return _localDubbingRunnerActive;
 }
 
 export function formatBytes(bytes: number): string {

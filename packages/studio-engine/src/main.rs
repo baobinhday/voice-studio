@@ -9,8 +9,10 @@ use std::sync::atomic::AtomicU16;
 use std::time::Duration;
 
 use studio_engine::build_router;
-use studio_engine::config::{Settings, expand_tilde, write_network_config, write_runtime_file};
-use studio_engine::db::Database;
+use studio_engine::config::{
+    PerformanceMode, Settings, normalize_user_path, write_network_config, write_runtime_file,
+};
+use studio_engine::db::{Database, PathRewriteScope};
 use studio_engine::events::EventBus;
 use studio_engine::hardware::{detect_hardware, pid_exists};
 use studio_engine::hf::downloader::{
@@ -68,6 +70,34 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let db = Database::connect(&cfg.db_path()).await?;
     db.init_schema().await?;
 
+    let marker_path = cfg.data_dir.join(".migrated-from.json");
+    if marker_path.is_file() {
+        match std::fs::read_to_string(&marker_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|val| val.get("old_data_dir").and_then(|v| v.as_str()).map(str::to_string))
+        {
+            Some(old_data_dir) if !old_data_dir.trim().is_empty() => {
+                match db
+                    .rewrite_path_prefixes(
+                        std::path::Path::new(&old_data_dir),
+                        &cfg.data_dir,
+                        PathRewriteScope::DataDir,
+                    )
+                    .await
+                {
+                    Ok(count) => info!(
+                        "Rewrote {count} DB paths from {old_data_dir} to {}",
+                        cfg.data_dir.display()
+                    ),
+                    Err(err) => warn!("Failed to rewrite migrated DB paths: {err}"),
+                }
+            }
+            _ => {}
+        }
+        let _ = std::fs::remove_file(&marker_path);
+    }
+
     let mut active_hashes = HashSet::new();
     if let Some(ref hash) = cfg.api_key_hash {
         active_hashes.insert(hash.clone());
@@ -84,9 +114,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg.server_mode
         && let Some(hf_home) = saved.get("hf_home").and_then(|v| v.as_str())
     {
-        let expanded = expand_tilde(hf_home);
-        if std::fs::create_dir_all(&expanded).is_ok() {
-            cfg.hf_home = expanded;
+        let normalized = normalize_user_path(hf_home);
+        if std::fs::create_dir_all(&normalized).is_ok() {
+            cfg.hf_home = normalized;
         }
     }
     if let Some(tok) = saved.get("hf_token").and_then(|v| v.as_str())
@@ -99,6 +129,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(flag) = saved.get("tts_streaming").and_then(|v| v.as_bool()) {
         cfg.tts_streaming = flag;
+    }
+    if let Some(mode) = saved
+        .get("performance_mode")
+        .and_then(|v| v.as_str())
+        .and_then(PerformanceMode::parse)
+    {
+        cfg.performance_mode = mode;
     }
     if let Some(mode) = saved.get("slot_mode").and_then(|v| v.as_str())
         && matches!(mode, "dual" | "single")

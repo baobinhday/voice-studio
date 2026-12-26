@@ -50,6 +50,7 @@ import {
   type SystemStatus,
   useDownloadStore,
   useModelLoadStore,
+  useProductionProgressStore,
 } from "../lib/api";
 import { checkLatestRelease, HAS_UPDATE_CHECK } from "../lib/updateCheck";
 
@@ -102,6 +103,7 @@ export function TopNavBar() {
   const { mode: themeMode, setMode: setThemeMode } = useThemeStore();
   const activeDownloads = useDownloadStore((s) => s.active);
   const activeModelLoads = useModelLoadStore((s) => s.active);
+  const activeProdJobs = useProductionProgressStore((s) => s.active);
   const hasUnreportedError = useDiagnosticsStore((s) => s.unreportedError);
   const queryClient = useQueryClient();
 
@@ -324,10 +326,16 @@ export function TopNavBar() {
     sys?.jobs.filter(
       (j) => j.job_type === "hf_install" && (j.status === "running" || j.status === "queued"),
     ) ?? [];
-  const nonDownloadJobsCount =
+  const activeNonDownloadJobs =
     sys?.jobs.filter(
       (j) => j.job_type !== "hf_install" && (j.status === "running" || j.status === "queued"),
-    ).length ?? 0;
+    ) ?? [];
+  const nonDownloadJobsCount = activeNonDownloadJobs.length;
+  const totalActiveWorkers = activeNonDownloadJobs.reduce((sum, job) => {
+    const liveProd = Object.values(activeProdJobs).find((p) => p?.jobId === job.id);
+    const workers = liveProd?.workersUsed ?? job.meta?.workers_used ?? 1;
+    return sum + Math.max(1, workers);
+  }, 0);
 
   useEffect(() => {
     if (!sys || downloadsList.length === 0) return;
@@ -759,7 +767,7 @@ export function TopNavBar() {
         {nonDownloadJobsCount > 0 && (
           <Chip size="sm" variant="soft" color="accent" className="h-7 gap-1.5">
             <Activity className="h-3.5 w-3.5 animate-pulse" />
-            <span>{t("navBarTasksRunning").replace("{count}", String(nonDownloadJobsCount))}</span>
+            <span>{t("navBarTasksRunning").replace("{count}", String(totalActiveWorkers))}</span>
           </Chip>
         )}
       </div>
