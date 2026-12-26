@@ -1,0 +1,53 @@
+{
+	"metadata": {
+		"name": "Voice Studio TTS",
+		"author": "baobinhday, phineas-pta",
+		"version": 2,
+		"description": "Nghe truyện bằng giọng đọc của Voice Studio",
+		"source": "https://github.com/baobinhday/voice-studio",
+		"type": "tts",
+		"locale": "global"
+	},
+	"script": {
+		"voice": "voice.js",
+		"tts": "tts.js"
+	},
+	"config": {
+		"preload_size": 5,
+		"preload_parallel": true,
+		"max_length": 1000,
+		"OPENAI_API_URL": {
+			"title": "Địa chỉ API của Voice Studio (kết thúc bằng /v1)",
+			"mode": "input",
+			"format": "text",
+			"default": "http://192.168.1.10:8080/v1"
+		},
+		"OPENAI_API_KEY": {
+			"title": "API key (tạo ở trang API & MCP)",
+			"mode": "input",
+			"format": "text",
+			"default": ""
+		},
+		"OPENAI_API_MODEL": {
+			"title": "Model TTS (để trống: hiện giọng của mọi model)",
+			"mode": "input",
+			"format": "text",
+			"default": ""
+		},
+		"AUDIO_FORMAT": {
+			"title": "Định dạng âm thanh (mp3 nhẹ hơn, cần FFmpeg trên máy chủ)",
+			"mode": "select",
+			"values": [
+				"mp3",
+				"wav"
+			],
+			"default": "mp3"
+		},
+		"VI_PROCESSOR": {
+			"title": "Đổi số và ký hiệu thành chữ tiếng Việt",
+			"subtitle": "Chỉ bật khi model đọc sai số, ví dụ OmniVoice",
+			"mode": "toggle",
+			"default": "false"
+		}
+	}
+}

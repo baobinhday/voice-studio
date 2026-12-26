@@ -1,0 +1,20 @@
+{
+	"metadata": {
+		"name": "Voice Studio",
+		"author": "baobinhday",
+		"description": "Plugin vBook cho Voice Studio"
+	},
+	"data": [
+		{
+			"path": "https://raw.githubusercontent.com/baobinhday/voice-studio/dev/vbook-plugins/voice-studio-tts/plugin.zip",
+			"icon": "https://raw.githubusercontent.com/baobinhday/voice-studio/dev/vbook-plugins/voice-studio-tts/icon.png",
+			"name": "Voice Studio TTS",
+			"author": "baobinhday, phineas-pta",
+			"version": 2,
+			"description": "Nghe truyện bằng giọng đọc của Voice Studio",
+			"source": "https://github.com/baobinhday/voice-studio",
+			"type": "tts",
+			"locale": "global"
+		}
+	]
+}
