@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Shared TTS and STT execution pipelines reused by Native API, OpenAI API, Voices, Production, and MCP."""
 
 from __future__ import annotations
@@ -185,6 +186,28 @@ async def resolve_preset_voice(
     async with state.db.session_factory() as session:
         owner = await session.get(ModelRecord, str(matched["model_id"]))
     return owner, str(matched["preset_voice_id"])
+
+
+async def resolve_model_default_voice(
+    state: Any,
+    record: ModelRecord,
+    *,
+    has_design_prompt: bool,
+) -> tuple[VoiceProfile | None, VoiceSample | None, str | None]:
+    """Resolve the default voice the user set for `record` as (profile, sample, preset ID).
+
+    A saved voice is skipped when it has no audio sample left, or when the request describes a new
+    voice, since its reference audio would override the description.
+    """
+    voice = record.default_voice
+    if not voice:
+        return None, None, None
+    if voice.startswith("preset:"):
+        return None, None, voice.removeprefix("preset:")
+    if has_design_prompt:
+        return None, None, None
+    profile, sample = await resolve_voice_reference(state, voice)
+    return (profile, sample, None) if sample is not None else (None, None, None)
 
 
 async def resolve_effective_driver(state: Any, record: ModelRecord) -> DriverSpec:
@@ -408,15 +431,26 @@ async def synthesize_to_wav_unlocked(
                 state, voice_id_or_name, model_id_or_repo=model_id_or_repo
             )
 
-    if preset_id:
-        params_payload.setdefault("preset_voice_id", preset_id)
-        worker_extra_params.setdefault("preset_voice_id", preset_id)
-
     record = (
         preset_model
         if preset_model is not None
         else await resolve_model(state, model_id_or_repo, task_type="tts")
     )
+    # Clients may send this field empty, which is not a choice of voice.
+    for values in (params_payload, worker_extra_params):
+        if not str(values.get("preset_voice_id") or "").strip():
+            values.pop("preset_voice_id", None)
+    if voice_profile is None and not preset_id and "preset_voice_id" not in params_payload:
+        voice_profile, voice_sample, preset_id = await resolve_model_default_voice(
+            state,
+            record,
+            has_design_prompt=bool(str(params_payload.get("voice_design_prompt") or "").strip()),
+        )
+
+    if preset_id:
+        params_payload.setdefault("preset_voice_id", preset_id)
+        worker_extra_params.setdefault("preset_voice_id", preset_id)
+
     driver = await resolve_effective_driver(state, record)
 
     native_inline_tags = resolve_model_native_inline_tags(

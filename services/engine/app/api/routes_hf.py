@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Hugging Face Model Hub inspection, installation, and model pool management routes."""
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from ..core.inference import ResourceNotFoundError, resolve_effective_driver, run_tts_pipeline
 from ..core.model_voices import (
@@ -31,7 +32,7 @@ from ..core.model_voices import (
     voice_preview_cache_dir,
     voice_preview_cache_key,
 )
-from ..db.models import GenerationRecord, ModelRecord, MusicTrackRecord, VoiceProfile
+from ..db.models import GenerationRecord, ModelRecord, MusicTrackRecord, VoiceProfile, VoiceSample
 from ..hf.catalog import (
     FEATURE_BUNDLES,
     CatalogTaskFilter,
@@ -698,6 +699,7 @@ async def list_models(request: Request) -> dict[str, object]:
                     driver_registry=registry,
                 ),
                 "dependents": compute_model_dependents(m, rows, registry),
+                "default_voice": m.default_voice,
             }
         )
     return {"models": models_out}
@@ -796,8 +798,69 @@ async def list_model_voices(model_id: str, request: Request) -> dict[str, object
         "source": source,
         "supported_tags": supported_tags,
         "expression_support": expression_support,
+        "default_voice": record.default_voice,
         "voices": serialized,
     }
+
+
+class DefaultVoiceRequest(BaseModel):
+    voice_id: str | None = Field(default=None, max_length=300)
+
+
+@router.put("/models/{model_id}/default-voice")
+async def set_default_voice(
+    model_id: str,
+    payload: DefaultVoiceRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Set the voice a model uses when a request names none (`null` restores the built-in one)."""
+    state = request.app.state
+    voice = (payload.voice_id or "").strip() or None
+    async with state.db.session_factory() as session:
+        record = await session.get(ModelRecord, model_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Model not found")
+        if record.task_type != "tts":
+            raise HTTPException(
+                status_code=400, detail="Only text-to-speech models have a default voice"
+            )
+        if voice and voice.startswith("preset:"):
+            vid = voice.removeprefix("preset:")
+            _, synced = await sync_model_preset_voices(
+                session=session,
+                record=record,
+                settings=state.settings,
+                pool=state.pool,
+            )
+            if not any(row.preset_voice_id == vid for row in synced):
+                raise HTTPException(status_code=404, detail=f"This model has no voice '{vid}'")
+        elif voice:
+            profile = await session.get(VoiceProfile, voice)
+            if profile is None or profile.voice_type != "cloned":
+                raise HTTPException(status_code=404, detail=f"Saved voice '{voice}' not found")
+            driver = load_driver_registry(state.settings).get(record.driver_id)
+            if driver is None or not driver.manifest.capabilities.voice_cloning:
+                raise HTTPException(
+                    status_code=400, detail="This model does not support saved voices"
+                )
+            sample_stmt = select(VoiceSample).where(VoiceSample.voice_id == profile.id)
+            if (await session.execute(sample_stmt)).scalars().first() is None:
+                raise HTTPException(
+                    status_code=400, detail="Add an audio sample to this voice first"
+                )
+        stmt = update(ModelRecord).where(ModelRecord.id == model_id)
+        if voice and not voice.startswith("preset:"):
+            # Checked again in the update itself, in case the voice was deleted meanwhile.
+            stmt = stmt.where(select(VoiceSample.id).where(VoiceSample.voice_id == voice).exists())
+        result = await session.execute(
+            stmt.values(default_voice=voice).execution_options(synchronize_session=False)
+        )
+        await session.commit()
+        if result.rowcount == 0:
+            raise HTTPException(
+                status_code=404, detail="The model or voice is no longer available"
+            )
+    return {"model_id": model_id, "default_voice": voice}
 
 
 @router.patch("/models/{model_id}/voices/meta")
@@ -898,6 +961,9 @@ async def preview_model_preset_voice(
         raise HTTPException(status_code=404, detail="Model not found")
 
     raw_vid = payload.voice_id.strip()
+    if raw_vid in {"", "__default__"} and (record.default_voice or "").startswith("preset:"):
+        # Audition the default the user set. A saved voice has its own sample to play instead.
+        raw_vid = (record.default_voice or "").removeprefix("preset:")
     is_default_voice = not raw_vid or raw_vid == "__default__"
 
     if not is_default_voice:

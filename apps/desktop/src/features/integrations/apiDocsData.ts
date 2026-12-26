@@ -21,7 +21,7 @@ export interface ApiParamDoc {
 
 export interface ApiEndpointDoc {
   id: string;
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "DELETE";
   path: string;
   titleEn: string;
   titleVi: string;
@@ -89,7 +89,7 @@ function pythonValue(val: unknown, indent = 4): string {
 function jsonRequestSnippet(
   lang: CodeLang,
   ctx: DocContext,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   body?: Record<string, unknown>,
   binaryOut?: string,
@@ -103,7 +103,7 @@ function jsonRequestSnippet(
     if (method === "GET") {
       return `curl -sS "${url}"${auth}${outFlag}`;
     }
-    return `curl -sS -X POST "${url}"${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '${jsonBody}'${outFlag}`;
+    return `curl -sS -X ${method} "${url}"${auth} \\\n  -H "Content-Type: application/json" \\\n  -d '${jsonBody}'${outFlag}`;
   }
 
   if (lang === "python") {
@@ -113,7 +113,7 @@ function jsonRequestSnippet(
     const headersArg = ctx.includeAuthHeader ? ", headers=headers" : "";
     const pyBody = body ? `payload = ${pythonValue(body)}\n` : "";
     const jsonArg = body ? ", json=payload" : "";
-    const callFn = method === "GET" ? "requests.get" : "requests.post";
+    const callFn = `requests.${method.toLowerCase()}`;
     const tail = binaryOut
       ? `with open("${binaryOut}", "wb") as f:\n    f.write(res.content)`
       : `print(res.json())`;
@@ -131,7 +131,7 @@ ${tail}`;
       : "";
     const jsonMacro = body ? `serde_json::json!(${indentBlock(jsonBody, 4).trimStart()})` : "";
     const jsonChain = body ? `\n    .json(&${jsonMacro})` : "";
-    const reqCall = method === "GET" ? "get" : "post";
+    const reqCall = method.toLowerCase();
     const tail = binaryOut
       ? `let bytes = res.bytes().await?;\nstd::fs::write("${binaryOut}", &bytes)?;`
       : `println!("{}", res.text().await?);`;
@@ -170,7 +170,7 @@ console.log(data);`;
     return `import fs from "node:fs/promises";
 
 const res = await fetch("${url}", {
-  method: "POST",
+  method: "${method}",
   headers: ${headersObj},
   body: JSON.stringify(${jsonBody}),
 });
@@ -179,7 +179,7 @@ await fs.writeFile("${binaryOut}", Buffer.from(await res.arrayBuffer()));`;
   }
 
   return `const res = await fetch("${url}", {
-  method: "POST",
+  method: "${method}",
   headers: ${headersObj},
   body: JSON.stringify(${jsonBody}),
 });
@@ -543,6 +543,24 @@ export const API_GROUPS: ApiGroupDoc[] = [
         buildSnippet: (lang, ctx) =>
           jsonRequestSnippet(lang, ctx, "GET", "/api/v1/models/MODEL_ID/voices"),
       },
+      // Set from the web app only, so the desktop app does not list it.
+      ...(import.meta.env.VITE_WEB_APP === "true"
+        ? [
+            {
+              id: "model-default-voice",
+              method: "PUT",
+              path: "/api/v1/models/{model_id}/default-voice",
+              titleEn: "Set a Model's Default Voice",
+              titleVi: "Đặt giọng mặc định cho mô hình",
+              descEn: "Sets the voice used when a request names none: `preset:<id>` or a saved voice ID. Send `null` to restore the model's built-in default.",
+              descVi: "Đặt giọng dùng khi yêu cầu không chỉ định giọng: `preset:<id>` hoặc ID giọng đã lưu. Gửi `null` để khôi phục mặc định gốc của mô hình.",
+              buildSnippet: (lang, ctx) =>
+                jsonRequestSnippet(lang, ctx, "PUT", "/api/v1/models/MODEL_ID/default-voice", {
+                  voice_id: "preset:af_heart",
+                }),
+            } satisfies ApiEndpointDoc,
+          ]
+        : []),
       {
         id: "model-load-unload",
         method: "POST",

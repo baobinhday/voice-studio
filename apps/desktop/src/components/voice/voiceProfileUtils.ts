@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import type { DictKey } from "../../app/i18n";
 import {
   AGE_OPTIONS,
@@ -6,7 +7,7 @@ import {
   STYLE_OPTIONS,
   TIMBRE_OPTIONS,
 } from "../../features/voices/voiceAttributes";
-import type { ModelPresetVoice, VoiceProfile } from "../../lib/api";
+import type { InstalledModel, ModelPresetVoice, VoiceProfile } from "../../lib/api";
 
 export type VoiceOptionKind = "default" | "preset" | "cloned" | "designed";
 
@@ -203,6 +204,14 @@ export function toUnifiedSavedVoice(v: VoiceProfile): UnifiedVoiceOption {
     warmthDb: v.warmth_db ?? 0,
     brightnessDb: v.brightness_db ?? 0,
   };
+}
+
+/** Saved voice to start with on a model that cannot speak without one. */
+export function pickReferenceVoiceId(
+  voices: VoiceProfile[],
+  model: InstalledModel | null | undefined,
+): string {
+  return (voices.find((v) => v.id === model?.default_voice) ?? voices[0])?.id ?? "";
 }
 
 export function buildDefaultVoiceOption(label: string): UnifiedVoiceOption {
