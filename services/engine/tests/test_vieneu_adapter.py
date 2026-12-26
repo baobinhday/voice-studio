@@ -110,7 +110,7 @@ def test_legacy_vieneu_pytorch_raises_helpful_error_without_torch(
 
 def test_vieneu_manifest_moves_torch_and_transformers_to_cuda() -> None:
     data = yaml.safe_load(_MANIFEST_PATH.read_text(encoding="utf-8"))
-    assert data["version"] == "1.0.4"
+    assert data["version"] == "1.0.5"
     common = data["dependencies"]["common"]
     cuda = data["dependencies"]["cuda"]
     assert "torch" not in common

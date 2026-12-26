@@ -36,10 +36,19 @@ def _install_fake_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Minimal stdlib-only numpy shim for adapter unit tests."""
 
     class _FakeArray:
+        ndim = 1
+
         def __init__(self, data: Any) -> None:
             self._data = list(data) if isinstance(data, (list, tuple)) else [0.0] * 8
 
+        @property
+        def size(self) -> int:
+            return len(self._data)
+
         def squeeze(self) -> _FakeArray:
+            return self
+
+        def reshape(self, _shape: int) -> _FakeArray:
             return self
 
         def __mul__(self, _other: Any) -> _FakeArray:
@@ -59,7 +68,7 @@ def _install_fake_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_np.int16 = int  # type: ignore[attr-defined]
     fake_np.asarray = lambda x, dtype=None: x if isinstance(x, _FakeArray) else _FakeArray(x)  # type: ignore[attr-defined]
     fake_np.clip = lambda x, _lo, _hi: x  # type: ignore[attr-defined]
-    fake_np.concatenate = lambda chunks: _FakeArray(sum((list(c._data) for c in chunks), []))  # type: ignore[attr-defined]
+    fake_np.concatenate = lambda chunks: _FakeArray([x for c in chunks for x in c._data])  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "numpy", fake_np)
 
 

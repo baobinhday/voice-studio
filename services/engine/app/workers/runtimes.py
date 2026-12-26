@@ -239,7 +239,7 @@ def _is_espeak_lib_file(path: Path) -> bool:
         return False
     if low.endswith(".dylib") and _is_macho_dsym(path):
         return False
-    return (low.startswith("libespeak-ng") or low.startswith("espeak-ng")) and (
+    return low.startswith(("libespeak-ng", "espeak-ng")) and (
         low.endswith((".dylib", ".dll")) or ".so" in low
     )
 

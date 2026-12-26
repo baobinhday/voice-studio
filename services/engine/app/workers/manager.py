@@ -146,9 +146,12 @@ def resolve_effective_native_binary_name(
     model_dir: str | Path | None,
 ) -> str | None:
     """Route VieNeu-TTS v3 Turbo/Nano ONNX dirs to vs-worker-onnx; keep GGUF on vs-worker-gguf."""
-    if driver.manifest.id == "vieneu-tts" and model_dir is not None:
-        if is_vieneu_v3_onnx_dir(model_dir):
-            return "vs-worker-onnx"
+    if (
+        driver.manifest.id == "vieneu-tts"
+        and model_dir is not None
+        and is_vieneu_v3_onnx_dir(model_dir)
+    ):
+        return "vs-worker-onnx"
     binary_name = (driver.manifest.native_binary or "").strip()
     return binary_name or None
 

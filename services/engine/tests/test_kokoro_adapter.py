@@ -198,6 +198,7 @@ def test_python_resolve_ort_dylib_ignores_macho_dsym(
     from app.workers.runtimes import resolve_ort_dylib
 
     monkeypatch.delenv("ORT_DYLIB_PATH", raising=False)
+    monkeypatch.setattr("app.workers.runtimes.sys.platform", "darwin")
     cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
     ort_dir = cfg.runtimes_dir / "onnxruntime"
     ort_dir.mkdir(parents=True)
