@@ -74,6 +74,8 @@ class Adapter(BaseTTSAdapter):
         self._default_voice: Any = None
         self._preset_voices: list[dict[str, Any]] = []
         self._slug_to_key: dict[str, str] = {}
+        self._synth_calls: int = 0
+        self._ref_voice_cache: dict[tuple[str, int, int], Any] = {}
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         try:
@@ -255,9 +257,24 @@ class Adapter(BaseTTSAdapter):
         infer_kwargs: dict[str, Any] = {"text": req.text}
         preset_voice_id = (req.extra_params or {}).get("preset_voice_id")
         if req.voice_sample_path:
-            infer_kwargs["ref_audio"] = req.voice_sample_path
-            if req.reference_text:
-                infer_kwargs["ref_text"] = req.reference_text
+            cached_ref = None
+            encode_fn = getattr(self._engine, "encode_reference", None)
+            if callable(encode_fn):
+                with contextlib.suppress(Exception):
+                    stat = Path(req.voice_sample_path).stat()
+                    cache_key = (req.voice_sample_path, stat.st_mtime_ns, stat.st_size)
+                    cached_ref = self._ref_voice_cache.get(cache_key)
+                    if cached_ref is None:
+                        cached_ref = encode_fn(req.voice_sample_path)
+                        if len(self._ref_voice_cache) >= 16:
+                            self._ref_voice_cache.pop(next(iter(self._ref_voice_cache)))
+                        self._ref_voice_cache[cache_key] = cached_ref
+            if cached_ref is not None:
+                infer_kwargs["voice"] = cached_ref
+            else:
+                infer_kwargs["ref_audio"] = req.voice_sample_path
+                if req.reference_text:
+                    infer_kwargs["ref_text"] = req.reference_text
         elif preset_voice_id:
             preset_key = self._resolve_preset_key(str(preset_voice_id))
             if hasattr(self._engine, "get_preset_voice"):
@@ -298,8 +315,10 @@ class Adapter(BaseTTSAdapter):
             sr = int(getattr(self._engine, "sample_rate", 24000))
             duration = _save_wav(out_path, audio, sr)
 
-        gc.collect()
-        _clear_torch_cache()
+        self._synth_calls += 1
+        if self._synth_calls % 50 == 0:
+            gc.collect()
+            _clear_torch_cache()
         return SynthesisResult(audio_path=req.output_path, sample_rate=sr, duration_sec=duration)
 
     def unload(self) -> None:
@@ -307,5 +326,7 @@ class Adapter(BaseTTSAdapter):
         self._default_voice = None
         self._preset_voices = []
         self._slug_to_key = {}
+        self._ref_voice_cache.clear()
+        self._synth_calls = 0
         gc.collect()
         _clear_torch_cache()

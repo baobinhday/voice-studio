@@ -28,6 +28,16 @@ from .schemas import (
 
 
 _TORCH_IMPORT_ERROR: str | None = None
+_SYNTH_CALL_COUNT: int = 0
+
+
+def _is_cuda_kernel_incompatible_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "no kernel image" in msg
+        or "cudaerrornokernelimagefordevice" in msg
+        or "not compatible with the current pytorch installation" in msg
+    )
 
 
 def _import_torch_if_installed() -> Any | None:
@@ -190,6 +200,17 @@ def _resolve_effective_device(requested: str) -> str:
                 flush=True,
             )
             return "cpu"
+        try:
+            probe = torch.zeros(1, device=dev)
+            _ = (probe + 1).item()
+            torch.cuda.synchronize()
+        except Exception as exc:
+            print(
+                f"[voice-studio-worker] CUDA kernel smoke test failed on '{dev}' ({type(exc).__name__}: {exc}); falling back to 'cpu'.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return "cpu"
     elif low == "mps":
         torch = _import_torch_if_installed()
         if torch is None:
@@ -206,17 +227,34 @@ def _resolve_effective_device(requested: str) -> str:
 
 
 def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, bool]:
+    global _SYNTH_CALL_COUNT
     if method == "ping":
         return {"status": "ok"}, False
 
     if method == "load":
         _patch_torch_jit_compat()
         effective_device = _resolve_effective_device(params.get("device", "cpu"))
-        adapter.load(
-            model_dir=params["model_dir"],
-            device=effective_device,
-            config=params.get("config", {}),
-        )
+        try:
+            adapter.load(
+                model_dir=params["model_dir"],
+                device=effective_device,
+                config=params.get("config", {}),
+            )
+        except Exception as exc:
+            if effective_device.lower().startswith("cuda") and _is_cuda_kernel_incompatible_error(exc):
+                print(
+                    f"[voice-studio-worker] CUDA load failed ({exc}); clearing cache and retrying on 'cpu'.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                _release_accelerator_memory()
+                adapter.load(
+                    model_dir=params["model_dir"],
+                    device="cpu",
+                    config=params.get("config", {}),
+                )
+            else:
+                raise
         return {"loaded": True}, False
 
     if method == "synthesize":
@@ -225,7 +263,9 @@ def _dispatch(adapter: Any, method: str, params: dict[str, Any]) -> tuple[Any, b
             res = adapter.synthesize(req)
             return res.model_dump(), False
         finally:
-            _release_accelerator_memory()
+            _SYNTH_CALL_COUNT += 1
+            if _SYNTH_CALL_COUNT % 50 == 0:
+                _release_accelerator_memory()
 
     if method == "transcribe":
         req = TranscriptionRequest.model_validate(params)

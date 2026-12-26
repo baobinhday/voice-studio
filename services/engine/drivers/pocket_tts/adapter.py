@@ -105,6 +105,7 @@ class Adapter(BaseTTSAdapter):
         self._model_dir: Path | None = None
         self._models: dict[str, Any] = {}
         self._voice_state_cache: OrderedDict[tuple[str, str, int], Any] = OrderedDict()
+        self._synth_calls: int = 0
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         _ = device
@@ -191,7 +192,9 @@ class Adapter(BaseTTSAdapter):
         audio = model.generate_audio(voice_state, req.text)
         sr = int(getattr(model, "sample_rate", DEFAULT_SAMPLE_RATE))
         duration = _save_wav(Path(req.output_path), audio, sr)
-        gc.collect()
+        self._synth_calls += 1
+        if self._synth_calls % 50 == 0:
+            gc.collect()
         return SynthesisResult(
             audio_path=req.output_path,
             sample_rate=sr,
@@ -202,4 +205,5 @@ class Adapter(BaseTTSAdapter):
         self._models.clear()
         self._voice_state_cache.clear()
         self._model_dir = None
+        self._synth_calls = 0
         gc.collect()

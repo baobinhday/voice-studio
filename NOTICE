@@ -27,7 +27,7 @@ Modified Version (Apache License 2.0, Section 4)
 ------------------------------------------------------------------------
 This is an unofficial, modified version of Voice Studio Pro Max,
 maintained at https://github.com/baobinhday/voice-studio and based on
-version 1.1.1 of https://github.com/nasa8x/voice-studio. It is not
+version 1.1.3 of https://github.com/nasa8x/voice-studio. It is not
 affiliated with or endorsed by NASA NGUYEN.
 
 Main changes: a browser build of the studio, Docker images, a server

@@ -16,6 +16,65 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 
+/// Scope of stored absolute path columns to rewrite during directory relocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathRewriteScope {
+    HfHome,
+    DataDir,
+}
+
+fn rewrite_path_prefix_str(
+    stored: &str,
+    old_root: &Path,
+    new_root: &Path,
+    case_insensitive: bool,
+) -> Option<String> {
+    let clean_stored = crate::config::strip_windows_verbatim_prefix(PathBuf::from(stored));
+    let clean_old = crate::config::strip_windows_verbatim_prefix(old_root.to_path_buf());
+    let clean_new = crate::config::strip_windows_verbatim_prefix(new_root.to_path_buf());
+
+    let s_str = clean_stored.to_string_lossy();
+    let old_str = clean_old.to_string_lossy();
+    let s_uni = s_str.replace('\\', "/");
+    let old_uni_raw = old_str.replace('\\', "/");
+    let old_uni = old_uni_raw.trim_end_matches('/');
+    if old_uni.is_empty() {
+        return None;
+    }
+
+    let s_cmp = if case_insensitive {
+        s_uni.to_ascii_lowercase()
+    } else {
+        s_uni.clone()
+    };
+    let old_cmp = if case_insensitive {
+        old_uni.to_ascii_lowercase()
+    } else {
+        old_uni.to_string()
+    };
+
+    let rel_suffix = if s_cmp == old_cmp {
+        ""
+    } else if s_cmp.starts_with(&old_cmp)
+        && s_uni.as_bytes().get(old_uni.len()) == Some(&b'/')
+    {
+        &s_uni[old_uni.len() + 1..]
+    } else {
+        return None;
+    };
+
+    let joined = if rel_suffix.is_empty() {
+        clean_new
+    } else {
+        let mut buf = clean_new;
+        for part in rel_suffix.split('/').filter(|p| !p.is_empty()) {
+            buf.push(part);
+        }
+        buf
+    };
+    Some(joined.to_string_lossy().to_string())
+}
+
 /// Monotonic schema version stored in SQLite `PRAGMA user_version`.
 pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
@@ -1857,6 +1916,49 @@ impl Database {
         })
     }
 
+    /// Rewrite stored absolute path prefixes across relevant tables after relocating `HF_HOME` or `data_dir`.
+    pub async fn rewrite_path_prefixes(
+        &self,
+        old_root: &Path,
+        new_root: &Path,
+        scope: PathRewriteScope,
+    ) -> Result<u64, AppError> {
+        let ci = cfg!(windows);
+        let targets: &[(&str, &str)] = match scope {
+            PathRewriteScope::HfHome => &[("models", "local_path")],
+            PathRewriteScope::DataDir => &[
+                ("voice_samples", "audio_path"),
+                ("generations", "audio_path"),
+                ("timeline_clips", "audio_path"),
+                ("music_tracks", "audio_path"),
+            ],
+        };
+        let mut updated = 0_u64;
+        for (table, column) in targets {
+            let select_sql = format!("SELECT id, {column} FROM {table}");
+            let rows = sqlx::query(&select_sql).fetch_all(&self.pool).await?;
+            let update_sql = format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2");
+            for row in rows {
+                let id: String = row.try_get("id")?;
+                let val: Option<String> = row.try_get(column)?;
+                let Some(stored) = val else {
+                    continue;
+                };
+                if let Some(rewritten) = rewrite_path_prefix_str(&stored, old_root, new_root, ci)
+                    && rewritten != stored
+                {
+                    sqlx::query(&update_sql)
+                        .bind(&rewritten)
+                        .bind(&id)
+                        .execute(&self.pool)
+                        .await?;
+                    updated += 1;
+                }
+            }
+        }
+        Ok(updated)
+    }
+
     /// Close pool connections gracefully.
     pub async fn close(&self) {
         self.pool.close().await;
@@ -1996,6 +2098,110 @@ mod tests {
         assert_eq!(migrated.warmth_db, 0.0);
         assert_eq!(migrated.brightness_db, 0.0);
         assert!(!migrated.favorite);
+        db.close().await;
+    }
+
+    #[test]
+    fn rewrite_path_prefix_str_handles_boundaries_and_windows_paths() {
+        assert_eq!(
+            rewrite_path_prefix_str(
+                r"\\?\C:\Users\Alice\.cache\huggingface\hub\models--foo\snapshots\abc",
+                Path::new(r"C:\Users\Alice\.cache\huggingface"),
+                Path::new(r"D:\AI\Models"),
+                true
+            ),
+            Some(r"D:\AI\Models/hub/models--foo/snapshots/abc".to_string())
+                .map(|s| s.replace('/', std::path::MAIN_SEPARATOR_STR))
+        );
+        assert_eq!(
+            rewrite_path_prefix_str(
+                "/old/data/outputs/a.wav",
+                Path::new("/old/data"),
+                Path::new("/new/data"),
+                false
+            ),
+            Some(format!(
+                "/new/data{}outputs{}a.wav",
+                std::path::MAIN_SEPARATOR,
+                std::path::MAIN_SEPARATOR
+            ))
+        );
+        // Must not match sibling prefix `/old/data2`
+        assert_eq!(
+            rewrite_path_prefix_str(
+                "/old/data2/outputs/a.wav",
+                Path::new("/old/data"),
+                Path::new("/new/data"),
+                false
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn rewrite_path_prefixes_updates_hf_home_and_data_dir_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::connect(&dir.path().join("rewrite.db"))
+            .await
+            .unwrap();
+        db.init_schema().await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO models (id, hf_repo_id, revision_sha, task_type, driver_id, local_path, size_bytes, trust_remote_code_approved, status, metadata_json, created_at)
+             VALUES ('m1', 'a/b', 'main', 'tts', 'kokoro', '/old/hf/hub/models--a--b/snapshots/1', 100, 0, 'ready', '{}', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO generations (id, text_input, audio_path, sample_rate, duration_sec, params_json, created_at)
+             VALUES ('g1', 'hi', '/old/data/outputs/g1.wav', 24000, 1.0, '{}', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO music_tracks (id, title, mode, prompt, lyrics, style_tags, instrumental, duration_sec, sample_rate, audio_path, stems_json, params_json, created_at)
+             VALUES ('t1', 'Song', 'create', 'p', '', '', 0, 10.0, 44100, '/old/data/outputs/t1.wav', '{}', '{}', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let hf_count = db
+            .rewrite_path_prefixes(
+                Path::new("/old/hf"),
+                Path::new("/new/hf"),
+                PathRewriteScope::HfHome,
+            )
+            .await
+            .unwrap();
+        assert_eq!(hf_count, 1);
+
+        let data_count = db
+            .rewrite_path_prefixes(
+                Path::new("/old/data"),
+                Path::new("/new/data"),
+                PathRewriteScope::DataDir,
+            )
+            .await
+            .unwrap();
+        assert_eq!(data_count, 2);
+
+        let model_path: String =
+            sqlx::query_scalar("SELECT local_path FROM models WHERE id = 'm1'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(model_path.starts_with("/new/hf"));
+        assert!(model_path.ends_with("models--a--b/snapshots/1") || model_path.ends_with("models--a--b\\snapshots\\1"));
+
+        let gen_path: String =
+            sqlx::query_scalar("SELECT audio_path FROM generations WHERE id = 'g1'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(gen_path.starts_with("/new/data"));
         db.close().await;
     }
 }

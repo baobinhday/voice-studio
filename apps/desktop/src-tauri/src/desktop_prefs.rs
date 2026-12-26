@@ -14,6 +14,7 @@ pub struct DesktopPrefs {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub launch_at_login: bool,
+    pub custom_data_dir: Option<String>,
 }
 
 impl Default for DesktopPrefs {
@@ -22,8 +23,70 @@ impl Default for DesktopPrefs {
             close_to_tray: true,
             start_minimized: false,
             launch_at_login: false,
+            custom_data_dir: None,
         }
     }
+}
+
+/// Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) that break Python/ONNX/FFmpeg.
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let Some(rest) = raw.strip_prefix(r"\\?\") else {
+        return path;
+    };
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+        return PathBuf::from(format!(r"\\{}", &rest[4..]));
+    }
+    PathBuf::from(rest)
+}
+
+fn trim_trailing_seps(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && (bytes[end - 1] == b'/' || bytes[end - 1] == b'\\') {
+        if end == 1 {
+            break;
+        }
+        if end == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+/// Trim whitespace, strip Windows `\\?\` prefix, and remove redundant trailing separators.
+#[must_use]
+pub fn normalize_user_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+        && let Some(home) = user_home_dir()
+    {
+        home.join(rest)
+    } else if trimmed == "~"
+        && let Some(home) = user_home_dir()
+    {
+        home
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let stripped = strip_windows_verbatim_prefix(expanded);
+    let s = stripped.to_string_lossy();
+    PathBuf::from(trim_trailing_seps(&s))
+}
+
+/// Read the bootstrap `custom_data_dir` pointer from the fixed `~/.voice-studio/desktop-prefs.json`.
+#[must_use]
+pub fn load_custom_data_dir() -> Option<PathBuf> {
+    let prefs_path = user_home_dir()?.join(".voice-studio").join("desktop-prefs.json");
+    let prefs = load_prefs_from_path(&prefs_path)?;
+    let raw = prefs.custom_data_dir?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(normalize_user_path(trimmed))
 }
 
 /// Thread-safe holder for desktop shell preferences.
@@ -58,15 +121,35 @@ impl DesktopPrefsState {
 
     /// Apply OS autostart changes, persist to disk, and update in-memory state.
     ///
+    /// Preserves the existing `custom_data_dir` when omitted by callers that only toggle tray prefs.
+    ///
     /// # Errors
     /// Returns an error if autostart registration or persisting the preferences file fails.
-    pub fn update(&self, next: DesktopPrefs) -> Result<DesktopPrefs, String> {
+    pub fn update(&self, mut next: DesktopPrefs) -> Result<DesktopPrefs, String> {
         let current = self.snapshot();
+        if next.custom_data_dir.is_none() {
+            next.custom_data_dir = current.custom_data_dir.clone();
+        }
         if current.launch_at_login != next.launch_at_login
             || (next.launch_at_login && current.start_minimized != next.start_minimized)
         {
             apply_launch_at_login(next.launch_at_login, next.start_minimized)?;
         }
+        if let Some(path) = self.prefs_path.as_deref() {
+            save_prefs_to_path(path, &next)?;
+        }
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = next.clone();
+        }
+        Ok(next)
+    }
+
+    /// Persist a new bootstrap `custom_data_dir` pointer in `~/.voice-studio/desktop-prefs.json`.
+    pub fn set_custom_data_dir(&self, dir: Option<String>) -> Result<DesktopPrefs, String> {
+        let mut next = self.snapshot();
+        next.custom_data_dir = dir
+            .map(|s| normalize_user_path(&s).to_string_lossy().to_string())
+            .filter(|s| !s.is_empty());
         if let Some(path) = self.prefs_path.as_deref() {
             save_prefs_to_path(path, &next)?;
         }
@@ -309,9 +392,43 @@ mod tests {
             close_to_tray: false,
             start_minimized: true,
             launch_at_login: true,
+            custom_data_dir: Some("/tmp/custom-vs-data".to_string()),
         };
         save_prefs_to_path(&path, &saved).unwrap();
         assert_eq!(load_prefs_from_path(&path).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_preserves_custom_data_dir_and_strips_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\E:\VoiceStudio")),
+            PathBuf::from(r"E:\VoiceStudio")
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "vs_prefs_preserve_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("desktop-prefs.json");
+        let state = DesktopPrefsState {
+            inner: Arc::new(RwLock::new(DesktopPrefs {
+                custom_data_dir: Some("/opt/vs-data".to_string()),
+                ..DesktopPrefs::default()
+            })),
+            prefs_path: Some(path.clone()),
+        };
+        let updated = state
+            .update(DesktopPrefs {
+                close_to_tray: false,
+                start_minimized: false,
+                launch_at_login: false,
+                custom_data_dir: None,
+            })
+            .unwrap();
+        assert_eq!(updated.custom_data_dir.as_deref(), Some("/opt/vs-data"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

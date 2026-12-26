@@ -719,6 +719,28 @@ async fn model_default_voice_applies_only_when_no_voice_is_requested() {
         assert_eq!(params["extra_params"]["preset_voice_id"], "maichi");
     }
 
+    // Dubbing resolves its voices on its own path, for the full run and for replaced cues.
+    let dub = json!({
+        "default_model_id": model.id,
+        "srt_text": "1\n00:00:00,000 --> 00:00:01,000\nxin chao\n",
+        "normalize_lufs": null,
+    });
+    let (status, dubbed) = send("POST", "/api/v1/dubbing/srt".into(), dub).await;
+    assert_eq!(status, StatusCode::OK, "{dubbed}");
+    let worker_params = || {
+        serde_json::from_slice::<Value>(&fs::read(outputs.join("last_synthesize.json")).unwrap()).unwrap()
+    };
+    assert_eq!(worker_params()["extra_params"]["preset_voice_id"], "maichi");
+    fs::remove_file(outputs.join("last_synthesize.json")).unwrap();
+    let patch = json!({
+        "session_id": dubbed["session_id"],
+        "cues": [{ "index": 1, "text": "xin chao lan nua" }],
+    });
+    let (status, patched) = send("POST", "/api/v1/dubbing/srt/patch".into(), patch).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["patched_indices"], json!([1]));
+    assert_eq!(worker_params()["extra_params"]["preset_voice_id"], "maichi");
+
     // Updating the model keeps the choice.
     state
         .db

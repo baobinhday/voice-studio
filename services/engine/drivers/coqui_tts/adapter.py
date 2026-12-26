@@ -485,6 +485,7 @@ class Adapter(BaseTTSAdapter):
         self._default_voice: str | None = None
         self._sample_voice_paths: dict[str, Path] = {}
         self._latent_cache: OrderedDict[tuple[str, int], tuple[Any, Any]] = OrderedDict()
+        self._synth_calls: int = 0
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         os.environ["COQUI_TOS_AGREED"] = "1"
@@ -693,7 +694,9 @@ class Adapter(BaseTTSAdapter):
 
         merged = _concat_audio_segments(wav_segments, sr=self._sample_rate, silence_sec=0.08)
         duration = _save_wav(Path(req.output_path), merged, self._sample_rate)
-        gc.collect()
+        self._synth_calls += 1
+        if self._synth_calls % 50 == 0:
+            gc.collect()
         return SynthesisResult(
             audio_path=req.output_path,
             sample_rate=self._sample_rate,
@@ -706,6 +709,7 @@ class Adapter(BaseTTSAdapter):
         self._default_voice = None
         self._sample_voice_paths.clear()
         self._latent_cache.clear()
+        self._synth_calls = 0
         gc.collect()
         try:
             import torch  # type: ignore[import-not-found]

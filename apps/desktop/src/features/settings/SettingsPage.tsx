@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Card,
+  Checkbox,
   Chip,
   Input,
   Label,
@@ -17,8 +18,11 @@ import {
   AppWindow,
   Cpu,
   FolderOpen,
+  FolderSearch,
+  Gauge,
   HardDrive,
   Languages,
+  Leaf,
   Monitor,
   Moon,
   RefreshCw,
@@ -28,9 +32,10 @@ import {
   Sliders,
   Sun,
   Trash2,
+  Zap,
 } from "lucide-react";
 
-import { SUPPORTED_LOCALES, useT } from "../../app/i18n";
+import { type Locale, SUPPORTED_LOCALES, useT } from "../../app/i18n";
 import { type ThemeMode, useThemeStore } from "../../app/theme";
 import { LocaleFlag } from "../../components/LocaleFlag";
 import {
@@ -39,6 +44,9 @@ import {
   formatBytes,
   getDesktopPrefs,
   isTauriRuntime,
+  type PerformanceMode,
+  pickFolder,
+  relocateDataDir,
   restartDesktopEngine,
   type SystemStatus,
   tauriInvoke,
@@ -51,6 +59,7 @@ interface EngineSettingsSnapshot {
   data_dir: string;
   idle_unload_sec: number;
   slot_mode: "dual" | "single";
+  performance_mode?: PerformanceMode;
   hf_token_configured: boolean;
   port?: number;
   configured_port?: number;
@@ -69,11 +78,24 @@ interface DirStatsItem {
 interface StorageStatsResponse {
   hf_home: DirStatsItem;
   envs: DirStatsItem;
+  uv_cache?: DirStatsItem;
+  runtimes?: DirStatsItem;
   outputs: DirStatsItem;
   voices: DirStatsItem;
   data_dir: DirStatsItem;
   total_bytes: number;
   ffmpeg_available: boolean;
+  disk?: { mount_point: string; available_bytes: number; total_bytes: number } | null;
+  data_disk?: { mount_point: string; available_bytes: number; total_bytes: number } | null;
+}
+
+interface SettingsUpdateResponse extends EngineSettingsSnapshot {
+  migration?: {
+    migrated_bytes: number;
+    migrated_files: number;
+    freed_bytes: number;
+    discovered_models: number;
+  };
 }
 
 type SettingsTab = "general" | "storage" | "system";
@@ -86,9 +108,13 @@ export function SettingsPage() {
 
   const [tab, setTab] = useState<SettingsTab>("general");
   const [hfHome, setHfHome] = useState("");
+  const [dataDir, setDataDir] = useState("");
+  const [migrateHfHome, setMigrateHfHome] = useState(true);
+  const [migrateDataDir, setMigrateDataDir] = useState(true);
   const [hfToken, setHfToken] = useState("");
   const [idleUnloadSec, setIdleUnloadSec] = useState(300);
   const [slotMode, setSlotMode] = useState<"dual" | "single">("dual");
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>("balanced");
   const [portInput, setPortInput] = useState("6868");
   const [confirmClearOutputs, setConfirmClearOutputs] = useState(false);
 
@@ -132,17 +158,28 @@ export function SettingsPage() {
 
   const saved = settingsQuery.data;
   const savedHfHome = saved?.hf_home;
+  const savedDataDir = saved?.data_dir;
   const savedIdleUnloadSec = saved?.idle_unload_sec;
   const savedSlotMode = saved?.slot_mode;
+  const savedPerformanceMode = saved?.performance_mode;
   const savedPort = saved?.configured_port ?? saved?.port;
 
   // Depends on single fields so the streaming switch does not reset unsaved edits.
   useEffect(() => {
     if (savedHfHome !== undefined) setHfHome(savedHfHome);
+    if (savedDataDir !== undefined) setDataDir(savedDataDir);
     if (savedIdleUnloadSec !== undefined) setIdleUnloadSec(savedIdleUnloadSec);
     if (savedSlotMode !== undefined) setSlotMode(savedSlotMode);
+    if (savedPerformanceMode !== undefined) setPerformanceMode(savedPerformanceMode);
     if (typeof savedPort === "number" && savedPort >= 1024) setPortInput(String(savedPort));
-  }, [savedHfHome, savedIdleUnloadSec, savedSlotMode, savedPort]);
+  }, [
+    savedHfHome,
+    savedDataDir,
+    savedIdleUnloadSec,
+    savedSlotMode,
+    savedPerformanceMode,
+    savedPort,
+  ]);
 
   const serverMode = settingsQuery.data?.server_mode ?? false;
   const currentConfiguredPort =
@@ -165,6 +202,7 @@ export function SettingsPage() {
         body: JSON.stringify({
           idle_unload_sec: Number.isFinite(idleUnloadSec) ? idleUnloadSec : 300,
           slot_mode: slotMode,
+          performance_mode: performanceMode,
           ...(portChanged ? { port: parsedPort } : {}),
         }),
       });
@@ -207,25 +245,87 @@ export function SettingsPage() {
     },
   });
 
+  const hfHomeChanged =
+    Boolean(settingsQuery.data?.hf_home) &&
+    hfHome.trim().length > 0 &&
+    hfHome.trim() !== settingsQuery.data?.hf_home;
+  const dataDirChanged =
+    isTauriRuntime() &&
+    Boolean(settingsQuery.data?.data_dir) &&
+    dataDir.trim().length > 0 &&
+    dataDir.trim() !== settingsQuery.data?.data_dir;
+
   const saveStorageMut = useMutation({
-    mutationFn: () =>
-      apiFetch<EngineSettingsSnapshot>("/api/v1/settings", {
-        method: "PATCH",
-        body: JSON.stringify({
-          ...(serverMode ? {} : { hf_home: hfHome.trim() || null }),
-          hf_token: hfToken.trim() ? hfToken.trim() : null,
-        }),
-      }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      let movedBytes = 0;
+      let freedBytes = 0;
+      let migrated = false;
+
+      if (hfHomeChanged || hfToken.trim().length > 0 || !settingsQuery.data) {
+        const res = await apiFetch<SettingsUpdateResponse>("/api/v1/settings", {
+          method: "PATCH",
+          body: JSON.stringify({
+            ...(serverMode
+              ? {}
+              : {
+                  hf_home: hfHome.trim() || null,
+                  migrate_hf_home: hfHomeChanged ? migrateHfHome : false,
+                }),
+            hf_token: hfToken.trim() ? hfToken.trim() : null,
+          }),
+        });
+        if (res.migration && hfHomeChanged && migrateHfHome) {
+          migrated = true;
+          movedBytes += res.migration.migrated_bytes;
+          freedBytes += res.migration.freed_bytes;
+        }
+      }
+
+      if (dataDirChanged) {
+        const res = await relocateDataDir(dataDir.trim(), migrateDataDir);
+        if (migrateDataDir) {
+          migrated = true;
+          movedBytes += res.moved_bytes;
+          freedBytes += res.freed_bytes;
+        }
+      }
+
+      return { migrated, movedBytes, freedBytes };
+    },
+    onSuccess: ({ migrated, movedBytes, freedBytes }) => {
       setHfToken("");
       queryClient.invalidateQueries({ queryKey: ["settings"] });
       queryClient.invalidateQueries({ queryKey: ["system-storage"] });
-      toast.success(t("toastSettingsSaved"));
+      queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      queryClient.invalidateQueries({ queryKey: ["voices"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["hf-bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["generations"] });
+      if (migrated) {
+        toast.success(t("toastStorageMigrated"), {
+          description: `${formatBytes(movedBytes)} → ${formatBytes(freedBytes)}`,
+        });
+      } else {
+        toast.success(t("toastSettingsSaved"));
+      }
     },
     onError: (err: Error) => {
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
   });
+
+  const handleBrowseFolder = async (setter: (path: string) => void) => {
+    try {
+      const chosen = await pickFolder();
+      if (chosen) {
+        setter(chosen);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.danger(t("toastErrorTitle"), { description: message, timeout: 5000 });
+    }
+  };
 
   const clearTokenMut = useMutation({
     mutationFn: () =>
@@ -318,12 +418,14 @@ export function SettingsPage() {
   const isMacOs = sys?.hardware.os === "darwin" || navigator.userAgent.includes("Mac");
 
   const storageTiles: Array<{
-    id: "hf_home" | "envs" | "outputs" | "voices";
+    id: "hf_home" | "envs" | "uv_cache" | "runtimes" | "outputs" | "voices";
     label: string;
     item?: DirStatsItem;
   }> = [
     { id: "hf_home", label: t("storageModelsLabel"), item: storage?.hf_home },
     { id: "envs", label: t("storageEnvsLabel"), item: storage?.envs },
+    { id: "uv_cache", label: t("storageUvCacheLabel"), item: storage?.uv_cache },
+    { id: "runtimes", label: t("storageRuntimesLabel"), item: storage?.runtimes },
     { id: "outputs", label: t("storageOutputsLabel"), item: storage?.outputs },
     { id: "voices", label: t("storageVoicesLabel"), item: storage?.voices },
   ];
@@ -376,7 +478,7 @@ export function SettingsPage() {
               </div>
             </Card.Header>
 
-            <Card.Content className="grid gap-5 sm:grid-cols-2">
+            <Card.Content className="grid items-start gap-5 sm:grid-cols-2">
               <div className="flex flex-col gap-2">
                 <Label>{t("themeLabel")}</Label>
                 <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface-secondary p-1">
@@ -402,29 +504,33 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2">
+              <Select
+                fullWidth
+                variant="secondary"
+                value={locale}
+                onChange={(val) => {
+                  if (val) setLocale(String(val) as Locale);
+                }}
+              >
                 <Label>{t("languageLabel")}</Label>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-surface-secondary p-1 sm:grid-cols-3 lg:grid-cols-4">
-                  {SUPPORTED_LOCALES.map((opt) => {
-                    const selected = locale === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setLocale(opt.id)}
-                        className={`flex items-center justify-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
-                          selected
-                            ? "bg-surface text-foreground shadow-xs"
-                            : "text-muted hover:text-foreground"
-                        }`}
-                      >
-                        <LocaleFlag locale={opt.id} />
-                        <span className="truncate">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                <Select.Trigger>
+                  <Select.Value />
+                  <Select.Indicator />
+                </Select.Trigger>
+                <Select.Popover>
+                  <ListBox>
+                    {SUPPORTED_LOCALES.map((opt) => (
+                      <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                        <div className="flex items-center gap-2">
+                          <LocaleFlag locale={opt.id} />
+                          <span>{opt.label}</span>
+                        </div>
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                    ))}
+                  </ListBox>
+                </Select.Popover>
+              </Select>
             </Card.Content>
           </Card>
 
@@ -480,18 +586,57 @@ export function SettingsPage() {
                   />
                 </div>
 
+                <div className="flex flex-col gap-2">
+                  <Label>{t("perfModeLabel")}</Label>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface-secondary p-1">
+                    {(
+                      [
+                        { mode: "eco", label: t("perfModeEco"), hint: t("perfModeEcoHint"), icon: Leaf },
+                        { mode: "balanced", label: t("perfModeBalanced"), hint: t("perfModeBalancedHint"), icon: Gauge },
+                        { mode: "max", label: t("perfModeMax"), hint: t("perfModeMaxHint"), icon: Zap },
+                      ] as const
+                    ).map((opt) => {
+                      const PerfIcon = opt.icon;
+                      const selected = performanceMode === opt.mode;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() => setPerformanceMode(opt.mode)}
+                          className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
+                            selected
+                              ? "bg-surface text-foreground shadow-xs"
+                              : "text-muted hover:text-foreground"
+                          }`}
+                        >
+                          <PerfIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-muted">
+                    {performanceMode === "eco"
+                      ? t("perfModeEcoHint")
+                      : performanceMode === "max"
+                        ? t("perfModeMaxHint")
+                        : t("perfModeBalancedHint")}
+                  </p>
+                </div>
+
                 {!serverMode && (
-                  <div className="flex flex-col gap-2 sm:col-span-2">
+                  <div className="flex flex-col gap-2">
                     <Label htmlFor="settings-custom-port">{t("customPortLabel")}</Label>
                     <Input
                       id="settings-custom-port"
+                      fullWidth
                       variant="secondary"
                       type="number"
                       min={1024}
                       max={65535}
                       value={portInput}
                       onChange={(e) => setPortInput(e.target.value)}
-                      className="w-44 font-mono tabular-nums"
+                      className="font-mono tabular-nums"
                     />
                     <p className="text-xs text-muted">{t("customPortHint")}</p>
                   </div>
@@ -725,7 +870,16 @@ export function SettingsPage() {
 
             <Card.Content className="space-y-4">
               <div className="flex flex-col gap-2">
-                <Label htmlFor="settings-hf-home">{t("hfHomeLabel")}</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="settings-hf-home">{t("hfHomeLabel")}</Label>
+                  {storage?.disk && (
+                    <Chip size="sm" variant="soft" color="default">
+                      {t("storageDiskFreeChip")
+                        .replace("{free}", formatBytes(storage.disk.available_bytes))
+                        .replace("{mount}", storage.disk.mount_point)}
+                    </Chip>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     id="settings-hf-home"
@@ -738,6 +892,15 @@ export function SettingsPage() {
                   {isTauriRuntime() && (
                     <Button
                       variant="secondary"
+                      onPress={() => handleBrowseFolder(setHfHome)}
+                    >
+                      <FolderSearch className="h-4 w-4" />
+                      {t("browseFolderBtn")}
+                    </Button>
+                  )}
+                  {isTauriRuntime() && (
+                    <Button
+                      variant="secondary"
                       isDisabled={!hfHome.trim()}
                       onPress={() => handleOpenFolder(hfHome)}
                     >
@@ -747,9 +910,83 @@ export function SettingsPage() {
                   )}
                 </div>
                 {serverMode && <p className="text-xs text-muted">{t("serverManagedHint")}</p>}
+                {hfHomeChanged && (
+                  <div className="rounded-lg border border-border bg-surface-secondary px-3 py-2.5">
+                    <Checkbox isSelected={migrateHfHome} onChange={setMigrateHfHome}>
+                      <Checkbox.Content>
+                        <Checkbox.Control>
+                          <Checkbox.Indicator />
+                        </Checkbox.Control>
+                        <div className="space-y-0.5">
+                          <div className="text-sm font-medium text-foreground">
+                            {t("migrateHfHomeLabel")}
+                          </div>
+                          <div className="text-xs text-muted">{t("migrateHfHomeHint")}</div>
+                        </div>
+                      </Checkbox.Content>
+                    </Checkbox>
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-col gap-2">
+              {isTauriRuntime() && (
+                <div className="flex flex-col gap-2 border-t border-separator pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="settings-data-dir">{t("dataDirLabel")}</Label>
+                    {storage?.data_disk && (
+                      <Chip size="sm" variant="soft" color="default">
+                        {t("storageDiskFreeChip")
+                          .replace("{free}", formatBytes(storage.data_disk.available_bytes))
+                          .replace("{mount}", storage.data_disk.mount_point)}
+                      </Chip>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id="settings-data-dir"
+                      variant="secondary"
+                      value={dataDir}
+                      onChange={(e) => setDataDir(e.target.value)}
+                      className="min-w-[240px] flex-1"
+                    />
+                    <Button
+                      variant="secondary"
+                      onPress={() => handleBrowseFolder(setDataDir)}
+                    >
+                      <FolderSearch className="h-4 w-4" />
+                      {t("browseFolderBtn")}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      isDisabled={!dataDir.trim()}
+                      onPress={() => handleOpenFolder(dataDir)}
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                      {t("openFolderBtn")}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted">{t("dataDirHint")}</p>
+                  {dataDirChanged && (
+                    <div className="rounded-lg border border-border bg-surface-secondary px-3 py-2.5">
+                      <Checkbox isSelected={migrateDataDir} onChange={setMigrateDataDir}>
+                        <Checkbox.Content>
+                          <Checkbox.Control>
+                            <Checkbox.Indicator />
+                          </Checkbox.Control>
+                          <div className="space-y-0.5">
+                            <div className="text-sm font-medium text-foreground">
+                              {t("migrateDataDirLabel")}
+                            </div>
+                            <div className="text-xs text-muted">{t("migrateDataDirHint")}</div>
+                          </div>
+                        </Checkbox.Content>
+                      </Checkbox>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 border-t border-separator pt-4">
                 <Label htmlFor="settings-hf-token">
                   {t("hfTokenLabel")}{" "}
                   {settingsQuery.data?.hf_token_configured ? `(${t("hfTokenConfigured")})` : ""}
@@ -784,7 +1021,10 @@ export function SettingsPage() {
                   onPress={() => saveStorageMut.mutate()}
                 >
                   <Save className="h-4 w-4" />
-                  {t("saveSettingsBtn")}
+                  {saveStorageMut.isPending &&
+                  ((hfHomeChanged && migrateHfHome) || (dataDirChanged && migrateDataDir))
+                    ? t("storageMigratingBtn")
+                    : t("saveSettingsBtn")}
                 </Button>
               </div>
             </Card.Content>

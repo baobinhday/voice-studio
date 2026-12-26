@@ -45,6 +45,7 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         self._music_model: Any = None
         self._music_device: str = "cpu"
         self._task: str = "tts"
+        self._synth_calls: int = 0
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         import torch
@@ -120,12 +121,14 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         audio = out["audio"]
         sample_rate = int(out["sampling_rate"])
         duration = _write_wav(Path(req.output_path), audio, sample_rate)
-        gc.collect()
-        with contextlib.suppress(RuntimeError):
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            elif hasattr(torch, "mps") and torch.backends.mps.is_available():
-                torch.mps.empty_cache()
+        self._synth_calls += 1
+        if self._synth_calls % 50 == 0:
+            gc.collect()
+            with contextlib.suppress(RuntimeError):
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                elif hasattr(torch, "mps") and torch.backends.mps.is_available():
+                    torch.mps.empty_cache()
         return SynthesisResult(
             audio_path=req.output_path,
             sample_rate=sample_rate,
@@ -197,6 +200,7 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         self._pipe = None
         self._music_processor = None
         self._music_model = None
+        self._synth_calls = 0
         gc.collect()
         import contextlib
 
