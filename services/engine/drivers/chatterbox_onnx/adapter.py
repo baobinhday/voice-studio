@@ -128,7 +128,7 @@ def _prepare_reference_audio(
         arr = np.asarray(arr, dtype=np.float32).squeeze()
         if sr != SAMPLE_RATE and arr.size > 0:
             arr = librosa.resample(arr, orig_sr=sr, target_sr=SAMPLE_RATE).astype(np.float32)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to librosa decoding
         arr, _ = librosa.load(sample_path, sr=SAMPLE_RATE, mono=True)
         arr = np.asarray(arr, dtype=np.float32).squeeze()
 
@@ -146,7 +146,7 @@ def _prepare_reference_audio(
         arr[-fade_len:] *= ramp[::-1]
 
     gap = np.zeros(int(0.15 * SAMPLE_RATE), dtype=np.float32)
-    target_samples = int(math.ceil(target_duration_sec * SAMPLE_RATE))
+    target_samples = math.ceil(target_duration_sec * SAMPLE_RATE)
     pieces: list[Any] = [arr]
     total_len = len(arr)
     while total_len < target_samples:
@@ -209,7 +209,7 @@ class Adapter(BaseTTSAdapter):
 
         try:
             self._tokenizer = AutoTokenizer.from_pretrained(str(root), local_files_only=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 - not cached locally, fetch from the Hub
             self._tokenizer = AutoTokenizer.from_pretrained(str(root))
 
     def synthesize(self, req: SynthesisRequest) -> SynthesisResult:
@@ -341,7 +341,7 @@ class Adapter(BaseTTSAdapter):
                 import librosa  # type: ignore[import-not-found]
 
                 wav = librosa.effects.time_stretch(wav, rate=max(0.5, min(2.0, speed)))
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 - keep the original speed if stretching fails
                 pass
 
         wav = np.clip(wav, -1.0, 1.0)

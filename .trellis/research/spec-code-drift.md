@@ -41,14 +41,10 @@ Chạy ngày 2026-12-24 trên Linux x86_64, Python 3.12.3.
 |---|---|
 | `packages/studio-engine` | 78 đạt, **1 fail** |
 | `packages/mcp-bridge` | 2 đạt |
-| `services/engine` pytest | 143 đạt, **7 fail**, 2 bỏ qua |
-| `services/engine` ruff | **21 lỗi** |
+| `services/engine` pytest | 150 đạt, 2 bỏ qua (chạy lại 2026-12-26) |
+| `services/engine` ruff | Sạch (chạy lại 2026-12-26) |
 | `packages/native-worker`, `src-tauri`, build frontend | Chưa chạy |
 
 - `runtime_provisioner_downloads_and_verifies_ort_and_espeak`: máy chạy có sẵn `libespeak-ng.so.1`, engine dùng luôn bản hệ thống nên không tải; test chỉ tính trường hợp này cho macOS.
-- `test_hf_inspector` (2) và `test_vieneu_adapter`: con số cứng đã cũ (20 driver so với 33; VieNeu `1.0.4` so với `1.0.5`).
-- `test_kokoro_adapter`: test dùng tên `.dylib`, fail trên Linux.
-- `test_pool_queue_worker`: gọi mạng tới repo Hugging Face cần quyền truy cập (401).
-- `test_luxtts_adapter` (`torch.__spec__ is None`), `test_omnivoice_instruct` (`_FakeArray` thiếu `ndim`): đối tượng giả không khớp code hoặc thư viện hiện tại; chưa điều tra sâu.
 
 CI (`.github/workflows/ci.yml`) không chạy `packages/studio-engine` và `packages/native-worker`, dù đây là phần được phát hành.
