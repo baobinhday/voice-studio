@@ -1,11 +1,14 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { type ReactNode, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Input, Label, Popover, Spinner, toast } from "@heroui/react";
 import { Check, ChevronDown, Mic, Pause, Pencil, Play, Search, Star, X } from "lucide-react";
 
 import { useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import {
+  apiFetch,
+  type InstalledModel,
   type ModelPresetVoice,
   type ModelVoicesResponse,
   updateModelPresetVoiceMeta,
@@ -90,7 +93,26 @@ export function VoiceProfilePicker({
   const totalVoiceCount = unifiedPresets.length + unifiedSaved.length;
   const showFilterBar = totalVoiceCount > 6;
 
-  const defaultLabel = defaultOptionLabel || t("defaultVoiceOption");
+  // Same cache entry the pages use, so this adds no request of its own.
+  const modelsQuery = useQuery({
+    queryKey: ["models"],
+    queryFn: () => apiFetch<{ models: InstalledModel[] }>("/api/v1/models"),
+    enabled: Boolean(modelId),
+  });
+  const modelDefaultVoice =
+    modelsQuery.data?.models.find((m) => m.id === modelId)?.default_voice ?? "";
+  const effectiveInheritedVoice = inheritedVoiceValue || modelDefaultVoice;
+  const modelDefaultName =
+    !inheritedVoiceValue && modelDefaultVoice
+      ? [...presetVoices.map(toUnifiedPresetVoice), ...savedVoices.map(toUnifiedSavedVoice)].find(
+          (v) => v.value === modelDefaultVoice,
+        )?.displayName
+      : undefined;
+
+  const baseDefaultLabel = defaultOptionLabel || t("defaultVoiceOption");
+  const defaultLabel = modelDefaultName
+    ? `${baseDefaultLabel}: ${modelDefaultName}`
+    : baseDefaultLabel;
   const defaultOption = useMemo(
     () => buildDefaultVoiceOption(defaultLabel),
     [defaultLabel],
@@ -118,8 +140,8 @@ export function VoiceProfilePicker({
       if (!allowDefaultOption) {
         return placeholderOption;
       }
-      if (inheritedVoiceValue) {
-        const inherited = findByValue.get(inheritedVoiceValue);
+      if (effectiveInheritedVoice) {
+        const inherited = findByValue.get(effectiveInheritedVoice);
         if (inherited) {
           return {
             ...inherited,
@@ -140,21 +162,21 @@ export function VoiceProfilePicker({
     defaultOption,
     defaultOptionValue,
     findByValue,
-    inheritedVoiceValue,
+    effectiveInheritedVoice,
     placeholderOption,
     value,
   ]);
 
   const defaultPreviewTarget: UnifiedVoiceOption = useMemo(() => {
-    if (inheritedVoiceValue) {
-      const inherited = findByValue.get(inheritedVoiceValue);
+    if (effectiveInheritedVoice) {
+      const inherited = findByValue.get(effectiveInheritedVoice);
       if (inherited) return inherited;
     }
     const modelDefault =
       unifiedPresets.find((pv) => pv.isDefaultPreset) ?? unifiedPresets[0];
     if (modelDefault) return modelDefault;
     return defaultOption;
-  }, [defaultOption, findByValue, inheritedVoiceValue, unifiedPresets]);
+  }, [defaultOption, effectiveInheritedVoice, findByValue, unifiedPresets]);
 
   const resolveOptionBadges = (opt: UnifiedVoiceOption): string[] => {
     const badges: string[] = [];
@@ -297,9 +319,10 @@ export function VoiceProfilePicker({
   const activeBadges = resolveOptionBadges(activeOption).slice(0, 4);
 
   const getKindChipLabel = (opt: UnifiedVoiceOption): string | null => {
+    if (modelDefaultVoice && opt.value === modelDefaultVoice) return t("voiceSourceModelDefault");
     if (opt.kind === "cloned") return t("voiceSourceCloned");
     if (opt.kind === "designed") return t("voiceSourceDesigned");
-    if (opt.kind === "preset" && opt.isDefaultPreset) return t("voiceSourceModelDefault");
+    if (opt.kind === "preset" && opt.isDefaultPreset && !modelDefaultVoice) return t("voiceSourceModelDefault");
     return null;
   };
 

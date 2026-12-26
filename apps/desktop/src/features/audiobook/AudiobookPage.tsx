@@ -36,6 +36,7 @@ import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
+import { pickReferenceVoiceId } from "../../components/voice/voiceProfileUtils";
 import {
   apiFetch,
   type AudiobookChapterInput,
@@ -301,11 +302,12 @@ export function AudiobookPage() {
     if (!requiresReferenceVoice || modelVoicesQuery.isFetching || voicesQuery.isFetching) return;
     if (voices.some((v) => v.id === bookVoiceId)) return;
     if (voices.length > 0) {
-      setBookVoiceId(voices[0].id);
+      setBookVoiceId(pickReferenceVoiceId(voices, activeModel));
     } else if (bookVoiceId !== "") {
       setBookVoiceId("");
     }
   }, [
+    activeModel?.default_voice,
     bookVoiceId,
     modelVoicesQuery.isFetching,
     requiresReferenceVoice,

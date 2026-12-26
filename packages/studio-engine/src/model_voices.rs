@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 //! Zero-RAM preset voice discovery, normalization, SQLite sync, and preview cache helpers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2088,6 +2089,7 @@ mod tests {
             status: "ready".to_string(),
             metadata_json: "{}".to_string(),
             created_at: String::new(),
+            default_voice: None,
         };
 
         let voices = find_kokoro_voices(&model);
@@ -2145,6 +2147,7 @@ mod tests {
             status: "ready".to_string(),
             metadata_json: "{}".to_string(),
             created_at: String::new(),
+            default_voice: None,
         };
 
         let parsed = find_libra_voices(&model);
@@ -2181,6 +2184,7 @@ mod tests {
             status: "ready".to_string(),
             metadata_json: "{}".to_string(),
             created_at: String::new(),
+            default_voice: None,
         };
         let kitten_voices = find_kittentts_voices(&kitten_model);
         assert_eq!(kitten_voices.len(), 2);

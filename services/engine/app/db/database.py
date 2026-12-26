@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Async SQLite engine and session lifecycle with WAL mode enabled."""
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ class Database:
             cols = {row[1] for row in rows}
             if cols and "secret_key" not in cols:
                 await conn.exec_driver_sql("ALTER TABLE api_keys ADD COLUMN secret_key TEXT")
+
+            model_rows = (await conn.exec_driver_sql("PRAGMA table_info(models)")).fetchall()
+            model_cols = {row[1] for row in model_rows}
+            if model_cols and "default_voice" not in model_cols:
+                await conn.exec_driver_sql("ALTER TABLE models ADD COLUMN default_voice TEXT")
 
             vp_rows = (await conn.exec_driver_sql("PRAGMA table_info(voice_profiles)")).fetchall()
             vp_cols = {row[1] for row in vp_rows}

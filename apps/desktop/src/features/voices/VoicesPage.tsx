@@ -141,6 +141,7 @@ function SampleRow({
   onError: (msg: string) => void;
 }) {
   const { t } = useT();
+  const queryClient = useQueryClient();
   const [draftTranscript, setDraftTranscript] = useState(sample.transcript);
   const [savedFlash, setSavedFlash] = useState(false);
 
@@ -170,7 +171,11 @@ function SampleRow({
 
   const deleteSampleMut = useMutation({
     mutationFn: () => deleteVoiceSample(voiceId, sample.id),
-    onSuccess: onChanged,
+    onSuccess: () => {
+      onChanged();
+      // Without a sample left, the engine stops using this voice as a model's default.
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+    },
     onError: (err: Error) => onError(err.message),
   });
 
@@ -246,6 +251,8 @@ export function VoicesPage() {
   const useVoiceInStudio = useNavStore((s) => s.useVoiceInStudio);
   const pendingOpenCloneCreator = useNavStore((s) => s.pendingOpenCloneCreator);
   const consumeOpenCloneCreator = useNavStore((s) => s.consumeOpenCloneCreator);
+  const pendingOpenVoiceDesign = useNavStore((s) => s.pendingOpenVoiceDesign);
+  const consumeOpenVoiceDesign = useNavStore((s) => s.consumeOpenVoiceDesign);
 
   const baseUrl = useEngineUrlStore((s) => s.baseUrl);
   const [voicesTab, setVoicesTab] = useState<"library" | "design">("library");
@@ -317,6 +324,10 @@ export function VoicesPage() {
       setCreatorOpen(true);
     }
   }, [pendingOpenCloneCreator, consumeOpenCloneCreator]);
+
+  useEffect(() => {
+    if (pendingOpenVoiceDesign && consumeOpenVoiceDesign()) setVoicesTab("design");
+  }, [pendingOpenVoiceDesign, consumeOpenVoiceDesign]);
 
   useEffect(() => {
     return () => {
@@ -473,6 +484,8 @@ export function VoicesPage() {
     mutationFn: (id: string) => apiFetch(`/api/v1/voices/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["voices"] });
+      // The engine clears it wherever it was a model's default voice.
+      queryClient.invalidateQueries({ queryKey: ["models"] });
       toast.success(t("toastVoiceDeleted"));
     },
     onError: (err: Error) => {

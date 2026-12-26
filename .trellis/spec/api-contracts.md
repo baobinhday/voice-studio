@@ -7,6 +7,7 @@ Engine phục vụ ba bề mặt trên một cổng: `/api/v1/*` (native), `/v1/
 - JSON dùng `snake_case`; lỗi là `{"detail": string | object}`.
 - Giới hạn body 512 MiB (`lib.rs`); riêng `/api/v1/dubbing/video` nhận video 2 GiB và ghi thẳng ra đĩa.
 - Model nhận UUID nội bộ hoặc `org/repo` của Hugging Face; bỏ trống thì lấy model mới cài nhất của task.
+- Request không chỉ định giọng (hoặc giọng không nhận ra) dùng `default_voice` của model, đặt bằng `PUT /api/v1/models/{id}/default-voice` với `{"voice_id": "preset:<vid>" | "<id giọng đã lưu>" | null}`. Giọng đã lưu bị bỏ qua khi request có `voice_design_prompt`. `is_default` của từng giọng vẫn là mặc định gốc do model khai báo.
 - Audio trả qua `audio_url` = `/api/v1/outputs/<filename>`. Client không tự ghép đường dẫn hệ thống.
 - `speed` bị kẹp về 0.5–2.0.
 - Endpoint suy luận chờ xong job rồi mới trả lời (trừ `/v1/audio/speech` với `stream: true`); theo dõi tiến độ qua SSE.

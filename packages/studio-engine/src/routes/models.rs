@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -51,6 +51,7 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/api/v1/models/{model_id}/load", post(load_model))
         .route("/api/v1/models/{model_id}/voices", get(list_model_voices))
+        .route("/api/v1/models/{model_id}/default-voice", put(set_default_voice))
         .route(
             "/api/v1/models/{model_id}/voices/meta",
             patch(patch_model_voice_meta),
@@ -82,6 +83,12 @@ struct ModelVoicePreviewRequest {
     #[serde(default = "default_voice_id")]
     voice_id: String,
     language: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DefaultVoiceRequest {
+    /// `preset:<vid>`, a saved voice ID, or `null` for the model's built-in default.
+    voice_id: Option<String>,
 }
 
 fn default_voice_id() -> String {
@@ -232,6 +239,7 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                 "supported_tags": supported_tags,
                 "requires_tasks": requires_tasks,
                 "dependents": dependents,
+                "default_voice": m.default_voice,
             })
         })
         .collect();
@@ -370,8 +378,72 @@ async fn list_model_voices(
         "source": source,
         "supported_tags": supported_tags,
         "expression_support": expression_support,
+        "default_voice": model.default_voice,
         "voices": voices,
     })))
+}
+
+/// Set the voice `model_id` uses when a request names none.
+async fn set_default_voice(
+    AxumPath(model_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<DefaultVoiceRequest>,
+) -> Result<Json<Value>, AppError> {
+    let model = state
+        .db
+        .get_model(&model_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
+    if model.task_type != "tts" {
+        return Err(AppError::BadRequest(
+            "Only text-to-speech models have a default voice".into(),
+        ));
+    }
+
+    let voice = payload
+        .voice_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if let Some(raw) = voice {
+        let cfg = state.settings.read().await.clone();
+        if let Some(vid) = raw.strip_prefix("preset:") {
+            let (_, presets) =
+                sync_model_preset_voices(&state.db, &model, &cfg, Some(&state.pool)).await?;
+            if !presets
+                .iter()
+                .any(|p| p.preset_voice_id.as_deref() == Some(vid))
+            {
+                return Err(AppError::NotFound(format!("This model has no voice '{vid}'")));
+            }
+        } else {
+            let profile = state
+                .db
+                .get_voice_profile(raw)
+                .await?
+                .filter(|p| p.voice_type == "cloned")
+                .ok_or_else(|| AppError::NotFound(format!("Saved voice '{raw}' not found")))?;
+            let supports_cloning = load_driver_registry(&cfg)
+                .get(&model.driver_id)
+                .is_some_and(|d| d.manifest.capabilities.voice_cloning);
+            if !supports_cloning {
+                return Err(AppError::BadRequest(
+                    "This model does not support saved voices".into(),
+                ));
+            }
+            if state.db.list_voice_samples(&profile.id).await?.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Add an audio sample to this voice first".into(),
+                ));
+            }
+        }
+    }
+    if !state.db.set_model_default_voice(&model.id, voice).await? {
+        return Err(AppError::NotFound(
+            "The model or voice is no longer available".into(),
+        ));
+    }
+    Ok(Json(json!({ "model_id": model.id, "default_voice": voice })))
 }
 
 async fn patch_model_voice_meta(
@@ -532,7 +604,17 @@ async fn preview_model_preset_voice(
         .ok_or_else(|| AppError::NotFound("Model not found".into()))?;
     let cfg = state.settings.read().await.clone();
 
-    let raw_vid = payload.voice_id.trim().to_string();
+    let mut raw_vid = payload.voice_id.trim().to_string();
+    if raw_vid.is_empty() || raw_vid == "__default__" {
+        // Audition the default the user set. A saved voice has its own sample to play instead.
+        if let Some(vid) = model
+            .default_voice
+            .as_deref()
+            .and_then(|v| v.strip_prefix("preset:"))
+        {
+            raw_vid = vid.to_string();
+        }
+    }
     let is_default_voice = raw_vid.is_empty() || raw_vid == "__default__";
 
     let preset_dsp = if !is_default_voice {
@@ -1148,6 +1230,7 @@ mod tests {
             status: "installed".to_string(),
             metadata_json: "{}".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
+            default_voice: None,
         }
     }
 

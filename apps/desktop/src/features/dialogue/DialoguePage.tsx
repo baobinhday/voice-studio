@@ -32,6 +32,7 @@ import { type Locale, useT } from "../../app/i18n";
 import { useNavStore } from "../../app/nav";
 import { AudioPlayerBar } from "../../components/AudioPlayerBar";
 import { VoiceProfilePicker } from "../../components/voice/VoiceProfilePicker";
+import { pickReferenceVoiceId } from "../../components/voice/voiceProfileUtils";
 import {
   apiFetch,
   type DialogueLineInput,
@@ -246,11 +247,12 @@ export function DialoguePage() {
     if (!requiresReferenceVoice || modelVoicesQuery.isFetching || voicesQuery.isFetching) return;
     if (voices.some((v) => v.id === defaultVoiceId)) return;
     if (voices.length > 0) {
-      setDefaultVoiceId(voices[0].id);
+      setDefaultVoiceId(pickReferenceVoiceId(voices, activeModel));
     } else if (defaultVoiceId !== "") {
       setDefaultVoiceId("");
     }
   }, [
+    activeModel?.default_voice,
     defaultVoiceId,
     modelVoicesQuery.isFetching,
     requiresReferenceVoice,
