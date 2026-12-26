@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Settings;
 use crate::db::{Database, ModelRow, NewVoiceProfile, VoiceProfilePatch, VoiceProfileRow};
 use crate::error::AppError;
-use crate::workers::ModelPool;
+use crate::workers::{ModelPool, load_driver_registry, resolve_native_binary_for_driver};
 
 const ALLOWED_GENDERS: &[&str] = &["", "male", "female"];
 const ALLOWED_AGES: &[&str] = &["", "child", "teen", "young", "adult", "mature", "senior"];
@@ -565,6 +565,9 @@ fn find_qwen3_custom_voices(model: &ModelRow) -> Vec<Value> {
 }
 
 /// Discover built-in preset voices (live worker first, then zero-RAM on-disk manifests/assets).
+///
+/// Native VieNeu workers read their voices from the model's own files, so those are used directly:
+/// the voice ids stay the same whether or not the model is loaded.
 pub async fn discover_model_voices(
     model: &ModelRow,
     settings: &Settings,
@@ -573,7 +576,15 @@ pub async fn discover_model_voices(
     let mut source = "none";
     let mut raw_voices: Vec<Value> = Vec::new();
 
-    if let Some(p) = pool
+    if runs_on_native_vieneu_worker(model, settings)
+        && let Some(v) = non_empty(find_native_vieneu_voices(model, settings))
+    {
+        source = "manifest";
+        raw_voices = v;
+    }
+
+    if raw_voices.is_empty()
+        && let Some(p) = pool
         && let Some(worker) = p.get_loaded_worker(&model.id).await
         && let Ok(res) = worker
             .call("list_voices", json!({}), Duration::from_secs(15), None)
@@ -1336,6 +1347,79 @@ fn find_vieneu_sdk_asset(settings: &Settings, filename: &str) -> Option<PathBuf>
     matches.into_iter().next()
 }
 
+/// Return `true` when a compiled worker, not the Python SDK, runs this VieNeu model.
+fn runs_on_native_vieneu_worker(model: &ModelRow, settings: &Settings) -> bool {
+    let registry = load_driver_registry(settings);
+    registry.get(&model.driver_id).is_some_and(|driver| {
+        driver.manifest.id == "vieneu-tts"
+            && resolve_native_binary_for_driver(driver, Some(Path::new(&model.local_path)), settings)
+                .is_some()
+    })
+}
+
+/// Read the voices a VieNeu v3 model ships in `gguf/voices/manifest.json`.
+fn find_vieneu_manifest_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
+    for folder in candidate_model_dirs(model, settings) {
+        let manifest_path = folder.join("gguf").join("voices").join("manifest.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let def_id = parsed
+            .get("default")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let Some(arr) = parsed.get("voices").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut voices = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(vid) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(vid);
+            let raw_desc = item.get("label").and_then(Value::as_str).unwrap_or("");
+            let is_default = if def_id.is_empty() {
+                idx == 0
+            } else {
+                vid == def_id
+            };
+            voices.push(json!({
+                "id": vid,
+                "name": name,
+                "description": clean_voice_description(raw_desc, name),
+                "language": "vi",
+                "is_default": is_default,
+            }));
+        }
+        if !voices.is_empty() {
+            return voices;
+        }
+    }
+    Vec::new()
+}
+
+/// Voices a native VieNeu worker reads: the v3 manifest, or `voices.json` for the older GGUF models.
+fn find_native_vieneu_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
+    let v3 = find_vieneu_manifest_voices(model, settings);
+    if !v3.is_empty() {
+        return v3;
+    }
+    candidate_model_dirs(model, settings)
+        .iter()
+        .map(|folder| parse_voices_json_file(&folder.join("voices.json")))
+        .find(|voices| !voices.is_empty())
+        .unwrap_or_default()
+}
+
 fn find_vieneu_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
     let repo_low = model.hf_repo_id.to_ascii_lowercase();
     let filename = if repo_low.contains("turbo") {
@@ -1363,52 +1447,7 @@ fn find_vieneu_voices(model: &ModelRow, settings: &Settings) -> Vec<Value> {
         }
     }
     if merged.is_empty() {
-        for folder in candidate_model_dirs(model, settings) {
-            let manifest_path = folder.join("gguf").join("voices").join("manifest.json");
-            let Ok(raw) = fs::read_to_string(&manifest_path) else {
-                continue;
-            };
-            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let def_id = parsed
-                .get("default")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let Some(arr) = parsed.get("voices").and_then(Value::as_array) else {
-                continue;
-            };
-            let mut voices = Vec::with_capacity(arr.len());
-            for (idx, item) in arr.iter().enumerate() {
-                let Some(vid) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(vid);
-                let raw_desc = item.get("label").and_then(Value::as_str).unwrap_or("");
-                let is_default = if def_id.is_empty() {
-                    idx == 0
-                } else {
-                    vid == def_id
-                };
-                voices.push(json!({
-                    "id": vid,
-                    "name": name,
-                    "description": clean_voice_description(raw_desc, name),
-                    "language": "vi",
-                    "is_default": is_default,
-                }));
-            }
-            if !voices.is_empty() {
-                return voices;
-            }
-        }
-        return Vec::new();
+        return find_vieneu_manifest_voices(model, settings);
     }
     let mut voices = Vec::with_capacity(merged.len());
     for (idx, (vid, info)) in merged.into_iter().enumerate() {

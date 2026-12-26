@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """Zero-RAM discovery of built-in preset voices packaged with installed models."""
 
 from __future__ import annotations
@@ -20,7 +21,11 @@ from ..media.text_processor import (
     resolve_model_expression_support,
     resolve_model_supported_tags,
 )
-from ..workers.manager import DriverSpec, load_driver_registry
+from ..workers.manager import (
+    DriverSpec,
+    load_driver_registry,
+    resolve_native_binary_for_driver,
+)
 from .pool import ModelPool
 
 _KOKORO_LANG_MAP: dict[str, tuple[str, str]] = {
@@ -1013,17 +1018,39 @@ def _find_qwen3_custom_voices(record: ModelRecord) -> list[dict[str, Any]]:
     ]
 
 
+def _find_native_vieneu_voices(record: ModelRecord, settings: Settings) -> list[dict[str, Any]]:
+    """Return the model's own voices when a compiled worker runs this VieNeu model.
+
+    v3 models ship a manifest; the older GGUF models ship `voices.json`.
+    """
+    driver = load_driver_registry(settings).get(record.driver_id)
+    if driver is None or driver.manifest.id != "vieneu-tts":
+        return []
+    if resolve_native_binary_for_driver(driver, record.local_path, settings) is None:
+        return []
+    folders = _candidate_model_dirs(record, settings)
+    for relative in ("gguf/voices/manifest.json", "voices.json"):
+        for folder in folders:
+            if voices := parse_vieneu_voices_json(folder / relative):
+                return voices
+    return []
+
+
 async def discover_model_voices(
     record: ModelRecord,
     settings: Settings,
     pool: ModelPool | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Discover built-in voices: live worker first, then authoritative SDK asset/manifest (0 RAM)."""
-    source = "none"
-    raw_voices: list[dict[str, Any]] = []
+    """Discover built-in voices: live worker first, then authoritative SDK asset/manifest (0 RAM).
+
+    Native VieNeu workers read their voices from the model's own files, so those are used directly:
+    the voice ids stay the same whether or not the model is loaded.
+    """
+    raw_voices = _find_native_vieneu_voices(record, settings)
+    source = "manifest" if raw_voices else "none"
 
     worker = pool.get_loaded_worker(record.id) if pool is not None else None
-    if worker is not None:
+    if worker is not None and not raw_voices:
         with contextlib.suppress(Exception):
             res = await worker.call("list_voices", {}, timeout=15.0)
             worker_voices = res.get("voices") or []
@@ -1513,8 +1540,12 @@ async def list_voice_profiles_from_db(
     voice_type: str = "all",
     model_id_or_repo: str | None = None,
     favorite: bool | None = None,
+    current_presets_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Query VoiceProfile rows directly from SQLite with optional type/model/favorite filters."""
+    """Query VoiceProfile rows directly from SQLite with optional type/model/favorite filters.
+
+    `current_presets_only` with a model filter leaves out saved presets the model no longer offers.
+    """
     if voice_type != "cloned":
         await ensure_installed_presets_synced(state, model_id_or_repo=model_id_or_repo)
 
@@ -1532,6 +1563,17 @@ async def list_voice_profiles_from_db(
                 for m in models
                 if m.id.lower() == model_filter or m.hf_repo_id.strip().lower() == model_filter
             }
+
+        current_preset_ids: set[str] | None = None
+        if current_presets_only and matched_model_ids and voice_type != "cloned":
+            current_preset_ids = set()
+            for m in models:
+                if m.id in matched_model_ids:
+                    _, synced = await sync_model_preset_voices(
+                        session=session, record=m, settings=state.settings, pool=state.pool
+                    )
+                    current_preset_ids.update(row.id for row in synced)
+            await session.commit()
 
         stmt = select(VoiceProfile)
         if voice_type in {"cloned", "preset"}:
@@ -1552,6 +1594,12 @@ async def list_voice_profiles_from_db(
                 continue
             if p.voice_type == "cloned" and voice_type == "preset":
                 continue
+        if (
+            current_preset_ids is not None
+            and p.voice_type == "preset"
+            and p.id not in current_preset_ids
+        ):
+            continue
         filtered.append(p)
 
     filtered.sort(

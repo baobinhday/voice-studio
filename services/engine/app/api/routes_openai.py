@@ -1,3 +1,4 @@
+# Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 """OpenAI-compatible audio endpoints (/v1/models, /v1/audio/speech, /v1/audio/transcriptions)."""
 
 from __future__ import annotations
@@ -78,6 +79,7 @@ async def openai_list_voices(
             request.app.state,
             voice_type=type,
             model_id_or_repo=model,
+            current_presets_only=True,
         )
     )
     return {
