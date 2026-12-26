@@ -8,6 +8,7 @@ on:
 jobs:
   python-engine:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -19,6 +20,9 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           if [ "$RUNNER_OS" = "macOS" ]; then brew install ffmpeg; fi
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
       - name: Sync & test Python engine
         run: |
           uv sync --directory services/engine --python 3.12
@@ -27,6 +31,7 @@ jobs:
 
   desktop-and-rust:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}

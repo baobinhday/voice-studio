@@ -1,10 +1,12 @@
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The web app has no dependencies of its own: it builds the desktop UI with the desktop toolchain.
 const requireFromDesktop = createRequire(new URL("../desktop/package.json", import.meta.url));
-const { default: react } = await import(requireFromDesktop.resolve("@vitejs/plugin-react"));
-const { default: tailwindcss } = await import(requireFromDesktop.resolve("@tailwindcss/vite"));
+// Windows only accepts file:// URLs, not absolute paths, in import().
+const importFromDesktop = (id: string) => import(pathToFileURL(requireFromDesktop.resolve(id)).href);
+const { default: react } = await importFromDesktop("@vitejs/plugin-react");
+const { default: tailwindcss } = await importFromDesktop("@tailwindcss/vite");
 
 const engineUrl = process.env.VOICE_STUDIO_ENGINE_URL ?? "http://127.0.0.1:6868";
 

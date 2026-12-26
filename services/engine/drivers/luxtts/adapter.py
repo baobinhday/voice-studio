@@ -136,7 +136,7 @@ def _ensure_luxtts_repo() -> Path:
                 zip_file = tmp_dir / "luxtts.zip"
                 extract_dir = tmp_dir / "extracted"
                 extract_dir.mkdir(parents=True, exist_ok=True)
-                urllib.request.urlretrieve(LUXTTS_ZIP_URL, str(zip_file))  # noqa: S310
+                urllib.request.urlretrieve(LUXTTS_ZIP_URL, str(zip_file))
                 _safe_extract_zip(zip_file, extract_dir)
                 candidates = [
                     p for p in extract_dir.iterdir() if (p / "zipvoice" / "luxvoice.py").is_file()

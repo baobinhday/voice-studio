@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import sys
 import types
@@ -62,6 +63,7 @@ def test_global_worker_runner_torch_jit_shim(monkeypatch: pytest.MonkeyPatch) ->
 
     fake_jit = types.SimpleNamespace()
     fake_torch = types.ModuleType("torch")
+    fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
     fake_torch.jit = fake_jit  # type: ignore[attr-defined]
     fake_torch.nn = types.SimpleNamespace(Module=type("FakeBaseModule", (), {}))  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "torch", fake_torch)

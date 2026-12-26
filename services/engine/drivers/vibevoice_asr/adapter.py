@@ -126,7 +126,7 @@ class Adapter(BaseSTTAdapter):
             parsed = self._processor.decode(generated_ids, return_format="parsed")[0]
             if isinstance(parsed, list):
                 text, segments = _parse_vibevoice_asr_output(json.dumps(parsed, ensure_ascii=False))
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 - fall back to parsing the raw text below
             pass
 
         if not segments:

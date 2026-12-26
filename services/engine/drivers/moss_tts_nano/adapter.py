@@ -68,7 +68,7 @@ def _apply_speed_to_wav(path: Path, speed: float) -> tuple[int, float]:
     rate = max(0.5, min(float(speed), 2.0))
     if abs(rate - 1.0) <= 0.02 or arr.size < 16:
         return int(sr), float(arr.size / max(int(sr), 1))
-    new_len = max(1, int(round(arr.size / rate)))
+    new_len = max(1, round(arr.size / rate))
     old_idx = np.linspace(0.0, arr.size - 1, num=arr.size, dtype=np.float64)
     new_idx = np.linspace(0.0, arr.size - 1, num=new_len, dtype=np.float64)
     stretched = np.interp(new_idx, old_idx, arr).astype(np.float32)
