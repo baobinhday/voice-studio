@@ -31,8 +31,10 @@ export function CopyableId({ label, value }: { label?: string; value: string }) 
       onClick={() => void handleCopy()}
       className="flex max-w-full cursor-pointer items-start gap-1.5 text-left text-[11px] text-muted hover:text-foreground"
     >
-      {label && <span className="shrink-0">{label}:</span>}
-      <span className="min-w-0 font-mono break-all">{value}</span>
+      <span className="min-w-0">
+        {label && `${label}: `}
+        <span className="font-mono break-all">{value}</span>
+      </span>
       <Icon className={`mt-0.5 h-3 w-3 shrink-0 ${copied ? "text-success" : ""}`} />
     </button>
   );
