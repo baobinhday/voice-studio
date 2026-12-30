@@ -247,6 +247,31 @@ async def upload_project_audio(
     }
 
 
+def _resolve_clip_audio_path(outputs_root: Path, raw_audio_path: str) -> Path:
+    """Resolve a timeline clip path strictly inside canonical outputs_root.
+
+    Returns an identical 400 error for out-of-root, symlink-escaped, missing, or
+    non-file paths to prevent both path traversal and filesystem existence probing.
+    """
+    trimmed = raw_audio_path.strip()
+    if not trimmed or "\x00" in trimmed:
+        raise HTTPException(status_code=400, detail="Invalid clip audio path")
+    raw_path = Path(trimmed)
+    if raw_path.is_absolute():
+        candidate = raw_path
+    else:
+        if raw_path.drive or raw_path.root or any(part == ".." for part in raw_path.parts):
+            raise HTTPException(status_code=400, detail="Invalid clip audio path")
+        candidate = outputs_root / raw_path
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="Invalid clip audio path") from exc
+    if resolved == outputs_root or not resolved.is_relative_to(outputs_root) or not resolved.is_file():
+        raise HTTPException(status_code=400, detail="Invalid clip audio path")
+    return resolved
+
+
 @router.post("/projects/{project_id}/export")
 async def export_project(
     project_id: str,
@@ -292,12 +317,11 @@ async def export_project(
                 for t in proj_data["tracks"]  # type: ignore[attr-defined]
             ]
 
-    outputs_root = state.settings.outputs_dir.resolve()
+    state.settings.outputs_dir.mkdir(parents=True, exist_ok=True)
+    outputs_root = state.settings.outputs_dir.resolve(strict=True)
     for tr in track_specs:
         for clip in tr.clips:
-            raw_path = Path(clip.audio_path)
-            if not raw_path.is_absolute():
-                clip.audio_path = str((outputs_root / raw_path.name).resolve())
+            clip.audio_path = str(_resolve_clip_audio_path(outputs_root, clip.audio_path))
 
     filename = f"timeline_{uuid4().hex[:10]}.{payload.output_format}"
     out_path = state.settings.outputs_dir / filename

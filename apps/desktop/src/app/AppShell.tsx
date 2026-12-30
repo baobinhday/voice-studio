@@ -1,5 +1,5 @@
 // Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Popover, toast, Tooltip } from "@heroui/react";
 import {
@@ -80,6 +80,8 @@ export function AppShell({ children }: AppShellProps) {
 
   const [collapsed, setCollapsed] = useState(readInitialCollapsed);
   const [systemOpen, setSystemOpen] = useState(false);
+  const [optimisticPerfMode, setOptimisticPerfMode] = useState<PerformanceMode | null>(null);
+  const perfReqSeqRef = useRef(0);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -123,33 +125,50 @@ export function AppShell({ children }: AppShellProps) {
   });
 
   const setPerfModeMut = useMutation({
-    mutationFn: (mode: PerformanceMode) =>
+    mutationFn: ({ mode }: { mode: PerformanceMode; seq: number }) =>
       apiFetch("/api/v1/settings", {
         method: "PATCH",
         body: JSON.stringify({ performance_mode: mode }),
       }),
-    onMutate: async (mode) => {
-      await queryClient.cancelQueries({ queryKey: ["system-status"] });
-      const prev = queryClient.getQueryData<SystemStatus>(["system-status"]);
-      if (prev?.config) {
+    onSuccess: (_data, { mode, seq }) => {
+      const prevStatus = queryClient.getQueryData<SystemStatus>(["system-status"]);
+      if (prevStatus?.config) {
         queryClient.setQueryData<SystemStatus>(["system-status"], {
-          ...prev,
-          config: { ...prev.config, performance_mode: mode },
+          ...prevStatus,
+          config: { ...prevStatus.config, performance_mode: mode },
         });
       }
-      return { prev };
+      queryClient.setQueryData<Record<string, unknown>>(["settings"], (prev) =>
+        prev ? { ...prev, performance_mode: mode } : prev,
+      );
+      if (perfReqSeqRef.current === seq) {
+        setOptimisticPerfMode(null);
+        queryClient.invalidateQueries({ queryKey: ["settings"] });
+        queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      }
     },
-    onError: (err: Error, _mode, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData(["system-status"], ctx.prev);
+    onError: (err: Error, { seq }) => {
+      if (perfReqSeqRef.current === seq) {
+        setOptimisticPerfMode(null);
       }
       toast.danger(t("toastErrorTitle"), { description: err.message, timeout: 6000 });
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["system-status"] });
-      queryClient.invalidateQueries({ queryKey: ["settings"] });
-    },
   });
+
+  const handleSelectPerfMode = (mode: PerformanceMode) => {
+    if (mode === perfMode) return;
+    const seq = perfReqSeqRef.current + 1;
+    perfReqSeqRef.current = seq;
+    setOptimisticPerfMode(mode);
+    const prev = queryClient.getQueryData<SystemStatus>(["system-status"]);
+    if (prev?.config) {
+      queryClient.setQueryData<SystemStatus>(["system-status"], {
+        ...prev,
+        config: { ...prev.config, performance_mode: mode },
+      });
+    }
+    setPerfModeMut.mutate({ mode, seq });
+  };
 
   const sys = statusQuery.data;
   const slots = sys ? Object.values(sys.pool.slots) : [];
@@ -255,7 +274,8 @@ export function AppShell({ children }: AppShellProps) {
     );
   };
 
-  const perfMode: PerformanceMode = sys?.config?.performance_mode ?? "balanced";
+  const perfMode: PerformanceMode =
+    optimisticPerfMode ?? sys?.config?.performance_mode ?? "balanced";
   const perfOptions: Array<{
     mode: PerformanceMode;
     label: string;
@@ -454,9 +474,9 @@ export function AppShell({ children }: AppShellProps) {
                         <button
                           key={opt.mode}
                           type="button"
-                          disabled={setPerfModeMut.isPending}
-                          onClick={() => setPerfModeMut.mutate(opt.mode)}
-                          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
+                          aria-pressed={selected}
+                          onClick={() => handleSelectPerfMode(opt.mode)}
+                          className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
                             selected
                               ? "bg-surface text-foreground shadow-xs"
                               : "text-muted hover:text-foreground"

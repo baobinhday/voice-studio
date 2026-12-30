@@ -336,6 +336,24 @@ impl WorkerProcess {
                     .get("message")
                     .and_then(Value::as_str)
                     .map_or_else(|| err.to_string(), str::to_string);
+                if err_msg.contains("sys.exit(") {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let tail_bytes = tr.stderr_tail.lock().await.clone();
+                    let tail_text = String::from_utf8_lossy(&tail_bytes).trim().to_string();
+                    if !tail_text.is_empty() {
+                        let snippet: String = {
+                            let chars: Vec<char> = tail_text.chars().collect();
+                            if chars.len() > 500 {
+                                format!("...{}", chars[chars.len() - 500..].iter().collect::<String>())
+                            } else {
+                                tail_text
+                            }
+                        };
+                        return Err(AppError::Internal(format!(
+                            "Worker RPC error ({method}): {err_msg} | stderr: {snippet}"
+                        )));
+                    }
+                }
                 return Err(AppError::Internal(format!(
                     "Worker RPC error ({method}): {err_msg}"
                 )));

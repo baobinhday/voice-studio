@@ -189,8 +189,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     write_runtime_file(&runtime_file, &bind_host, cfg.port, std::process::id())?;
 
     let http_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(120))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()?;
     let parent_pid = cfg.parent_pid;
     let state = Arc::new(AppState {

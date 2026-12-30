@@ -146,3 +146,116 @@ async def test_timeline_crud_mix_ducking_mute_solo_and_export(tmp_path: Path) ->
         )
         assert exp_solo.status_code == 200
         assert exp_solo.json()["duration_sec"] < 1.2
+
+
+@pytest.mark.asyncio
+async def test_timeline_export_rejects_paths_outside_outputs_root(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", hf_home=tmp_path / "hf")
+    app = create_app(cfg)
+
+    outside_file = tmp_path / "outside_secret.wav"
+    _write_tone_wav(outside_file, freq=440.0, duration_sec=0.2)
+    missing_outside = tmp_path / "nonexistent_secret.wav"
+
+    sibling_dir = tmp_path / "outputs_evil"
+    sibling_file = sibling_dir / "x.wav"
+    _write_tone_wav(sibling_file, freq=330.0, duration_sec=0.2)
+
+    nested_dir = cfg.outputs_dir / "stems_sub"
+    nested_clip = nested_dir / "clip.wav"
+    _write_tone_wav(nested_clip, freq=520.0, duration_sec=0.25)
+
+    escape_link = cfg.outputs_dir / "escape_link.wav"
+    symlink_supported = False
+    try:
+        escape_link.symlink_to(outside_file)
+        symlink_supported = True
+    except OSError:
+        symlink_supported = False
+
+    def _track_with(audio_path: str) -> list[dict[str, object]]:
+        return [
+            {
+                "name": "Voice 1",
+                "track_type": "voice",
+                "clips": [
+                    {
+                        "label": "Clip",
+                        "audio_path": audio_path,
+                        "start_sec": 0.0,
+                        "offset_sec": 0.0,
+                        "duration_sec": 0.2,
+                    }
+                ],
+            }
+        ]
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client,
+    ):
+        create_res = await client.post("/api/v1/projects", json={"name": "Containment Test"})
+        assert create_res.status_code == 200
+        project_id = create_res.json()["id"]
+
+        # 1. Absolute existing outside path
+        res_existing = await client.post(
+            f"/api/v1/projects/{project_id}/export",
+            json={"output_format": "wav", "tracks": _track_with(str(outside_file))},
+        )
+        assert res_existing.status_code == 400
+        assert res_existing.json() == {"detail": "Invalid clip audio path"}
+
+        # 2. Absolute non-existent outside path (must match byte-for-byte to avoid existence oracle)
+        res_missing = await client.post(
+            f"/api/v1/projects/{project_id}/export",
+            json={"output_format": "wav", "tracks": _track_with(str(missing_outside))},
+        )
+        assert res_missing.status_code == 400
+        assert res_missing.content == res_existing.content
+
+        # 3. Relative traversal & sibling prefix bypass
+        for bad_path in ("../outside_secret.wav", str(sibling_file)):
+            res_bad = await client.post(
+                f"/api/v1/projects/{project_id}/export",
+                json={"output_format": "wav", "tracks": _track_with(bad_path)},
+            )
+            assert res_bad.status_code == 400
+            assert res_bad.content == res_existing.content
+
+        # 4. Symlink inside outputs_dir pointing outside
+        if symlink_supported:
+            for link_ref in ("escape_link.wav", str(escape_link)):
+                res_link = await client.post(
+                    f"/api/v1/projects/{project_id}/export",
+                    json={"output_format": "wav", "tracks": _track_with(link_ref)},
+                )
+                assert res_link.status_code == 400
+                assert res_link.content == res_existing.content
+
+        # 5. DB-stored outside path exported with tracks=None
+        save_res = await client.put(
+            f"/api/v1/projects/{project_id}",
+            json={"name": "Containment Test", "tracks": _track_with(str(outside_file))},
+        )
+        assert save_res.status_code == 200
+        res_db = await client.post(
+            f"/api/v1/projects/{project_id}/export",
+            json={"output_format": "wav"},
+        )
+        assert res_db.status_code == 400
+        assert res_db.content == res_existing.content
+
+        # 6. Valid nested clip inside outputs_dir passes path containment
+        if shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").is_file():
+            res_valid = await client.post(
+                f"/api/v1/projects/{project_id}/export",
+                json={
+                    "output_format": "wav",
+                    "normalize_lufs": None,
+                    "bgm_ducking": False,
+                    "tracks": _track_with("stems_sub/clip.wav"),
+                },
+            )
+            assert res_valid.status_code == 200
+            assert Path(res_valid.json()["audio_path"]).is_file()

@@ -218,11 +218,15 @@ impl RuntimeProvisioner {
         settings: &Settings,
         event_bus: Option<&EventBus>,
     ) -> Result<(PathBuf, Option<PathBuf>), AppError> {
-        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings) {
+        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings)
+            && (!cfg!(windows) || data.is_some())
+        {
             return Ok((lib, data));
         }
         let _guard = self.espeak_lock.lock().await;
-        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings) {
+        if let (Some(lib), data) = resolve_espeak_ng_dylib(settings)
+            && (!cfg!(windows) || data.is_some())
+        {
             return Ok((lib, data));
         }
         if runtime_downloads_disabled() {

@@ -74,7 +74,7 @@ async fn spawn_mock_hf_hub() -> (String, tokio::task::JoinHandle<()>) {
                         "pipeline_tag": "text-to-speech",
                         "tags": ["text-to-speech", "onnx"],
                         "siblings": [
-                            { "rfilename": "config.json", "size": 25 },
+                            { "rfilename": "config.json", "size": 23 },
                             { "rfilename": "model.onnx", "size": 12 }
                         ]
                     }))

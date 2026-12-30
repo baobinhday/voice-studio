@@ -344,12 +344,18 @@ def run_worker_loop(adapter_path: Path) -> int:
             if should_exit:
                 return 0
         except SystemExit as exc:
+            tb_text = traceback.format_exc()
+            file_lines = [ln.strip() for ln in tb_text.splitlines() if ln.strip().startswith('File "')]
+            last_frame = file_lines[-1] if file_lines else ""
+            msg = f"Worker adapter called sys.exit({exc.code})"
+            if last_frame:
+                msg += f" at {last_frame}"
             _write_response(
                 req_id,
                 error={
                     "code": -32000,
-                    "message": f"Worker adapter called sys.exit({exc.code})",
-                    "traceback": traceback.format_exc(),
+                    "message": msg,
+                    "traceback": tb_text,
                 },
             )
         except Exception as exc:

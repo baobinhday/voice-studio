@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Cpu,
   Download,
+  Heart,
   Info,
   MemoryStick,
   Mic,
@@ -32,10 +33,11 @@ import { AboutModal } from "./AboutModal";
 import { LocaleFlag } from "./LocaleFlag";
 import {
   clearStartupClientErrors,
+  openBugReportModal,
   recordClientError,
-  reportIssueToGitHub,
   useDiagnosticsStore,
 } from "../lib/bugReport";
+import { openDonateModal } from "../lib/donate";
 import {
   apiFetch,
   cancelHfDownload,
@@ -43,7 +45,6 @@ import {
   getDesktopSidecarStatus,
   type InstalledModel,
   isTauriRuntime,
-  openExternalUrl,
   pauseHfDownload,
   restartDesktopEngine,
   resumeHfDownload,
@@ -53,21 +54,6 @@ import {
   useProductionProgressStore,
 } from "../lib/api";
 import { checkLatestRelease, HAS_UPDATE_CHECK } from "../lib/updateCheck";
-
-const TELEGRAM_SUPPORT_URL = "https://t.me/+cnKrptqQetg1NTY1";
-
-function TelegramIcon({ className = "h-4 w-4" }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z" />
-    </svg>
-  );
-}
 
 function shortRepoName(repoId: string): string {
   const parts = repoId.split("/");
@@ -927,7 +913,7 @@ export function TopNavBar() {
               variant="ghost"
               aria-label={t("navBarReportBug")}
               onPress={() => {
-                void reportIssueToGitHub();
+                openBugReportModal();
               }}
               className="relative h-8 w-8 rounded-lg border border-danger/45 bg-danger/10 text-danger transition-colors hover:bg-danger/15"
             >
@@ -941,26 +927,19 @@ export function TopNavBar() {
           </Tooltip>
         )}
 
-        {/* Telegram Support Group Link */}
+        {/* Donate Modal Trigger */}
         <Tooltip delay={150}>
           <Button
             isIconOnly
             size="sm"
             variant="ghost"
-            aria-label={t("navBarTelegram")}
-            onPress={() => {
-              openExternalUrl(TELEGRAM_SUPPORT_URL).catch((err) => {
-                toast.danger(t("toastErrorTitle"), {
-                  description: err instanceof Error ? err.message : String(err),
-                  timeout: 6000,
-                });
-              });
-            }}
-            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-foreground transition-colors hover:bg-surface-secondary"
+            aria-label={t("navBarDonate")}
+            onPress={openDonateModal}
+            className="h-8 w-8 rounded-lg border border-separator bg-surface-secondary/70 text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10"
           >
-            <TelegramIcon className="h-4 w-4" />
+            <Heart className="h-4 w-4" />
           </Button>
-          <Tooltip.Content>{t("navBarTelegram")}</Tooltip.Content>
+          <Tooltip.Content>{t("navBarDonate")}</Tooltip.Content>
         </Tooltip>
 
         {/* About Modal Trigger */}

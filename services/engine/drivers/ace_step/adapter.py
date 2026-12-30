@@ -202,6 +202,16 @@ def _is_oom_error(exc_or_msg: Any) -> bool:
     )
 
 
+def _is_cuda_arch_error(exc_or_msg: Any) -> bool:
+    """Return True when the installed PyTorch wheel lacks kernels for the active CUDA GPU."""
+    msg = str(exc_or_msg).lower()
+    return (
+        "no kernel image is available" in msg
+        or "not compatible with the current pytorch installation" in msg
+        or ("cuda capability" in msg and "not supported" in msg)
+    )
+
+
 def _is_mps_bf16_error(exc_or_msg: Any) -> bool:
     """Return True when an error indicates MPS bfloat16 incompatibility or numeric overflow."""
     msg = str(exc_or_msg).lower()
@@ -441,7 +451,19 @@ class Adapter(BaseMusicAdapter):
                     torch_device, offload_to_cpu, offload_dit_to_cpu, target_dtype
                 )
             except Exception as dit_exc:
-                if torch_device in {"mps", "cuda"} and _is_oom_error(dit_exc):
+                if torch_device == "cuda" and _is_cuda_arch_error(dit_exc):
+                    logger.warning(
+                        "ACE-Step CUDA kernel incompatible with GPU; falling back to CPU float32: %s",
+                        dit_exc,
+                    )
+                    self._dit = None
+                    _clear_torch_memory()
+                    effective_torch_device = "cpu"
+                    effective_dtype = "float32"
+                    effective_offload = True
+                    effective_offload_dit = True
+                    self._dit = self._init_dit("cpu", True, True, "float32")
+                elif torch_device in {"mps", "cuda"} and _is_oom_error(dit_exc):
                     logger.warning(
                         "ACE-Step %s out of memory during DiT init; retrying fallback: %s",
                         torch_device.upper(),
@@ -508,9 +530,11 @@ class Adapter(BaseMusicAdapter):
                         _check_init_result(lm_res, "5Hz-LM")
                         self._lm = lm
                     except Exception as lm_exc:
-                        if _is_oom_error(lm_exc):
+                        if _is_oom_error(lm_exc) or (
+                            effective_torch_device == "cuda" and _is_cuda_arch_error(lm_exc)
+                        ):
                             logger.warning(
-                                "ACE-Step 5Hz-LM skipped due to memory constraints; continuing in DiT-only mode: %s",
+                                "ACE-Step 5Hz-LM skipped due to memory/CUDA compatibility constraints; continuing in DiT-only mode: %s",
                                 lm_exc,
                             )
                             _clear_torch_memory()
@@ -885,6 +909,23 @@ class Adapter(BaseMusicAdapter):
                             or None,
                         )
                 except Exception as exc:
+                    if self._effective_torch_device == "cuda" and _is_cuda_arch_error(exc):
+                        logger.warning(
+                            "ACE-Step CUDA kernel incompatible during generation; falling back to CPU float32: %s",
+                            exc,
+                        )
+                        legacy_lm = None
+                        legacy_ephemeral_lm = None
+                        use_legacy_lm = False
+                        planned_codes = ""
+                        self._dit = None
+                        _clear_torch_memory()
+                        self._dit = self._init_dit("cpu", True, True, "float32")
+                        self._effective_torch_device = "cpu"
+                        self._effective_dtype = "float32"
+                        self._offload_to_cpu = True
+                        self._offload_dit_to_cpu = True
+                        continue
                     if _is_oom_error(exc):
                         legacy_lm = None
                         legacy_ephemeral_lm = None

@@ -527,24 +527,47 @@ fn standard_os_espeak_paths() -> &'static [&'static str] {
     }
 }
 
+fn normalize_espeak_data_parent(raw: &Path) -> Option<PathBuf> {
+    if raw.join("espeak-ng-data").join("phontab").is_file() {
+        return Some(raw.to_path_buf());
+    }
+    let is_data_leaf = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("espeak-ng-data"));
+    if is_data_leaf && raw.join("phontab").is_file() {
+        return raw.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+fn is_valid_espeak_data_parent(dir: &Path) -> bool {
+    dir.join("espeak-ng-data").join("phontab").is_file()
+}
+
 /// Locate dynamic `libespeak-ng` shared library and optional `espeak-ng-data` parent dir.
 #[must_use]
 pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut data_dir = env::var("ESPEAK_NG_DATA_PATH")
-        .ok()
-        .map(|s| PathBuf::from(s.trim()))
-        .filter(|p| p.is_dir());
+    let mut data_dir = ["ESPEAK_NG_DATA_PATH", "ESPEAK_DATA_PATH"]
+        .iter()
+        .find_map(|key| {
+            env::var(key)
+                .ok()
+                .and_then(|s| normalize_espeak_data_parent(Path::new(s.trim())))
+        });
 
     if let Ok(explicit_lib) = env::var("ESPEAK_NG_DYLIB_PATH") {
         let p = PathBuf::from(explicit_lib.trim());
         if p.is_file() {
             if data_dir.is_none()
                 && let Some(parent) = p.parent()
-                && parent.join("espeak-ng-data").is_dir()
+                && is_valid_espeak_data_parent(parent)
             {
                 data_dir = Some(parent.to_path_buf());
             }
-            return (Some(p), data_dir);
+            if !cfg!(windows) || data_dir.is_some() {
+                return (Some(p), data_dir);
+            }
         }
     }
 
@@ -557,8 +580,8 @@ pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<
         &["libespeak-ng.so.1", "libespeak-ng.so"]
     };
 
-    if espeak_dir.is_dir() {
-        if data_dir.is_none() && espeak_dir.join("espeak-ng-data").is_dir() {
+    if espeak_dir.is_dir() && is_valid_espeak_data_parent(&espeak_dir) {
+        if data_dir.is_none() {
             data_dir = Some(espeak_dir.clone());
         }
         for name in lib_names {
@@ -589,16 +612,113 @@ pub fn resolve_espeak_ng_dylib(settings: &Settings) -> (Option<PathBuf>, Option<
     for sys_path in standard_os_espeak_paths() {
         let p = Path::new(sys_path);
         if p.is_file() {
-            if data_dir.is_none()
-                && let Some(parent) = p.parent()
-                && parent.join("espeak-ng-data").is_dir()
-            {
-                data_dir = Some(parent.to_path_buf());
+            let sys_data = data_dir.clone().or_else(|| {
+                p.parent()
+                    .filter(|parent| is_valid_espeak_data_parent(parent))
+                    .map(Path::to_path_buf)
+            });
+            if !cfg!(windows) || sys_data.is_some() {
+                return (Some(p.to_path_buf()), sys_data);
             }
-            return (Some(p.to_path_buf()), data_dir);
         }
     }
     (None, data_dir)
+}
+
+fn materialize_bin_shim(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Ok(existing_meta) = fs::symlink_metadata(dst) {
+        if existing_meta.file_type().is_symlink() {
+            if fs::read_link(dst).is_ok_and(|target| target == src) {
+                return Ok(());
+            }
+            let _ = fs::remove_file(dst);
+        } else if let Ok(src_meta) = fs::metadata(src)
+            && existing_meta.is_file()
+            && existing_meta.len() == src_meta.len()
+        {
+            return Ok(());
+        } else {
+            let _ = fs::remove_file(dst);
+        }
+    }
+    if fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(dst) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(dst, perms);
+        }
+    }
+    Ok(())
+}
+
+fn ensure_ffmpeg_path_shims_from(
+    settings: &Settings,
+    ffmpeg_bin: Option<&str>,
+    ffprobe_bin: Option<&str>,
+) -> Option<PathBuf> {
+    let ff_src = ffmpeg_bin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())?;
+
+    let (ff_name, fp_name) = if cfg!(windows) {
+        ("ffmpeg.exe", "ffprobe.exe")
+    } else {
+        ("ffmpeg", "ffprobe")
+    };
+
+    let already_standard = ff_src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            if cfg!(windows) {
+                n.eq_ignore_ascii_case(ff_name)
+            } else {
+                n == ff_name
+            }
+        });
+    if already_standard {
+        return ff_src.parent().map(Path::to_path_buf);
+    }
+
+    let bin_dir = settings.runtimes_dir().join("bin");
+    fs::create_dir_all(&bin_dir).ok()?;
+    materialize_bin_shim(&ff_src, &bin_dir.join(ff_name)).ok()?;
+
+    if let Some(fp_src) = ffprobe_bin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        let _ = materialize_bin_shim(&fp_src, &bin_dir.join(fp_name));
+    }
+    Some(bin_dir)
+}
+
+fn prepend_path_dir(env_map: &mut HashMap<String, String>, dir: &Path) {
+    let mut paths = vec![dir.to_path_buf()];
+    if let Some(existing) = env_map.get("PATH").filter(|v| !v.is_empty()) {
+        for p in env::split_paths(existing) {
+            if p != dir {
+                paths.push(p);
+            }
+        }
+    }
+    if let Ok(joined) = env::join_paths(paths) {
+        env_map.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    }
 }
 
 /// Stream-hash `path` with SHA-256 and compare in constant time.
@@ -675,10 +795,18 @@ pub fn build_sanitized_env(settings: &Settings) -> HashMap<String, String> {
         );
     }
     if let Some(data) = espeak_data {
-        env_map.insert(
-            "ESPEAK_NG_DATA_PATH".to_string(),
-            data.to_string_lossy().into_owned(),
-        );
+        let data_str = data.to_string_lossy().into_owned();
+        env_map.insert("ESPEAK_NG_DATA_PATH".to_string(), data_str.clone());
+        env_map.insert("ESPEAK_DATA_PATH".to_string(), data_str);
+    }
+    let ffmpeg_env = env_map.get("VOICE_STUDIO_FFMPEG_BIN").cloned();
+    let ffprobe_env = env_map.get("VOICE_STUDIO_FFPROBE_BIN").cloned();
+    if let Some(shim_dir) = ensure_ffmpeg_path_shims_from(
+        settings,
+        ffmpeg_env.as_deref(),
+        ffprobe_env.as_deref(),
+    ) {
+        prepend_path_dir(&mut env_map, &shim_dir);
     }
     let (sea_lib, sea_dict) = resolve_sea_g2p_runtime(settings);
     if let Some(lib) = sea_lib {
@@ -754,6 +882,7 @@ mod tests {
         let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
         let espeak_dir = cfg.runtimes_dir().join("espeak-ng");
         fs::create_dir_all(espeak_dir.join("espeak-ng-data")).unwrap();
+        fs::write(espeak_dir.join("espeak-ng-data").join("phontab"), b"tab").unwrap();
 
         let versioned = espeak_dir.join("libespeak-ng.1.52.0.1.dylib");
         fs::write(&versioned, b"espeak").unwrap();
@@ -762,6 +891,63 @@ mod tests {
         let (lib, data) = resolve_espeak_ng_dylib(&cfg);
         assert_eq!(lib, Some(versioned));
         assert_eq!(data, Some(espeak_dir));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_espeak_ng_dylib_rejects_managed_dir_missing_phontab() {
+        let root = env::temp_dir().join(format!("vs_rt_espeak_nopht_{}", Uuid::new_v4().simple()));
+        let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let espeak_dir = cfg.runtimes_dir().join("espeak-ng");
+        fs::create_dir_all(espeak_dir.join("espeak-ng-data")).unwrap();
+        let lib_file = espeak_dir.join(if cfg!(windows) {
+            "espeak-ng.dll"
+        } else {
+            "libespeak-ng.dylib"
+        });
+        fs::write(&lib_file, b"espeak").unwrap();
+
+        let (lib, data) = resolve_espeak_ng_dylib(&cfg);
+        assert_ne!(lib.as_deref(), Some(lib_file.as_path()));
+        assert_ne!(data.as_deref(), Some(espeak_dir.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_sanitized_env_exposes_bundled_ffmpeg_shim_on_path() {
+        let root = env::temp_dir().join(format!("vs_rt_ffmpeg_{}", Uuid::new_v4().simple()));
+        let cfg = Settings::for_dirs(root.join("data"), root.join("hf"));
+        let src_dir = root.join("bundle");
+        fs::create_dir_all(&src_dir).unwrap();
+        let fake_ffmpeg = src_dir.join(if cfg!(windows) {
+            "voice-studio-ffmpeg.exe"
+        } else {
+            "voice-studio-ffmpeg"
+        });
+        fs::write(&fake_ffmpeg, b"fake-ffmpeg-bin").unwrap();
+
+        let shim_dir = ensure_ffmpeg_path_shims_from(
+            &cfg,
+            Some(&fake_ffmpeg.to_string_lossy()),
+            None,
+        )
+        .expect("shim dir should be created");
+        let shim_bin = shim_dir.join(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        assert!(shim_bin.is_file());
+
+        let mut env_map = HashMap::new();
+        env_map.insert("PATH".to_string(), "/usr/bin".to_string());
+        prepend_path_dir(&mut env_map, &shim_dir);
+        let first_entry = env::split_paths(env_map.get("PATH").unwrap())
+            .next()
+            .unwrap();
+        assert_eq!(first_entry, shim_dir);
 
         let _ = fs::remove_dir_all(&root);
     }

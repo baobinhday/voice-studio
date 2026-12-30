@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
+import shutil
+import subprocess
 import wave
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,96 @@ def _write_wav(path: Path, audio: Any, sample_rate: int) -> float:
         wf.setframerate(sample_rate)
         wf.writeframes(pcm16.tobytes())
     return float(len(pcm16) / max(sample_rate, 1))
+
+
+def _load_audio_16k_mono(audio_path: str) -> Any:
+    import numpy as np
+
+    ffmpeg_bin = os.environ.get("VOICE_STUDIO_FFMPEG_BIN", "").strip()
+    if ffmpeg_bin and not Path(ffmpeg_bin).is_file():
+        ffmpeg_bin = ""
+    if not ffmpeg_bin:
+        ffmpeg_bin = shutil.which("ffmpeg") or ""
+
+    if ffmpeg_bin:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-nostdin",
+                "-i",
+                audio_path,
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-f",
+                "f32le",
+                "-",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            audio = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+            return {"array": audio, "sampling_rate": 16000}
+
+    if Path(audio_path).suffix.lower() == ".wav":
+        with wave.open(audio_path, "rb") as wf:
+            channels = wf.getnchannels()
+            sample_width = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if sample_width == 2:
+            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            if channels > 1:
+                arr = arr.reshape(-1, channels).mean(axis=1)
+            return {"array": arr, "sampling_rate": sr}
+
+    return audio_path
+
+
+_NON_TTS_CAUSAL_MODEL_TYPES = {
+    "qwen2",
+    "qwen3",
+    "llama",
+    "mistral",
+    "mixtral",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "phi",
+    "phi3",
+    "deepseek_v2",
+    "deepseek_v3",
+    "gpt2",
+    "gpt_neox",
+}
+
+
+def _resolve_sampling_rate(out: Any, pipe: Any) -> int | None:
+    """Resolve a positive integer sampling rate from pipeline output or loaded model metadata."""
+    candidates: list[Any] = []
+    if isinstance(out, dict):
+        candidates.append(out.get("sampling_rate"))
+    model_cfg = getattr(getattr(pipe, "model", None), "config", None)
+    if model_cfg is not None:
+        candidates.append(getattr(model_cfg, "sampling_rate", None))
+        audio_enc = getattr(model_cfg, "audio_encoder", None)
+        if audio_enc is not None:
+            candidates.append(getattr(audio_enc, "sampling_rate", None))
+    vocoder_cfg = getattr(getattr(pipe, "vocoder", None), "config", None)
+    if vocoder_cfg is not None:
+        candidates.append(getattr(vocoder_cfg, "sampling_rate", None))
+    feat_ext = getattr(pipe, "feature_extractor", None)
+    if feat_ext is not None:
+        candidates.append(getattr(feat_ext, "sampling_rate", None))
+
+    for val in candidates:
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return int(val)
+    return None
 
 
 class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
@@ -110,6 +203,20 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
             model_kwargs={"low_cpu_mem_usage": True},
             trust_remote_code=trust_remote,
         )
+        if task_type == "tts":
+            model_cfg = getattr(getattr(self._pipe, "model", None), "config", None)
+            model_type = str(getattr(model_cfg, "model_type", "") or "").strip().lower()
+            if model_type in _NON_TTS_CAUSAL_MODEL_TYPES and _resolve_sampling_rate({}, self._pipe) is None:
+                self._pipe = None
+                if (Path(model_dir) / "voices.json").is_file():
+                    raise RuntimeError(
+                        "This looks like a VieNeu-TTS checkpoint that requires the 'vieneu-tts' driver "
+                        "(not the generic 'transformers' TTS pipeline). Please rescan/update the model "
+                        "or use 'pnnbao-ump/VieNeu-TTS-v3-Turbo' / 'pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf' on CPU."
+                    )
+                raise RuntimeError(
+                    f"Generic 'transformers' TTS pipeline does not support plain causal-LM architecture '{model_type}'."
+                )
 
     def synthesize(self, req: SynthesisRequest) -> SynthesisResult:
         if self._pipe is None:
@@ -118,8 +225,16 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
 
         with torch.inference_mode():
             out = self._pipe(req.text)
-        audio = out["audio"]
-        sample_rate = int(out["sampling_rate"])
+        audio = out.get("audio") if isinstance(out, dict) else None
+        if audio is None:
+            raise RuntimeError(
+                "Transformers TTS pipeline did not return audio; this model architecture is not compatible with the generic transformers TTS driver."
+            )
+        sample_rate = _resolve_sampling_rate(out, self._pipe)
+        if sample_rate is None:
+            raise RuntimeError(
+                "Transformers TTS pipeline did not return a valid sampling_rate; this model architecture is not compatible with the generic transformers TTS driver."
+            )
         duration = _write_wav(Path(req.output_path), audio, sample_rate)
         self._synth_calls += 1
         if self._synth_calls % 50 == 0:
@@ -140,15 +255,16 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
             raise RuntimeError("Transformers STT pipeline is not loaded")
         import torch
 
+        audio_input = _load_audio_16k_mono(req.audio_path)
         kwargs: dict[str, Any] = {"return_timestamps": True, "chunk_length_s": 30}
         if req.language:
             kwargs["generate_kwargs"] = {"language": req.language, "task": req.task}
         with torch.inference_mode():
             try:
-                out = self._pipe(req.audio_path, **kwargs)
+                out = self._pipe(audio_input, **kwargs)
             except TypeError:
                 kwargs.pop("chunk_length_s", None)
-                out = self._pipe(req.audio_path, **kwargs)
+                out = self._pipe(audio_input, **kwargs)
         chunks = out.get("chunks") or []
         segments = [
             {

@@ -1,0 +1,5 @@
+# Relax upstream ACE-Step 1.5 hardcoded +cu128/+cu130 local PyTorch pins so uv
+# resolves the matching wheel for the host's CUDA driver, legacy Pascal GPU, or CPU.
+torch>=2.4
+torchaudio>=2.4
+torchvision>=0.19

@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Button, Chip } from "@heroui/react";
+import { Button, Chip, Skeleton } from "@heroui/react";
 import {
   Activity,
   Check,
@@ -136,6 +136,7 @@ function TrayPopoverContent() {
   const queryClient = useQueryClient();
   const baseUrl = useEngineUrlStore((s) => s.baseUrl);
   const [dictation, setDictation] = useState<DictationSnapshot | null>(null);
+  const [dictationLoaded, setDictationLoaded] = useState(!isTauriRuntime());
   const [copiedKey, setCopiedKey] = useState<"rest" | "mcp" | null>(null);
 
   useEffect(() => {
@@ -158,13 +159,16 @@ function TrayPopoverContent() {
     if (isTauriRuntime()) {
       void tauriInvoke<DictationSnapshot>("get_dictation_state")
         .then(setDictation)
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setDictationLoaded(true));
       void import("@tauri-apps/api/event").then(async ({ listen }) => {
         unlistenState = await listen<DictationSnapshot>("dictation://state", (evt) => {
           setDictation(evt.payload);
+          setDictationLoaded(true);
         });
         unlistenResult = await listen<DictationSnapshot>("dictation://result", (evt) => {
           setDictation(evt.payload);
+          setDictationLoaded(true);
         });
       });
     }
@@ -193,7 +197,7 @@ function TrayPopoverContent() {
 
   const storageQuery = useQuery({
     queryKey: ["tray-system-storage"],
-    queryFn: () => apiFetch<StorageStatsSnapshot>("/api/v1/system/storage"),
+    queryFn: () => apiFetch<StorageStatsSnapshot>("/api/v1/system/storage?scope=tray"),
     refetchInterval: 30000,
     staleTime: 20000,
   });
@@ -230,9 +234,12 @@ function TrayPopoverContent() {
   const sidecar = sidecarQuery.data;
   const storage = storageQuery.data;
 
+  const isStatusLoading = statusQuery.isPending && !statusQuery.isError;
+  const isStorageLoading = storageQuery.isPending && !storageQuery.isError;
   const isOnline = Boolean(sys && !statusQuery.isError);
   const isError =
     sidecar?.phase === "error" || (statusQuery.isError && !restartMut.isPending && sidecar?.phase !== "starting");
+  const isHeaderLoading = isStatusLoading && !isError && !sidecar;
   const statusLabel = isOnline
     ? t("statusOnline")
     : isError
@@ -289,23 +296,31 @@ function TrayPopoverContent() {
   const isTranscribing = dictStatus === "transcribing";
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden border border-separator bg-background text-foreground select-none">
+    <div className="flex h-screen w-full flex-col overflow-hidden rounded-xl border border-black/10 bg-background text-foreground select-none dark:border-white/12">
       {/* Header */}
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-separator bg-surface px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass}`} />
+          {isHeaderLoading ? (
+            <Skeleton className="h-2.5 w-2.5 shrink-0 rounded-full" />
+          ) : (
+            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass}`} />
+          )}
           <div className="min-w-0">
             <div className="truncate text-xs font-semibold leading-tight tracking-tight">
               {t("appTitle")}
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] text-muted">
-              <span>{statusLabel}</span>
-              {sys?.config?.lan_mode && (
-                <span className="rounded bg-accent/15 px-1 py-0 text-[9px] font-semibold text-accent">
-                  LAN
-                </span>
-              )}
-            </div>
+            {isHeaderLoading ? (
+              <Skeleton className="mt-0.5 h-3 w-16 rounded" />
+            ) : (
+              <div className="flex items-center gap-1.5 text-[10px] text-muted">
+                <span>{statusLabel}</span>
+                {sys?.config?.lan_mode && (
+                  <span className="rounded bg-accent/15 px-1 py-0 text-[9px] font-semibold text-accent">
+                    LAN
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -331,42 +346,71 @@ function TrayPopoverContent() {
               <Cpu className="h-3.5 w-3.5 text-accent" />
               {t("traySectionResources")}
             </span>
-            <Chip size="sm" variant="soft" className="h-4 px-1.5 text-[10px] font-mono">
-              {preferredDevice}
-            </Chip>
+            {isStatusLoading ? (
+              <Skeleton className="h-4 w-10 rounded-full" />
+            ) : (
+              <Chip size="sm" variant="soft" className="h-4 px-1.5 text-[10px] font-mono">
+                {preferredDevice}
+              </Chip>
+            )}
           </div>
 
           <div className="space-y-2">
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px]">
                 <span className="text-muted">CPU</span>
-                <span className="font-mono tabular-nums">{cpuPercent}%</span>
+                {isStatusLoading ? (
+                  <Skeleton className="h-3 w-8 rounded" />
+                ) : (
+                  <span className="font-mono tabular-nums">{cpuPercent}%</span>
+                )}
               </div>
-              <MeterBar percent={cpuPercent} />
+              {isStatusLoading ? (
+                <Skeleton className="h-1.5 w-full rounded-full" />
+              ) : (
+                <MeterBar percent={cpuPercent} />
+              )}
             </div>
 
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px]">
                 <span className="text-muted">{t("memoryLabel")}</span>
-                <span className="font-mono tabular-nums">
-                  {sys
-                    ? `${formatBytes(sys.memory.used_bytes)} / ${formatBytes(sys.memory.total_bytes)} (${ramPercent}%)`
-                    : "—"}
-                </span>
+                {isStatusLoading ? (
+                  <Skeleton className="h-3 w-24 rounded" />
+                ) : (
+                  <span className="font-mono tabular-nums">
+                    {sys
+                      ? `${formatBytes(sys.memory.used_bytes)} / ${formatBytes(sys.memory.total_bytes)} (${ramPercent}%)`
+                      : "—"}
+                  </span>
+                )}
               </div>
-              <MeterBar percent={ramPercent} tone={ramTone} />
+              {isStatusLoading ? (
+                <Skeleton className="h-1.5 w-full rounded-full" />
+              ) : (
+                <MeterBar percent={ramPercent} tone={ramTone} />
+              )}
             </div>
           </div>
 
           <div className="mt-2 flex items-center justify-between border-t border-separator pt-1.5 text-[10px] text-muted">
-            <span>
+            <span className="flex items-center gap-1">
               {t("trayEngineRamLabel")}:{" "}
-              <strong className="font-mono font-medium text-foreground tabular-nums">
-                {engineRss > 0 ? formatBytes(engineRss) : "—"}
-              </strong>
+              {isStatusLoading ? (
+                <Skeleton className="h-3 w-12 rounded" />
+              ) : (
+                <strong className="font-mono font-medium text-foreground tabular-nums">
+                  {engineRss > 0 ? formatBytes(engineRss) : "—"}
+                </strong>
+              )}
             </span>
-            <span className="font-mono tabular-nums">
-              {t("trayIdleLabel")}: {sys?.pool.idle_unload_sec ?? 300}s
+            <span className="flex items-center gap-1 font-mono tabular-nums">
+              {t("trayIdleLabel")}:{" "}
+              {isStatusLoading ? (
+                <Skeleton className="h-3 w-9 rounded" />
+              ) : (
+                <span>{sys?.pool.idle_unload_sec ?? 300}s</span>
+              )}
             </span>
           </div>
         </section>
@@ -376,7 +420,8 @@ function TrayPopoverContent() {
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[11px] font-semibold">
               <MemoryStick className="h-3.5 w-3.5 text-accent" />
-              {t("traySectionModels")} ({slots.length})
+              {t("traySectionModels")}
+              {!isStatusLoading ? ` (${slots.length})` : ""}
             </span>
             {slots.length > 0 && (
               <Button
@@ -392,7 +437,15 @@ function TrayPopoverContent() {
             )}
           </div>
 
-          {slots.length === 0 ? (
+          {isStatusLoading ? (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-separator bg-surface-secondary px-2 py-1.5">
+              <div className="min-w-0 flex-1 space-y-1">
+                <Skeleton className="h-3 w-2/3 rounded" />
+                <Skeleton className="h-2.5 w-1/3 rounded" />
+              </div>
+              <Skeleton className="h-5 w-5 shrink-0 rounded" />
+            </div>
+          ) : slots.length === 0 ? (
             <p className="py-1 text-[11px] text-muted">{t("trayNoModelsLoaded")}</p>
           ) : (
             <div className="space-y-1.5">
@@ -443,15 +496,23 @@ function TrayPopoverContent() {
 
           <div className="grid grid-cols-3 gap-1.5">
             <div className="rounded-md bg-surface-secondary px-2 py-1.5 text-center">
-              <div className="text-sm font-semibold leading-tight tabular-nums">
-                {stats?.installed_models_count ?? "—"}
-              </div>
+              {isStatusLoading ? (
+                <Skeleton className="mx-auto my-0.5 h-4 w-8 rounded" />
+              ) : (
+                <div className="text-sm font-semibold leading-tight tabular-nums">
+                  {stats?.installed_models_count ?? "—"}
+                </div>
+              )}
               <div className="truncate text-[10px] text-muted">{t("trayStatModels")}</div>
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1.5 text-center">
-              <div className="text-sm font-semibold leading-tight tabular-nums">
-                {stats?.total_generations ?? "—"}
-              </div>
+              {isStatusLoading ? (
+                <Skeleton className="mx-auto my-0.5 h-4 w-8 rounded" />
+              ) : (
+                <div className="text-sm font-semibold leading-tight tabular-nums">
+                  {stats?.total_generations ?? "—"}
+                </div>
+              )}
               <div className="truncate text-[10px] text-muted">
                 {stats && stats.total_audio_seconds > 0
                   ? formatDurationCompact(stats.total_audio_seconds)
@@ -459,9 +520,13 @@ function TrayPopoverContent() {
               </div>
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1.5 text-center">
-              <div className="text-sm font-semibold leading-tight tabular-nums">
-                {activeJobs.length}
-              </div>
+              {isStatusLoading ? (
+                <Skeleton className="mx-auto my-0.5 h-4 w-8 rounded" />
+              ) : (
+                <div className="text-sm font-semibold leading-tight tabular-nums">
+                  {activeJobs.length}
+                </div>
+              )}
               <div className="truncate text-[10px] text-muted">{t("trayStatJobs")}</div>
             </div>
           </div>
@@ -508,21 +573,33 @@ function TrayPopoverContent() {
           <div className="grid grid-cols-3 gap-1.5 text-[10px]">
             <div className="rounded-md bg-surface-secondary px-2 py-1">
               <div className="truncate text-muted">{t("trayStorageModelsLabel")}</div>
-              <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
-                {storage?.hf_home ? formatBytes(storage.hf_home.bytes) : "—"}
-              </div>
+              {isStorageLoading ? (
+                <Skeleton className="mt-1 h-3.5 w-12 rounded" />
+              ) : (
+                <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
+                  {storage?.hf_home ? formatBytes(storage.hf_home.bytes) : "—"}
+                </div>
+              )}
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1">
               <div className="truncate text-muted">{t("trayStorageOutputsLabel")}</div>
-              <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
-                {storage?.outputs ? formatBytes(storage.outputs.bytes) : "—"}
-              </div>
+              {isStorageLoading ? (
+                <Skeleton className="mt-1 h-3.5 w-12 rounded" />
+              ) : (
+                <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
+                  {storage?.outputs ? formatBytes(storage.outputs.bytes) : "—"}
+                </div>
+              )}
             </div>
             <div className="rounded-md bg-surface-secondary px-2 py-1">
               <div className="truncate text-muted">{t("trayDiskFreeLabel")}</div>
-              <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
-                {freeDiskBytes !== null ? formatBytes(freeDiskBytes) : "—"}
-              </div>
+              {isStorageLoading ? (
+                <Skeleton className="mt-1 h-3.5 w-12 rounded" />
+              ) : (
+                <div className="font-mono text-[11px] font-medium text-foreground tabular-nums">
+                  {freeDiskBytes !== null ? formatBytes(freeDiskBytes) : "—"}
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -545,13 +622,17 @@ function TrayPopoverContent() {
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] text-muted">
-                  {isRecording
-                    ? t("trayDictationRecording")
-                    : isTranscribing
-                      ? t("trayDictationTranscribing")
-                      : t("trayDictationIdle")}
-                </div>
+                {!dictationLoaded ? (
+                  <Skeleton className="mt-0.5 h-3 w-16 rounded" />
+                ) : (
+                  <div className="text-[10px] text-muted">
+                    {isRecording
+                      ? t("trayDictationRecording")
+                      : isTranscribing
+                        ? t("trayDictationTranscribing")
+                        : t("trayDictationIdle")}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -2,6 +2,7 @@ import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 
 import "./index.css";
+import { TrayPopoverSkeleton } from "./features/tray/TrayPopoverSkeleton";
 
 const isTrayPopover =
   typeof window !== "undefined" &&
@@ -12,7 +13,7 @@ const TrayPopoverApp = lazy(() => import("./features/tray/TrayPopoverApp"));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Suspense fallback={null}>
+    <Suspense fallback={isTrayPopover ? <TrayPopoverSkeleton /> : null}>
       {isTrayPopover ? <TrayPopoverApp /> : <MainApp />}
     </Suspense>
   </StrictMode>,

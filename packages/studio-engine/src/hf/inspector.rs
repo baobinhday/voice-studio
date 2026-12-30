@@ -478,7 +478,14 @@ pub fn select_driver(
         } else if !candidates.iter().any(|c| c == curated_driver) {
             candidates.push(curated_driver.to_string());
         }
-    } else if lowered_repo.contains("vieneu-tts") && !is_mlx {
+    } else if (lowered_repo.contains("vieneu-tts")
+        || lowered_tags.contains("vieneu-tts")
+        || lowered_tags.contains("vieneu")
+        || (lowered_files.iter().any(|f| f == "voices.json")
+            && matches!(model_type.as_str(), "qwen2" | "qwen3")
+            && (has_pytorch_weights || has_gguf)))
+        && !is_mlx
+    {
         push_front(&mut candidates, "vieneu-tts");
     } else if lowered_repo.contains("zerotts")
         && !has_gguf
@@ -1412,5 +1419,35 @@ mod tests {
             &mac_hw,
         );
         assert_eq!(d_pocket_mlx, "mlx-audio");
+    }
+
+    #[test]
+    fn select_driver_routes_community_vieneu_finetunes_to_vieneu_tts() {
+        let hw = crate::hardware::HardwareProfile {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            accelerators: vec!["cpu".to_string()],
+            preferred_device: "cpu".to_string(),
+            preferred_drivers: vec![],
+            total_ram_bytes: 16 * 1024 * 1024 * 1024,
+            available_ram_bytes: 12 * 1024 * 1024 * 1024,
+            vram_bytes: None,
+            cuda_compute_cap: None,
+            recommended_slot_mode: "dual".to_string(),
+        };
+        let cfg = serde_json::json!({ "model_type": "qwen2" });
+        let (driver, _) = super::select_driver(
+            "NCQ30M/ngoc-huyen-vbee",
+            &[
+                "config.json".to_string(),
+                "model.safetensors".to_string(),
+                "tokenizer.json".to_string(),
+                "voices.json".to_string(),
+            ],
+            &["safetensors".to_string()],
+            &cfg,
+            &hw,
+        );
+        assert_eq!(driver, "vieneu-tts");
     }
 }

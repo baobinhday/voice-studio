@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Bug, RotateCw } from "lucide-react";
 
 import { translate } from "../app/i18n";
-import { recordClientError, reportIssueToGitHub } from "../lib/bugReport";
+import { openBugReportModal, recordClientError } from "../lib/bugReport";
 
 interface AppErrorBoundaryProps {
   children: ReactNode;
@@ -86,7 +86,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
             <button
               type="button"
               onClick={() => {
-                void reportIssueToGitHub({
+                openBugReportModal({
                   source: "react",
                   title: "UI Crash",
                   message: this.state.message,

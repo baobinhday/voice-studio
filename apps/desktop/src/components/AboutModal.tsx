@@ -5,7 +5,8 @@ import { Bug, Coffee, ExternalLink, RefreshCw } from "lucide-react";
 
 import { useT } from "../app/i18n";
 import { openExternalUrl } from "../lib/api";
-import { reportIssueToGitHub } from "../lib/bugReport";
+import { openBugReportModal } from "../lib/bugReport";
+import { openDonateModal } from "../lib/donate";
 import {
   APP_VERSION,
   type AvailableReleaseUpdate,
@@ -24,8 +25,6 @@ export const APP_ABOUT_CONFIG = {
   licenseUrl: "https://github.com/nasa8x/voice-studio/blob/main/LICENSE",
   releasesApiUrl: GITHUB_RELEASES_API_URL,
   releasesPageUrl: GITHUB_RELEASES_PAGE_URL,
-  // Paste your Buy Me a Coffee / Ko-fi / Sponsor URL here when ready:
-  coffeeUrl: "",
 } as const;
 
 interface AboutModalProps {
@@ -54,15 +53,6 @@ export function AboutModal({ isOpen, onOpenChange, initialUpdate = null }: About
         timeout: 6000,
       });
     });
-  };
-
-  const handleCoffeePress = () => {
-    const target = APP_ABOUT_CONFIG.coffeeUrl.trim();
-    if (!target) {
-      toast(t("aboutCoffeeComingSoon"));
-      return;
-    }
-    handleOpenUrl(target);
   };
 
   const handleCheckUpdate = async () => {
@@ -212,23 +202,25 @@ export function AboutModal({ isOpen, onOpenChange, initialUpdate = null }: About
                 <Button
                   variant="secondary"
                   onPress={() => {
-                    void reportIssueToGitHub();
+                    onOpenChange(false);
+                    openBugReportModal();
                   }}
                 >
                   <Bug className="h-4 w-4" />
                   {t("navBarReportBug")}
                 </Button>
               </div>
-              {APP_ABOUT_CONFIG.coffeeUrl.trim() ? (
-                <Button
-                  variant="primary"
-                  onPress={handleCoffeePress}
-                  className="bg-amber-500 text-amber-950 hover:bg-amber-400"
-                >
-                  <Coffee className="h-4 w-4" />
-                  {t("aboutCoffeeBtn")}
-                </Button>
-              ) : null}
+              <Button
+                variant="primary"
+                onPress={() => {
+                  onOpenChange(false);
+                  openDonateModal();
+                }}
+                className="bg-amber-500 text-amber-950 hover:bg-amber-400"
+              >
+                <Coffee className="h-4 w-4" />
+                {t("aboutCoffeeBtn")}
+              </Button>
             </div>
           </Modal.Body>
 

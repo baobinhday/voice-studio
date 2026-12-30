@@ -8,8 +8,28 @@ import { APP_VERSION } from "./updateCheck";
 import { copyText } from "./webCompat";
 
 const GITHUB_ISSUES_NEW_URL = "https://github.com/nasa8x/voice-studio/issues/new";
+export const TELEGRAM_SUPPORT_URL = "https://t.me/+cnKrptqQetg1NTY1";
 const MAX_CLIENT_ERRORS = 15;
 const DIAGNOSTICS_FETCH_TIMEOUT_MS = 2500;
+
+export interface BugReportPayload {
+  title: string;
+  fullBody: string;
+  labels: string[];
+  url: string;
+  fallbackUrl: string;
+  truncatedForUrl: boolean;
+  isWindows: boolean;
+}
+
+interface BugReportModalState {
+  isOpen: boolean;
+  loading: boolean;
+  payload: BugReportPayload | null;
+  requestSeq: number;
+  open: (trigger?: ReportTriggerOptions) => void;
+  close: () => void;
+}
 
 export type ErrorCategory =
   | "model_load"
@@ -304,13 +324,7 @@ export function buildGitHubIssuePayload(params: {
   desktop: DesktopDiagnostics | null;
   trigger?: ReportTriggerOptions;
   recentErrors: RecentClientError[];
-}): {
-  title: string;
-  fullBody: string;
-  url: string;
-  fallbackUrl: string;
-  truncatedForUrl: boolean;
-} {
+}): BugReportPayload {
   const { backend, desktop, trigger, recentErrors } = params;
   const appVer = backend?.app_version || desktop?.app_version || APP_VERSION;
   const osName =
@@ -519,28 +533,110 @@ export function buildGitHubIssuePayload(params: {
     url = fitted ?? fallbackUrl;
   }
 
-  return { title, fullBody, url, fallbackUrl, truncatedForUrl };
+  return { title, fullBody, labels, url, fallbackUrl, truncatedForUrl, isWindows: isWin };
 }
 
-let rawToastDanger: typeof toast.danger | null = null;
-let reportingInstalled = false;
+export function buildGitHubUrlsForEditedBody(
+  payload: BugReportPayload,
+  editedBody: string,
+): { url: string; fallbackUrl: string; truncatedForUrl: boolean } {
+  if (editedBody === payload.fullBody) {
+    return {
+      url: payload.url,
+      fallbackUrl: payload.fallbackUrl,
+      truncatedForUrl: payload.truncatedForUrl,
+    };
+  }
+  const maxUrlLen = payload.isWindows ? 5800 : 6500;
+  const labelParam = payload.labels.map((l) => encodeURIComponent(l)).join(",");
+  const buildUrl = (bodyText: string) =>
+    `${GITHUB_ISSUES_NEW_URL}?labels=${labelParam}&title=${encodeURIComponent(payload.title)}&body=${encodeURIComponent(bodyText)}`;
+  const notice =
+    "\n\n> _(Full logs & details were copied to your clipboard — press Ctrl/Cmd+V here to attach them.)_";
 
-export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promise<void> {
+  const fullUrl = buildUrl(editedBody);
+  if (fullUrl.length <= maxUrlLen) {
+    return { url: fullUrl, fallbackUrl: payload.fallbackUrl, truncatedForUrl: false };
+  }
+
+  let lo = 0;
+  let hi = editedBody.length;
+  let best = payload.fallbackUrl;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = buildUrl(editedBody.slice(0, mid) + notice);
+    if (candidate.length <= maxUrlLen) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { url: best, fallbackUrl: payload.fallbackUrl, truncatedForUrl: true };
+}
+
+export async function collectBugReportPayload(
+  trigger?: ReportTriggerOptions,
+): Promise<BugReportPayload> {
   const [backend, desktop] = await Promise.all([
     fetchBackendDiagnostics(),
     fetchDesktopDiagnostics(),
   ]);
   const recentErrors = useDiagnosticsStore.getState().errors;
-  const { fullBody, url, fallbackUrl, truncatedForUrl } = buildGitHubIssuePayload({
+  return buildGitHubIssuePayload({
     backend,
     desktop,
     trigger,
     recentErrors,
   });
+}
+
+export const useBugReportModalStore = create<BugReportModalState>((set, get) => ({
+  isOpen: false,
+  loading: false,
+  payload: null,
+  requestSeq: 0,
+  open: (trigger) => {
+    const nextSeq = get().requestSeq + 1;
+    set({ isOpen: true, loading: true, payload: null, requestSeq: nextSeq });
+    void collectBugReportPayload(trigger)
+      .then((payload) => {
+        if (get().requestSeq === nextSeq) {
+          set({ loading: false, payload });
+        }
+      })
+      .catch((err) => {
+        if (get().requestSeq !== nextSeq) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        const fallbackPayload = buildGitHubIssuePayload({
+          backend: null,
+          desktop: null,
+          trigger: trigger ?? { message: msg },
+          recentErrors: useDiagnosticsStore.getState().errors,
+        });
+        set({ loading: false, payload: fallbackPayload });
+      });
+  },
+  close: () => set({ isOpen: false, loading: false }),
+}));
+
+export function openBugReportModal(trigger?: ReportTriggerOptions): void {
+  useBugReportModalStore.getState().open(trigger);
+}
+
+let rawToastDanger: typeof toast.danger | null = null;
+let reportingInstalled = false;
+
+export async function submitBugReportToGitHub(
+  payload: BugReportPayload,
+  editedBody?: string,
+): Promise<void> {
+  const finalBody = editedBody ?? payload.fullBody;
+  const { url, fallbackUrl, truncatedForUrl } = buildGitHubUrlsForEditedBody(payload, finalBody);
 
   let copied = false;
   try {
-    await copyText(fullBody);
+    await copyText(finalBody);
     copied = true;
   } catch {
     copied = false;
@@ -574,6 +670,10 @@ export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promi
   }
 }
 
+export async function reportIssueToGitHub(trigger?: ReportTriggerOptions): Promise<void> {
+  openBugReportModal(trigger);
+}
+
 export function installGlobalErrorReporting(): void {
   if (reportingInstalled || typeof window === "undefined") return;
   reportingInstalled = true;
@@ -602,7 +702,7 @@ export function installGlobalErrorReporting(): void {
               children: translate("reportIssueShort"),
               variant: "danger-soft" as const,
               onPress: () => {
-                void reportIssueToGitHub({
+                openBugReportModal({
                   source: "toast",
                   title: titleStr,
                   message: descStr || combined,

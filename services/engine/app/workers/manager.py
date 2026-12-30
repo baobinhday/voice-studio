@@ -304,6 +304,9 @@ class EnvProvisioner:
                     excludes_file = driver.adapter_path.parent / "excludes.txt"
                     if excludes_file.is_file():
                         cmd.extend(["--excludes", str(excludes_file)])
+                    overrides_file = driver.adapter_path.parent / "overrides.txt"
+                    if overrides_file.is_file():
+                        cmd.extend(["--overrides", str(overrides_file)])
                 if self._settings.sdk_dir.exists():
                     cmd.append(str(self._settings.sdk_dir))
                 cmd.extend(packages)
@@ -312,7 +315,12 @@ class EnvProvisioner:
             try:
                 await _run_cmd(_build_cmd(use_torch_backend=True))
             except RuntimeError as exc:
-                if "--torch-backend" in str(exc):
+                msg_low = str(exc).lower()
+                if (
+                    "--torch-backend" in msg_low
+                    or "no solution found" in msg_low
+                    or "unsatisfiable" in msg_low
+                ):
                     await _run_cmd(_build_cmd(use_torch_backend=False))
                 else:
                     raise
@@ -393,8 +401,10 @@ class EnvProvisioner:
 
 
 async def _run_cmd(cmd: list[str]) -> None:
+    env = {**os.environ, "UV_NO_CONFIG": "1"}
     proc = await asyncio.create_subprocess_exec(
         *cmd,
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         **subprocess_no_window_kwargs(),

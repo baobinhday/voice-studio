@@ -10,7 +10,15 @@
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <script>
       (function () {
         try {
@@ -21,12 +29,183 @@
           root.classList.remove("light", "dark");
           root.classList.add(resolved);
           root.setAttribute("data-theme", resolved);
+          if (new URLSearchParams(window.location.search).get("window") === "tray") {
+            root.setAttribute("data-window", "tray");
+          }
         } catch (e) {}
       })();
     </script>
+    <style>
+      html[data-window="tray"],
+      html[data-window="tray"] body {
+        background: transparent !important;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      html[data-window="tray"] {
+        --tb-bg: #fafafb;
+        --tb-surface: #ffffff;
+        --tb-sub: #f3f4f6;
+        --tb-bone: #e6e9ef;
+        --tb-border: rgba(15, 23, 42, 0.1);
+        --tb-sep: rgba(15, 23, 42, 0.08);
+      }
+      html[data-window="tray"].dark,
+      html[data-window="tray"][data-theme="dark"] {
+        --tb-bg: #0c1018;
+        --tb-surface: #141a26;
+        --tb-sub: #1b2232;
+        --tb-bone: #252e42;
+        --tb-border: rgba(255, 255, 255, 0.12);
+        --tb-sep: rgba(255, 255, 255, 0.08);
+      }
+      .tray-boot-shell {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        width: 100%;
+        overflow: hidden;
+        border-radius: 12px;
+        border: 1px solid var(--tb-border);
+        background: var(--tb-bg);
+      }
+      .tray-boot-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: var(--tb-surface);
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--tb-sep);
+        flex-shrink: 0;
+      }
+      .tray-boot-footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--tb-surface);
+        padding: 8px 10px;
+        border-top: 1px solid var(--tb-sep);
+        flex-shrink: 0;
+      }
+      .tray-boot-body {
+        flex: 1;
+        min-height: 0;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow: hidden;
+      }
+      .tray-boot-card {
+        border-radius: 8px;
+        border: 1px solid var(--tb-sep);
+        background: var(--tb-surface);
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .tray-boot-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+      }
+      .tray-boot-tile {
+        border-radius: 6px;
+        background: var(--tb-sub);
+        padding: 6px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .tray-boot-bone {
+        border-radius: 4px;
+        background: var(--tb-bone);
+        animation: tray-boot-pulse 1.4s ease-in-out infinite;
+      }
+      @keyframes tray-boot-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .tray-boot-bone { animation: none; }
+      }
+    </style>
   </head>
   <body class="bg-background text-foreground antialiased">
     <div id="root"></div>
+    <script>
+      (function () {
+        if (document.documentElement.getAttribute("data-window") !== "tray") return;
+        var root = document.getElementById("root");
+        if (!root) return;
+        root.innerHTML =
+          '<div class="tray-boot-shell" aria-busy="true">' +
+            '<div class="tray-boot-bar">' +
+              '<div style="display:flex;align-items:center;gap:8px">' +
+                '<div class="tray-boot-bone" style="width:10px;height:10px;border-radius:9999px"></div>' +
+                '<div style="display:flex;flex-direction:column;gap:4px">' +
+                  '<div class="tray-boot-bone" style="width:128px;height:11px"></div>' +
+                  '<div class="tray-boot-bone" style="width:64px;height:9px"></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="tray-boot-bone" style="width:28px;height:28px;border-radius:6px"></div>' +
+            '</div>' +
+            '<div class="tray-boot-body">' +
+              '<div class="tray-boot-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center">' +
+                  '<div class="tray-boot-bone" style="width:84px;height:11px"></div>' +
+                  '<div class="tray-boot-bone" style="width:40px;height:16px;border-radius:9999px"></div>' +
+                '</div>' +
+                '<div class="tray-boot-bone" style="width:100%;height:6px;border-radius:9999px"></div>' +
+                '<div class="tray-boot-bone" style="width:100%;height:6px;border-radius:9999px"></div>' +
+                '<div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px solid var(--tb-sep)">' +
+                  '<div class="tray-boot-bone" style="width:92px;height:9px"></div>' +
+                  '<div class="tray-boot-bone" style="width:52px;height:9px"></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="tray-boot-card">' +
+                '<div class="tray-boot-bone" style="width:104px;height:11px"></div>' +
+                '<div class="tray-boot-tile">' +
+                  '<div class="tray-boot-bone" style="width:65%;height:11px"></div>' +
+                  '<div class="tray-boot-bone" style="width:35%;height:9px"></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="tray-boot-card">' +
+                '<div class="tray-boot-bone" style="width:96px;height:11px"></div>' +
+                '<div class="tray-boot-grid">' +
+                  '<div class="tray-boot-tile" style="align-items:center"><div class="tray-boot-bone" style="width:28px;height:14px"></div><div class="tray-boot-bone" style="width:40px;height:8px"></div></div>' +
+                  '<div class="tray-boot-tile" style="align-items:center"><div class="tray-boot-bone" style="width:28px;height:14px"></div><div class="tray-boot-bone" style="width:40px;height:8px"></div></div>' +
+                  '<div class="tray-boot-tile" style="align-items:center"><div class="tray-boot-bone" style="width:28px;height:14px"></div><div class="tray-boot-bone" style="width:40px;height:8px"></div></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="tray-boot-card">' +
+                '<div class="tray-boot-bone" style="width:76px;height:11px"></div>' +
+                '<div class="tray-boot-grid">' +
+                  '<div class="tray-boot-tile"><div class="tray-boot-bone" style="width:36px;height:8px"></div><div class="tray-boot-bone" style="width:48px;height:11px"></div></div>' +
+                  '<div class="tray-boot-tile"><div class="tray-boot-bone" style="width:36px;height:8px"></div><div class="tray-boot-bone" style="width:48px;height:11px"></div></div>' +
+                  '<div class="tray-boot-tile"><div class="tray-boot-bone" style="width:36px;height:8px"></div><div class="tray-boot-bone" style="width:48px;height:11px"></div></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="tray-boot-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center">' +
+                  '<div class="tray-boot-bone" style="width:120px;height:12px"></div>' +
+                  '<div class="tray-boot-bone" style="width:56px;height:24px;border-radius:6px"></div>' +
+                '</div>' +
+                '<div class="tray-boot-bone" style="width:100%;height:24px;border-radius:6px"></div>' +
+                '<div class="tray-boot-bone" style="width:100%;height:24px;border-radius:6px"></div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="tray-boot-footer">' +
+              '<div class="tray-boot-bone" style="flex:1;height:30px;border-radius:6px"></div>' +
+              '<div class="tray-boot-bone" style="width:68px;height:30px;border-radius:6px"></div>' +
+            '</div>' +
+          '</div>';
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

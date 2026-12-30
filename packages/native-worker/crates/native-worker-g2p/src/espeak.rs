@@ -13,8 +13,22 @@ const ESPEAK_CHARS_UTF8: c_int = 1;
 const ESPEAK_PHONEMES_IPA: c_int = 0x02;
 const EE_OK: c_int = 0;
 
+#[repr(C)]
+struct EspeakVoice {
+    name: *const c_char,
+    languages: *const c_char,
+    identifier: *const c_char,
+    gender: u8,
+    age: u8,
+    variant: u8,
+    xx1: u8,
+    score: c_int,
+    spare: *mut c_void,
+}
+
 type EspeakInitFn = unsafe extern "C" fn(c_int, c_int, *const c_char, c_int) -> c_int;
 type EspeakSetVoiceFn = unsafe extern "C" fn(*const c_char) -> c_int;
+type EspeakSetVoiceByPropsFn = unsafe extern "C" fn(*const EspeakVoice) -> c_int;
 type EspeakTextToPhonemesFn = unsafe extern "C" fn(*mut *const c_void, c_int, c_int) -> *const c_char;
 
 /// Errors returned by G2P phonemization.
@@ -41,6 +55,7 @@ struct EspeakRuntime {
     // Keep the shared library loaded for the lifetime of the function pointers below.
     _lib: Library,
     set_voice: EspeakSetVoiceFn,
+    set_voice_by_props: Option<EspeakSetVoiceByPropsFn>,
     text_to_phonemes: EspeakTextToPhonemesFn,
 }
 
@@ -126,33 +141,95 @@ pub fn resolve_espeak_candidates() -> Vec<String> {
     candidates
 }
 
-fn resolve_data_path() -> Option<CString> {
-    if let Ok(explicit) = std::env::var("ESPEAK_NG_DATA_PATH") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
-            return CString::new(trimmed).ok();
+/// Normalize an `espeak-ng` data path to the parent directory expected by `espeak_Initialize`.
+fn normalize_espeak_data_parent(raw: &Path) -> Option<PathBuf> {
+    if raw.join("espeak-ng-data").join("phontab").is_file() {
+        return Some(raw.to_path_buf());
+    }
+    let is_data_leaf = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("espeak-ng-data"));
+    if is_data_leaf && raw.join("phontab").is_file() {
+        return raw.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+fn resolve_data_path(loaded_lib_path: &str) -> Option<CString> {
+    for key in ["ESPEAK_NG_DATA_PATH", "ESPEAK_DATA_PATH"] {
+        if let Ok(explicit) = std::env::var(key) {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty()
+                && let Some(parent) = normalize_espeak_data_parent(Path::new(trimmed))
+            {
+                return CString::new(parent.to_string_lossy().as_bytes()).ok();
+            }
         }
     }
     if let Ok(runtimes_dir) = std::env::var("VOICE_STUDIO_RUNTIMES_DIR") {
         let espeak_dir = PathBuf::from(runtimes_dir.trim()).join("espeak-ng");
-        if espeak_dir.join("espeak-ng-data").is_dir() {
-            return CString::new(espeak_dir.to_string_lossy().as_bytes()).ok();
+        if let Some(parent) = normalize_espeak_data_parent(&espeak_dir) {
+            return CString::new(parent.to_string_lossy().as_bytes()).ok();
         }
     }
+    if let Some(lib_parent) = Path::new(loaded_lib_path).parent()
+        && let Some(parent) = normalize_espeak_data_parent(lib_parent)
+    {
+        return CString::new(parent.to_string_lossy().as_bytes()).ok();
+    }
     None
+}
+
+/// Build an ordered, deduplicated list of eSpeak-NG voice/language identifiers to try.
+#[must_use]
+pub fn voice_candidates(voice: &str) -> Vec<String> {
+    let trimmed = voice.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push_unique = |cand: &str| {
+        if !cand.is_empty() && !out.iter().any(|existing: &String| existing == cand) {
+            out.push(cand.to_string());
+        }
+    };
+
+    push_unique(trimmed);
+    let lower = trimmed.to_ascii_lowercase();
+    let aliases: &[&str] = match lower.as_str() {
+        "en-gb" => &["gmw/en", "en", "en-gb-x-rp", "en-us"],
+        "en-us" => &["gmw/en-US", "en"],
+        "pt-br" => &["roa/pt-br", "pt"],
+        "fr-fr" => &["roa/fr", "fr"],
+        "es" | "es-es" => &["roa/es", "es"],
+        "it" | "it-it" => &["roa/it", "it"],
+        "ja" | "ja-jp" => &["jpx/ja", "ja"],
+        "zh" | "cmn" | "zh-cn" => &["cmn", "zh", "sit/cmn"],
+        "hi" | "hi-in" => &["inc/hi", "hi"],
+        "vi" | "vi-vn" => &["aav/vi", "vi", "vi-vn-x-south"],
+        _ => &[],
+    };
+    for alias in aliases {
+        push_unique(alias);
+    }
+    if let Some((base, _)) = lower.split_once('-') {
+        push_unique(base);
+    }
+    out
 }
 
 fn init_espeak() -> Result<Mutex<EspeakRuntime>, String> {
     let candidates = resolve_espeak_candidates();
     let mut last_err = String::from("no candidate found");
-    let mut loaded_lib: Option<Library> = None;
+    let mut loaded_lib: Option<(String, Library)> = None;
 
     for candidate in &candidates {
         // SAFETY: Loading a dynamic library executes OS loader initialization routines
         // for `libespeak-ng`; only allowlisted env/runtime/OS paths or standard sonames are tried.
         match unsafe { Library::new(candidate) } {
             Ok(lib) => {
-                loaded_lib = Some(lib);
+                loaded_lib = Some((candidate.clone(), lib));
                 break;
             }
             Err(err) => {
@@ -161,9 +238,9 @@ fn init_espeak() -> Result<Mutex<EspeakRuntime>, String> {
         }
     }
 
-    let lib = loaded_lib.ok_or(last_err)?;
+    let (loaded_path, lib) = loaded_lib.ok_or(last_err)?;
 
-    let (init_fn, set_voice, text_to_phonemes) = {
+    let (init_fn, set_voice, set_voice_by_props, text_to_phonemes) = {
         // SAFETY: Symbol names and C function signatures match `<espeak-ng/speak_lib.h>`.
         // All pointers remain valid because `_lib` is moved into `EspeakRuntime` and never unloaded.
         unsafe {
@@ -173,14 +250,18 @@ fn init_espeak() -> Result<Mutex<EspeakRuntime>, String> {
             let set_v = *lib
                 .get::<EspeakSetVoiceFn>(b"espeak_SetVoiceByName\0")
                 .map_err(|e| format!("missing espeak_SetVoiceByName: {e}"))?;
+            let set_v_props = lib
+                .get::<EspeakSetVoiceByPropsFn>(b"espeak_SetVoiceByProperties\0")
+                .ok()
+                .map(|sym| *sym);
             let t2p = *lib
                 .get::<EspeakTextToPhonemesFn>(b"espeak_TextToPhonemes\0")
                 .map_err(|e| format!("missing espeak_TextToPhonemes: {e}"))?;
-            (init, set_v, t2p)
+            (init, set_v, set_v_props, t2p)
         }
     };
 
-    let data_cstr = resolve_data_path();
+    let data_cstr = resolve_data_path(&loaded_path);
     let data_ptr = data_cstr
         .as_ref()
         .map_or(std::ptr::null(), |s| s.as_ptr());
@@ -195,6 +276,7 @@ fn init_espeak() -> Result<Mutex<EspeakRuntime>, String> {
     Ok(Mutex::new(EspeakRuntime {
         _lib: lib,
         set_voice,
+        set_voice_by_props,
         text_to_phonemes,
     }))
 }
@@ -227,8 +309,10 @@ pub fn text_to_ipa(text: &str, voice: &str) -> Result<String, G2pError> {
         return Ok(String::new());
     }
 
-    let c_voice = CString::new(voice.trim())
-        .map_err(|_| G2pError::InvalidInput("voice name contains NUL byte".into()))?;
+    let candidates = voice_candidates(voice);
+    if candidates.is_empty() {
+        return Err(G2pError::InvalidInput("voice name is empty".into()));
+    }
     let c_text = CString::new(trimmed.replace('\0', " "))
         .map_err(|_| G2pError::InvalidInput("text contains NUL byte".into()))?;
 
@@ -237,10 +321,39 @@ pub fn text_to_ipa(text: &str, voice: &str) -> Result<String, G2pError> {
         .lock()
         .map_err(|_| G2pError::LibraryNotFound("espeak runtime mutex poisoned".into()))?;
 
-    // SAFETY: `guard` holds exclusive access to `libespeak-ng` global state, and
-    // `c_voice` is a valid NUL-terminated string.
-    let voice_rc = unsafe { (guard.set_voice)(c_voice.as_ptr()) };
-    if voice_rc != EE_OK {
+    let mut selected = false;
+    for cand in &candidates {
+        let Ok(c_voice) = CString::new(cand.as_str()) else {
+            return Err(G2pError::InvalidInput("voice name contains NUL byte".into()));
+        };
+        // SAFETY: `guard` holds exclusive access to `libespeak-ng` global state, and
+        // `c_voice` is a valid NUL-terminated string.
+        let name_rc = unsafe { (guard.set_voice)(c_voice.as_ptr()) };
+        if name_rc == EE_OK {
+            selected = true;
+            break;
+        }
+        if let Some(set_by_props) = guard.set_voice_by_props {
+            let spec = EspeakVoice {
+                name: std::ptr::null(),
+                languages: c_voice.as_ptr(),
+                identifier: std::ptr::null(),
+                gender: 0,
+                age: 0,
+                variant: 0,
+                xx1: 0,
+                score: 0,
+                spare: std::ptr::null_mut(),
+            };
+            // SAFETY: `spec` is valid for the duration of the call and `c_voice` is NUL-terminated.
+            let prop_rc = unsafe { set_by_props(&spec) };
+            if prop_rc == EE_OK {
+                selected = true;
+                break;
+            }
+        }
+    }
+    if !selected {
         return Err(G2pError::VoiceFailed(voice.to_string()));
     }
 
@@ -279,4 +392,40 @@ pub fn text_to_ipa(text: &str, voice: &str) -> Result<String, G2pError> {
     }
 
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_candidates_include_en_gb_aliases_and_fallbacks() {
+        let cands = voice_candidates("en-gb");
+        assert!(cands.contains(&"en-gb".to_string()));
+        assert!(cands.contains(&"gmw/en".to_string()));
+        assert!(cands.contains(&"en".to_string()));
+        assert!(cands.contains(&"en-gb-x-rp".to_string()));
+        assert!(cands.contains(&"en-us".to_string()));
+        assert_eq!(cands[0], "en-gb");
+    }
+
+    #[test]
+    fn normalize_espeak_data_parent_accepts_parent_and_leaf_data_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "vs_espeak_norm_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("espeak-ng-data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        assert_eq!(normalize_espeak_data_parent(&root), None);
+        assert_eq!(normalize_espeak_data_parent(&data_dir), None);
+
+        std::fs::write(data_dir.join("phontab"), b"tab").unwrap();
+        assert_eq!(normalize_espeak_data_parent(&root), Some(root.clone()));
+        assert_eq!(normalize_espeak_data_parent(&data_dir), Some(root.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

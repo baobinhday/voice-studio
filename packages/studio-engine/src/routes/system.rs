@@ -8,12 +8,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
 use axum::http::Extensions;
 use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::Settings;
@@ -179,17 +180,36 @@ fn has_ffmpeg() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-async fn storage_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
+#[derive(Debug, Default, Deserialize)]
+struct StorageStatsQuery {
+    scope: Option<String>,
+}
+
+async fn storage_stats(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<StorageStatsQuery>,
+) -> Json<Value> {
     let cfg = state.settings.read().await.clone();
+    let tray_only = query.scope.as_deref() == Some("tray");
     let result = tokio::task::spawn_blocking(move || {
         let hf_home = dir_stats(&cfg.hf_home);
+        let outputs = dir_stats(&cfg.outputs_dir());
+        let disk = crate::hardware::disk_space_for_path(&cfg.hf_home);
+        if tray_only {
+            let total_bytes =
+                hf_home["bytes"].as_u64().unwrap_or(0) + outputs["bytes"].as_u64().unwrap_or(0);
+            return json!({
+                "hf_home": hf_home,
+                "outputs": outputs,
+                "total_bytes": total_bytes,
+                "disk": disk,
+            });
+        }
         let envs = dir_stats(&cfg.envs_dir());
         let uv_cache = dir_stats(&cfg.uv_cache_dir());
         let runtimes = dir_stats(&cfg.runtimes_dir());
-        let outputs = dir_stats(&cfg.outputs_dir());
         let voices = dir_stats(&cfg.voices_dir());
         let data_dir = dir_stats(&cfg.data_dir);
-        let disk = crate::hardware::disk_space_for_path(&cfg.hf_home);
         let data_disk = crate::hardware::disk_space_for_path(&cfg.data_dir);
         let total_bytes = hf_home["bytes"].as_u64().unwrap_or(0)
             + envs["bytes"].as_u64().unwrap_or(0)
@@ -490,6 +510,7 @@ async fn system_diagnostics(
         .collect();
 
     let (sea_lib, sea_data) = resolve_sea_g2p_runtime(&cfg);
+    let (espeak_lib, espeak_data) = resolve_espeak_ng_dylib(&cfg);
     Ok(Json(json!({
         "app_version": env!("CARGO_PKG_VERSION"),
         "os_info": detect_os_version_info(),
@@ -505,7 +526,7 @@ async fn system_diagnostics(
             "ffmpeg": has_ffmpeg(),
             "uv": resolve_uv_binary().is_ok(),
             "ort": resolve_ort_dylib(&cfg).is_some(),
-            "espeak_ng": resolve_espeak_ng_dylib(&cfg).0.is_some(),
+            "espeak_ng": espeak_lib.is_some() && (!cfg!(windows) || espeak_data.is_some()),
             "sea_g2p": sea_lib.is_some() && sea_data.is_some(),
         },
         "pool": pool_status,

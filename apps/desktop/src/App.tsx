@@ -7,6 +7,8 @@ import { AppShell } from "./app/AppShell";
 import { type NavTab, useNavStore } from "./app/nav";
 import { useThemeSync } from "./app/theme";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
+import { BugReportModal } from "./components/BugReportModal";
+import { DonateModal } from "./components/DonateModal";
 import { installGlobalErrorReporting } from "./lib/bugReport";
 import { refreshSession, useSessionStore } from "./lib/session";
 import { SignInPage } from "./features/auth/SignInPage";
@@ -122,6 +124,8 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Toast.Provider placement="bottom end" />
+      <BugReportModal />
+      <DonateModal />
       <AppErrorBoundary>
         {session === "open" || session === "signedIn" ? <WorkspaceContent /> : <SignInPage />}
       </AppErrorBoundary>

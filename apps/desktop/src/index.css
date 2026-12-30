@@ -89,6 +89,11 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
+  html[data-window="tray"],
+  html[data-window="tray"] body {
+    background-color: transparent;
+  }
+
   button:not(:disabled),
   a[href] {
     cursor: pointer;

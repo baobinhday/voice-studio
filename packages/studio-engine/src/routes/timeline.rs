@@ -1,7 +1,7 @@
 //! Multi-track Timeline project CRUD, audio upload, and offline FFmpeg export routes.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Multipart, Path as AxumPath, State};
@@ -276,6 +276,32 @@ async fn upload_project_audio(
     })))
 }
 
+fn resolve_clip_audio_path(outputs_root: &Path, raw: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::BadRequest("Invalid clip audio path".into()));
+    }
+    let raw_path = Path::new(trimmed);
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        if raw_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(AppError::BadRequest("Invalid clip audio path".into()));
+        }
+        outputs_root.join(raw_path)
+    };
+    let Ok(canon) = fs::canonicalize(&candidate) else {
+        return Err(AppError::BadRequest("Invalid clip audio path".into()));
+    };
+    if canon == outputs_root || !canon.starts_with(outputs_root) || !canon.is_file() {
+        return Err(AppError::BadRequest("Invalid clip audio path".into()));
+    }
+    Ok(canon)
+}
+
 async fn export_project(
     AxumPath(project_id): AxumPath<String>,
     State(state): State<Arc<AppState>>,
@@ -331,17 +357,12 @@ async fn export_project(
 
     let outputs_dir = state.settings.read().await.outputs_dir();
     fs::create_dir_all(&outputs_dir)?;
-    let outputs_root = outputs_dir
-        .canonicalize()
-        .unwrap_or_else(|_| outputs_dir.clone());
+    let outputs_root = fs::canonicalize(&outputs_dir)
+        .map_err(|e| AppError::Internal(format!("outputs_dir unavailable: {e}")))?;
     for tr in &mut track_specs {
         for clip in &mut tr.clips {
-            let raw_path = Path::new(&clip.audio_path);
-            if !raw_path.is_absolute() {
-                let leaf = raw_path.file_name().unwrap_or_default();
-                let resolved = outputs_root.join(leaf);
-                clip.audio_path = resolved.to_string_lossy().into_owned();
-            }
+            let resolved = resolve_clip_audio_path(&outputs_root, &clip.audio_path)?;
+            clip.audio_path = resolved.to_string_lossy().into_owned();
         }
     }
 
@@ -378,4 +399,87 @@ async fn export_project(
         obj.insert("job_id".to_string(), json!(job_state.id));
     }
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_invalid_clip_path(err: AppError) {
+        assert!(matches!(err, AppError::BadRequest(ref msg) if msg == "Invalid clip audio path"));
+    }
+
+    #[test]
+    fn resolve_clip_audio_path_allows_files_inside_outputs_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outputs_dir = tmp.path().join("outputs");
+        let nested_dir = outputs_dir.join("stems_sub");
+        fs::create_dir_all(&nested_dir).unwrap();
+        let root_file = outputs_dir.join("clip.wav");
+        let nested_file = nested_dir.join("vocals.wav");
+        fs::write(&root_file, b"wav").unwrap();
+        fs::write(&nested_file, b"wav").unwrap();
+
+        let outputs_root = fs::canonicalize(&outputs_dir).unwrap();
+        let expected_root = fs::canonicalize(&root_file).unwrap();
+        let expected_nested = fs::canonicalize(&nested_file).unwrap();
+
+        assert_eq!(
+            resolve_clip_audio_path(&outputs_root, "clip.wav").unwrap(),
+            expected_root
+        );
+        assert_eq!(
+            resolve_clip_audio_path(&outputs_root, "stems_sub/vocals.wav").unwrap(),
+            expected_nested
+        );
+        assert_eq!(
+            resolve_clip_audio_path(&outputs_root, &nested_file.to_string_lossy()).unwrap(),
+            expected_nested
+        );
+    }
+
+    #[test]
+    fn resolve_clip_audio_path_rejects_escapes_and_non_files_uniformly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outputs_dir = tmp.path().join("outputs");
+        let sibling_dir = tmp.path().join("outputs_evil");
+        fs::create_dir_all(&outputs_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+
+        let outside_file = tmp.path().join("outside.wav");
+        let sibling_file = sibling_dir.join("x.wav");
+        let missing_outside = tmp.path().join("does_not_exist.wav");
+        fs::write(&outside_file, b"secret").unwrap();
+        fs::write(&sibling_file, b"secret").unwrap();
+
+        let outputs_root = fs::canonicalize(&outputs_dir).unwrap();
+
+        assert_invalid_clip_path(
+            resolve_clip_audio_path(&outputs_root, &outside_file.to_string_lossy()).unwrap_err(),
+        );
+        assert_invalid_clip_path(
+            resolve_clip_audio_path(&outputs_root, &missing_outside.to_string_lossy()).unwrap_err(),
+        );
+        assert_invalid_clip_path(
+            resolve_clip_audio_path(&outputs_root, "../outside.wav").unwrap_err(),
+        );
+        assert_invalid_clip_path(
+            resolve_clip_audio_path(&outputs_root, &sibling_file.to_string_lossy()).unwrap_err(),
+        );
+        assert_invalid_clip_path(
+            resolve_clip_audio_path(&outputs_root, &outputs_root.to_string_lossy()).unwrap_err(),
+        );
+
+        #[cfg(unix)]
+        {
+            let link_path = outputs_dir.join("escape_link.wav");
+            std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
+            assert_invalid_clip_path(
+                resolve_clip_audio_path(&outputs_root, "escape_link.wav").unwrap_err(),
+            );
+            assert_invalid_clip_path(
+                resolve_clip_audio_path(&outputs_root, &link_path.to_string_lossy()).unwrap_err(),
+            );
+        }
+    }
 }

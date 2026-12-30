@@ -307,6 +307,77 @@ pub fn env_provision_marker_value(manifest_version: &str, hardware: &HardwarePro
     manifest_version.to_string()
 }
 
+fn normalize_override_pkg_name(spec: &str) -> String {
+    let prefix = spec
+        .trim()
+        .split(['[', '<', '>', '=', '!', '~', '@', ';', ' ', '\t'])
+        .next()
+        .unwrap_or("");
+    prefix.to_ascii_lowercase().replace('_', "-")
+}
+
+fn hardware_override_specs(hardware: &HardwareProfile) -> Vec<String> {
+    if is_legacy_cuda_gpu(hardware) {
+        return vec![
+            "torch>=2.4,<2.7".to_string(),
+            "torchaudio>=2.4,<2.7".to_string(),
+            "torchvision>=0.19,<0.22".to_string(),
+        ];
+    }
+    let is_macos_intel = hardware.os.eq_ignore_ascii_case("darwin")
+        && matches!(hardware.arch.to_ascii_lowercase().as_str(), "x86_64" | "amd64");
+    if is_macos_intel {
+        return vec![
+            "torch==2.2.2".to_string(),
+            "torchaudio==2.2.2".to_string(),
+            "torchvision==0.17.2".to_string(),
+            "numpy<2".to_string(),
+        ];
+    }
+    Vec::new()
+}
+
+/// Merge per-driver `overrides.txt` specs with hardware-mandated overrides, deduplicated by
+/// normalized package name so hardware constraints win over driver defaults.
+fn merge_override_specs(driver_overrides_file: &Path, hardware: &HardwareProfile) -> Vec<String> {
+    let mut specs: Vec<String> = Vec::new();
+    let mut index_by_pkg: HashMap<String, usize> = HashMap::new();
+
+    if let Ok(raw) = fs::read_to_string(driver_overrides_file) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let key = normalize_override_pkg_name(trimmed);
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(&idx) = index_by_pkg.get(&key) {
+                specs[idx] = trimmed.to_string();
+            } else {
+                index_by_pkg.insert(key, specs.len());
+                specs.push(trimmed.to_string());
+            }
+        }
+    }
+
+    for hw_spec in hardware_override_specs(hardware) {
+        let key = normalize_override_pkg_name(&hw_spec);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(&idx) = index_by_pkg.get(&key) {
+            specs[idx] = hw_spec;
+        } else {
+            index_by_pkg.insert(key, specs.len());
+            specs.push(hw_spec);
+        }
+    }
+
+    specs
+}
+
 fn build_uv_pip_install_args(
     python_exe: &Path,
     driver: &DriverSpec,
@@ -314,6 +385,7 @@ fn build_uv_pip_install_args(
     settings: &Settings,
     packages: &[String],
     use_torch_backend: bool,
+    overrides_file: Option<&Path>,
 ) -> Vec<String> {
     let mut install_args = vec![
         "pip".to_string(),
@@ -364,6 +436,10 @@ fn build_uv_pip_install_args(
         install_args.push("--excludes".to_string());
         install_args.push(excludes_file.to_string_lossy().into_owned());
     }
+    if let Some(ov) = overrides_file {
+        install_args.push("--overrides".to_string());
+        install_args.push(ov.to_string_lossy().into_owned());
+    }
     install_args.push(settings.sdk_dir.to_string_lossy().into_owned());
     install_args.extend(packages.iter().cloned());
     install_args
@@ -409,6 +485,7 @@ pub fn resolve_uv_binary() -> Result<PathBuf, AppError> {
 
 async fn run_cmd(program: &Path, args: &[String]) -> Result<(), AppError> {
     let output = Command::new(program)
+        .env("UV_NO_CONFIG", "1")
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -572,6 +649,7 @@ impl EnvProvisioner {
                 venv_dir.to_string_lossy().into_owned(),
                 "--python".to_string(),
                 driver.manifest.python.clone(),
+                "--seed".to_string(),
             ],
         )
         .await?;
@@ -590,10 +668,31 @@ impl EnvProvisioner {
         }
         let packages = adapt_packages_for_hardware_with_git(packages, hardware, has_git_binary());
 
-        let install_args =
-            build_uv_pip_install_args(&python_exe, driver, hardware, settings, &packages, true);
+        let merged_overrides = merge_override_specs(&driver.root_dir.join("overrides.txt"), hardware);
+        let overrides_path = if !merged_overrides.is_empty() {
+            let path = venv_dir.join(".uv-overrides.txt");
+            fs::write(&path, merged_overrides.join("\n"))?;
+            Some(path)
+        } else {
+            None
+        };
+
+        let install_args = build_uv_pip_install_args(
+            &python_exe,
+            driver,
+            hardware,
+            settings,
+            &packages,
+            true,
+            overrides_path.as_deref(),
+        );
         if let Err(err) = run_cmd(&uv_bin, &install_args).await {
-            if err.to_string().contains("--torch-backend") {
+            let msg_low = err.to_string().to_ascii_lowercase();
+            let should_fallback_index = !is_legacy_cuda_gpu(hardware)
+                && (msg_low.contains("--torch-backend")
+                    || msg_low.contains("unsatisfiable")
+                    || msg_low.contains("no solution found"));
+            if should_fallback_index {
                 let fallback_args = build_uv_pip_install_args(
                     &python_exe,
                     driver,
@@ -601,6 +700,7 @@ impl EnvProvisioner {
                     settings,
                     &packages,
                     false,
+                    overrides_path.as_deref(),
                 );
                 run_cmd(&uv_bin, &fallback_args).await?;
             } else {
@@ -698,6 +798,7 @@ mod tests {
             &cfg,
             &pkgs,
             true,
+            None,
         );
         assert!(modern.windows(2).any(|w| w == ["--torch-backend", "auto"]));
         assert!(!modern.iter().any(|a| a.contains("cu124")));
@@ -709,6 +810,7 @@ mod tests {
             &cfg,
             &pkgs,
             false,
+            None,
         );
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu128"));
         assert!(legacy.iter().any(|a| a == "https://download.pytorch.org/whl/cu126"));
@@ -718,6 +820,7 @@ mod tests {
         let mut pascal = win_cuda.clone();
         pascal.cuda_compute_cap = Some((6, 1));
         assert_eq!(env_provision_marker_value("1.0.0", &pascal), "1.0.0|cuda-sm6");
+        let ov_path = dir.path().join(".uv-overrides.txt");
         let pascal_args = build_uv_pip_install_args(
             Path::new("python.exe"),
             &driver,
@@ -725,9 +828,15 @@ mod tests {
             &cfg,
             &pkgs,
             true,
+            Some(&ov_path),
         );
         assert!(!pascal_args.iter().any(|a| a == "--torch-backend"));
         assert!(pascal_args.iter().any(|a| a == "https://download.pytorch.org/whl/cu124"));
+        assert!(
+            pascal_args
+                .windows(2)
+                .any(|w| w == ["--overrides", ov_path.to_string_lossy().as_ref()])
+        );
         let pascal_pkgs = adapt_packages_for_hardware(
             vec!["torch".into(), "torchaudio".into(), "soundfile".into()],
             &pascal,
@@ -735,6 +844,35 @@ mod tests {
         assert_eq!(
             pascal_pkgs,
             vec!["torch>=2.4,<2.7", "torchaudio>=2.4,<2.7", "soundfile"]
+        );
+    }
+
+    #[test]
+    fn merge_override_specs_relaxes_driver_pins_and_prefers_hardware_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver_overrides = dir.path().join("overrides.txt");
+        fs::write(
+            &driver_overrides,
+            "# comment\ntorch>=2.4\ntorchaudio>=2.4\ntorchvision>=0.19\n",
+        )
+        .unwrap();
+
+        let mut win_cuda = hw("windows", "x86_64");
+        win_cuda.accelerators = vec!["cuda".into(), "cpu".into()];
+        assert_eq!(
+            merge_override_specs(&driver_overrides, &win_cuda),
+            vec!["torch>=2.4", "torchaudio>=2.4", "torchvision>=0.19"]
+        );
+
+        let mut pascal = win_cuda;
+        pascal.cuda_compute_cap = Some((6, 1));
+        assert_eq!(
+            merge_override_specs(&driver_overrides, &pascal),
+            vec![
+                "torch>=2.4,<2.7",
+                "torchaudio>=2.4,<2.7",
+                "torchvision>=0.19,<0.22",
+            ]
         );
     }
 

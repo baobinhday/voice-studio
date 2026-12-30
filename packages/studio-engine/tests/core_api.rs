@@ -123,6 +123,7 @@ async fn health_system_status_and_storage_routes_match_contract() {
     assert!(s_json["stats"]["total_generations"].is_i64());
 
     let storage = app
+        .clone()
         .oneshot(
             Request::get("/api/v1/system/storage")
                 .header(header::HOST, "127.0.0.1:6868")
@@ -134,6 +135,30 @@ async fn health_system_status_and_storage_routes_match_contract() {
     assert_eq!(storage.status(), StatusCode::OK);
     let st_json = read_json(storage).await;
     assert!(st_json["total_bytes"].is_u64());
+    assert!(st_json.get("envs").is_some());
+    assert!(st_json.get("ffmpeg_available").is_some());
+
+    let tray_storage = app
+        .oneshot(
+            Request::get("/api/v1/system/storage?scope=tray")
+                .header(header::HOST, "127.0.0.1:6868")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tray_storage.status(), StatusCode::OK);
+    let tst_json = read_json(tray_storage).await;
+    assert!(tst_json["hf_home"].is_object());
+    assert!(tst_json["outputs"].is_object());
+    assert!(tst_json["total_bytes"].is_u64());
+    assert!(tst_json.get("disk").is_some());
+    assert!(tst_json.get("envs").is_none());
+    assert!(tst_json.get("uv_cache").is_none());
+    assert!(tst_json.get("runtimes").is_none());
+    assert!(tst_json.get("voices").is_none());
+    assert!(tst_json.get("data_dir").is_none());
+    assert!(tst_json.get("ffmpeg_available").is_none());
 
     state.queue.stop().await;
     state.db.close().await;
@@ -937,6 +962,194 @@ async fn hf_updates_and_update_model_routes_work() {
     assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     let missing_json = read_json(missing_resp).await;
     assert_eq!(missing_json["detail"], "Model not found");
+
+    state.queue.stop().await;
+    state.db.close().await;
+}
+
+#[tokio::test]
+async fn timeline_export_rejects_paths_outside_outputs_root_without_oracle() {
+    let (dir, state) = make_test_state().await;
+    let app = build_router(state.clone());
+
+    let outputs_dir = state.settings.read().await.outputs_dir();
+    std::fs::create_dir_all(&outputs_dir).unwrap();
+    let outside_file = dir.path().join("outside_secret.wav");
+    let missing_outside = dir.path().join("nonexistent_secret.wav");
+    std::fs::write(&outside_file, b"not-for-export").unwrap();
+
+    #[cfg(unix)]
+    let escape_link = {
+        let link = outputs_dir.join("escape_link.wav");
+        std::os::unix::fs::symlink(&outside_file, &link).unwrap();
+        link
+    };
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/projects")
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "name": "Containment Test" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let project_id = read_json(create_resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let tracks_with = |audio_path: String| {
+        json!([
+            {
+                "name": "Voice 1",
+                "track_type": "voice",
+                "clips": [
+                    {
+                        "label": "Clip",
+                        "audio_path": audio_path,
+                        "start_sec": 0.0,
+                        "offset_sec": 0.0,
+                        "duration_sec": 0.2
+                    }
+                ]
+            }
+        ])
+    };
+
+    // 1. Absolute existing outside path
+    let r_existing = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/export"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "output_format": "wav",
+                        "tracks": tracks_with(outside_file.to_string_lossy().into_owned())
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_existing.status(), StatusCode::BAD_REQUEST);
+    let existing_bytes = r_existing.into_body().collect().await.unwrap().to_bytes();
+    let existing_json: Value = serde_json::from_slice(&existing_bytes).unwrap();
+    assert_eq!(existing_json["detail"], "Invalid clip audio path");
+
+    // 2. Absolute non-existent outside path -> identical response bytes (no existence oracle)
+    let r_missing = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/export"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "output_format": "wav",
+                        "tracks": tracks_with(missing_outside.to_string_lossy().into_owned())
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_missing.status(), StatusCode::BAD_REQUEST);
+    let missing_bytes = r_missing.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(missing_bytes, existing_bytes);
+
+    // 3. Relative traversal
+    let r_trav = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/export"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "output_format": "wav",
+                        "tracks": tracks_with("../outside_secret.wav".to_string())
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_trav.status(), StatusCode::BAD_REQUEST);
+    let trav_bytes = r_trav.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(trav_bytes, existing_bytes);
+
+    // 4. Symlink inside outputs_dir pointing outside
+    #[cfg(unix)]
+    {
+        for link_ref in [
+            "escape_link.wav".to_string(),
+            escape_link.to_string_lossy().into_owned(),
+        ] {
+            let r_link = app
+                .clone()
+                .oneshot(
+                    Request::post(format!("/api/v1/projects/{project_id}/export"))
+                        .header(header::HOST, "127.0.0.1:6868")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({
+                                "output_format": "wav",
+                                "tracks": tracks_with(link_ref)
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r_link.status(), StatusCode::BAD_REQUEST);
+            let link_bytes = r_link.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(link_bytes, existing_bytes);
+        }
+    }
+
+    // 5. DB-stored outside path exported with tracks omitted (null)
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::put(format!("/api/v1/projects/{project_id}"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Containment Test",
+                        "tracks": tracks_with(outside_file.to_string_lossy().into_owned())
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    let r_db = app
+        .oneshot(
+            Request::post(format!("/api/v1/projects/{project_id}/export"))
+                .header(header::HOST, "127.0.0.1:6868")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "output_format": "wav" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_db.status(), StatusCode::BAD_REQUEST);
+    let db_bytes = r_db.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(db_bytes, existing_bytes);
 
     state.queue.stop().await;
     state.db.close().await;

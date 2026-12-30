@@ -629,7 +629,6 @@ pub async fn download_repo_snapshot(
         }
 
         let incomplete = PathBuf::from(format!("{}.incomplete", target.display()));
-        let mut effective_existing_len = incomplete.metadata().map(|m| m.len()).unwrap_or(0);
         let url = format!(
             "{base}/{}/resolve/{}/{}",
             hf_source_repo(&inspect.repo_id),
@@ -646,66 +645,156 @@ pub async fn download_repo_snapshot(
             }
             r
         };
-        let mut resp = build_req(effective_existing_len)
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("Download failed for {}: {e}", sib.rfilename)))?;
-        if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && effective_existing_len > 0 {
-            let _ = fs::remove_file(&incomplete);
-            effective_existing_len = 0;
-            resp = build_req(0).send().await.map_err(|e| {
-                AppError::Internal(format!("Download retry failed for {}: {e}", sib.rfilename))
-            })?;
-        }
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AppError::Internal(format!(
-                "Download HTTP {status} for {}/{}",
-                inspect.repo_id, sib.rfilename
-            )));
-        }
 
-        let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT && effective_existing_len > 0
-        {
-            downloaded_total = downloaded_total.saturating_add(effective_existing_len);
-            fs::OpenOptions::new().append(true).open(&incomplete)?
-        } else {
-            File::create(&incomplete)?
-        };
+        const MAX_FILE_RETRIES_NO_PROGRESS: u32 = 5;
+        const PROGRESS_RESET_BYTES: u64 = 1024 * 1024;
+        let file_base_downloaded = downloaded_total;
+        let mut consecutive_failures = 0_u32;
 
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk_res) = stream.next().await {
+        loop {
             if let Some(reason) = downloads.cancel_reason(&inspect.repo_id).await {
                 return Err(AppError::ClientClosed(format!("Download {reason}")));
             }
-            let chunk = chunk_res.map_err(|e| {
-                AppError::Internal(format!("Stream error for {}: {e}", sib.rfilename))
-            })?;
-            file.write_all(&chunk)?;
-            downloaded_total = downloaded_total.saturating_add(chunk.len() as u64);
-            let now = Instant::now();
-            if now.duration_since(last_emit).as_millis() >= 250 {
-                let snap_val = json!({
-                    "repo_id": inspect.repo_id,
-                    "revision_sha": inspect.revision_sha,
-                    "status": "downloading",
-                    "progress": if total_bytes > 0 {
-                        ((downloaded_total as f64 / total_bytes as f64).clamp(0.0, 0.99) * 10000.0).round() / 10000.0
-                    } else { 0.0 },
-                    "downloaded_bytes": downloaded_total,
-                    "total_bytes": total_bytes.max(downloaded_total),
-                    "speed_bytes_per_sec": (downloaded_total as f64 / now.duration_since(started).as_secs_f64().max(0.05)).round(),
-                    "files_done": idx,
-                    "files_total": files_total,
-                });
-                downloads.update_snapshot(&inspect.repo_id, snap_val.clone()).await;
-                event_bus.publish("download.progress", snap_val);
-                last_emit = now;
+            let effective_existing_len = incomplete.metadata().map(|m| m.len()).unwrap_or(0);
+            let resp = match build_req(effective_existing_len).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures > MAX_FILE_RETRIES_NO_PROGRESS {
+                        return Err(AppError::Internal(format!(
+                            "Download failed for {}: {e}",
+                            sib.rfilename
+                        )));
+                    }
+                    let delay_secs = (1_u64 << consecutive_failures.min(4)).min(12);
+                    warn!(
+                        "Download request failed for {}/{} ({e}); retry {consecutive_failures}/{MAX_FILE_RETRIES_NO_PROGRESS} in {delay_secs}s",
+                        inspect.repo_id, sib.rfilename
+                    );
+                    tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                    continue;
+                }
+            };
+            let status = resp.status();
+            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && effective_existing_len > 0 {
+                if sib.size > 0 && effective_existing_len == sib.size {
+                    downloaded_total = file_base_downloaded.saturating_add(effective_existing_len);
+                    replace_file_atomically(&incomplete, &target)?;
+                    break;
+                }
+                let _ = fs::remove_file(&incomplete);
+                continue;
             }
+            if matches!(
+                status,
+                reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+            ) || status.is_server_error()
+            {
+                consecutive_failures += 1;
+                if consecutive_failures > MAX_FILE_RETRIES_NO_PROGRESS {
+                    return Err(AppError::Internal(format!(
+                        "Download HTTP {status} for {}/{}",
+                        inspect.repo_id, sib.rfilename
+                    )));
+                }
+                let delay_secs = (1_u64 << consecutive_failures.min(4)).min(12);
+                warn!(
+                    "Download HTTP {status} for {}/{}; retry {consecutive_failures}/{MAX_FILE_RETRIES_NO_PROGRESS} in {delay_secs}s",
+                    inspect.repo_id, sib.rfilename
+                );
+                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(AppError::Internal(format!(
+                    "Download HTTP {status} for {}/{}",
+                    inspect.repo_id, sib.rfilename
+                )));
+            }
+
+            let (mut file, mut file_bytes) =
+                if status == reqwest::StatusCode::PARTIAL_CONTENT && effective_existing_len > 0 {
+                    (
+                        fs::OpenOptions::new().append(true).open(&incomplete)?,
+                        effective_existing_len,
+                    )
+                } else {
+                    (File::create(&incomplete)?, 0_u64)
+                };
+            downloaded_total = file_base_downloaded.saturating_add(file_bytes);
+
+            let mut bytes_this_attempt = 0_u64;
+            let mut stream_err: Option<String> = None;
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                if let Some(reason) = downloads.cancel_reason(&inspect.repo_id).await {
+                    return Err(AppError::ClientClosed(format!("Download {reason}")));
+                }
+                let chunk = match chunk_res {
+                    Ok(c) => c,
+                    Err(e) => {
+                        stream_err = Some(format!("Stream error for {}: {e}", sib.rfilename));
+                        break;
+                    }
+                };
+                file.write_all(&chunk)?;
+                let len = chunk.len() as u64;
+                file_bytes = file_bytes.saturating_add(len);
+                bytes_this_attempt = bytes_this_attempt.saturating_add(len);
+                downloaded_total = file_base_downloaded.saturating_add(file_bytes);
+                let now = Instant::now();
+                if now.duration_since(last_emit).as_millis() >= 250 {
+                    let snap_val = json!({
+                        "repo_id": inspect.repo_id,
+                        "revision_sha": inspect.revision_sha,
+                        "status": "downloading",
+                        "progress": if total_bytes > 0 {
+                            ((downloaded_total as f64 / total_bytes as f64).clamp(0.0, 0.99) * 10000.0).round() / 10000.0
+                        } else { 0.0 },
+                        "downloaded_bytes": downloaded_total,
+                        "total_bytes": total_bytes.max(downloaded_total),
+                        "speed_bytes_per_sec": (downloaded_total as f64 / now.duration_since(started).as_secs_f64().max(0.05)).round(),
+                        "files_done": idx,
+                        "files_total": files_total,
+                    });
+                    downloads
+                        .update_snapshot(&inspect.repo_id, snap_val.clone())
+                        .await;
+                    event_bus.publish("download.progress", snap_val);
+                    last_emit = now;
+                }
+            }
+            file.flush()?;
+            drop(file);
+
+            let premature_eof = stream_err.is_none() && sib.size > 0 && file_bytes < sib.size;
+            if let Some(err_msg) = stream_err.or_else(|| {
+                premature_eof.then(|| {
+                    format!(
+                        "Stream ended early for {} ({file_bytes}/{} bytes)",
+                        sib.rfilename, sib.size
+                    )
+                })
+            }) {
+                if bytes_this_attempt >= PROGRESS_RESET_BYTES {
+                    consecutive_failures = 0;
+                } else {
+                    consecutive_failures += 1;
+                }
+                if consecutive_failures > MAX_FILE_RETRIES_NO_PROGRESS {
+                    return Err(AppError::Internal(err_msg));
+                }
+                let delay_secs = (1_u64 << consecutive_failures.min(4)).min(12);
+                warn!(
+                    "{err_msg}; resuming from byte {file_bytes} (retry {consecutive_failures}/{MAX_FILE_RETRIES_NO_PROGRESS}) in {delay_secs}s"
+                );
+                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                continue;
+            }
+
+            replace_file_atomically(&incomplete, &target)?;
+            break;
         }
-        file.flush()?;
-        drop(file);
-        replace_file_atomically(&incomplete, &target)?;
     }
 
     fs::write(refs_dir.join("main"), &inspect.revision_sha)?;
@@ -1279,7 +1368,10 @@ fn resolve_reconciled_model_driver(
     }
     let driver_missing = !registry.contains_key(&model.driver_id);
     let curated_upgrade = find_catalog_entry(&model.hf_repo_id).is_some();
-    if !(driver_missing || curated_upgrade) {
+    let unsupported_transformers = model.driver_id == "transformers"
+        && cfg_data.as_object().is_some_and(|o| !o.is_empty())
+        && !is_supported_transformers_config(&model.task_type, &cfg_data);
+    if !(driver_missing || curated_upgrade || unsupported_transformers) {
         return None;
     }
     let detected_task = classify_task(&model.hf_repo_id, None, &[], &cfg_data);
@@ -1972,6 +2064,30 @@ mod tests {
 
         let updated = db.get_model(&model.id).await.unwrap().unwrap();
         assert_eq!(updated.driver_id, "vieneu-tts");
+
+        // Verify community VieNeu-TTS fine-tune misrouted to `transformers` auto-heals.
+        let comm_dir = dir.path().join("hf").join("ngoc-huyen-vbee");
+        fs::create_dir_all(&comm_dir).unwrap();
+        fs::write(comm_dir.join("model.safetensors"), b"weights").unwrap();
+        fs::write(comm_dir.join("voices.json"), b"{}").unwrap();
+        fs::write(comm_dir.join("config.json"), r#"{"model_type":"qwen2"}"#).unwrap();
+        let comm_model = db
+            .insert_model(
+                "NCQ30M/ngoc-huyen-vbee",
+                "main",
+                "tts",
+                "transformers",
+                &comm_dir.to_string_lossy(),
+                1024,
+                "ready",
+            )
+            .await
+            .unwrap();
+        let repaired_comm = reconcile_installed_models_on_startup(&settings, &db, &hw).await;
+        assert_eq!(repaired_comm, 1);
+        let comm_updated = db.get_model(&comm_model.id).await.unwrap().unwrap();
+        assert_eq!(comm_updated.driver_id, "vieneu-tts");
+
         db.close().await;
     }
 
@@ -2032,5 +2148,111 @@ mod tests {
         replace_file_atomically(&src, &dst).unwrap();
         assert!(!src.exists());
         assert_eq!(fs::read(&dst).unwrap(), b"new-content");
+    }
+
+    #[tokio::test]
+    async fn download_repo_snapshot_resumes_after_mid_stream_drop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let full_payload: Vec<u8> = (0..16_384_usize).map(|i| (i % 251) as u8).collect();
+        let split_at = full_payload.len() / 2;
+        let server_payload = full_payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Request 1: send declared full Content-Length, drop after half the bytes.
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0_u8; 2048];
+            let _ = sock1.read(&mut req_buf).await.unwrap();
+            let hdr1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_payload.len()
+            );
+            sock1.write_all(hdr1.as_bytes()).await.unwrap();
+            sock1.write_all(&server_payload[..split_at]).await.unwrap();
+            sock1.shutdown().await.unwrap();
+
+            // Request 2: must include Range: bytes=<split_at>-, respond with 206 Partial Content.
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let n2 = sock2.read(&mut req_buf).await.unwrap();
+            let req2 = String::from_utf8_lossy(&req_buf[..n2]);
+            assert!(
+                req2.to_ascii_lowercase()
+                    .contains(&format!("range: bytes={split_at}-")),
+                "expected resume Range header, got: {req2}"
+            );
+            let rest = &server_payload[split_at..];
+            let hdr2 = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {split_at}-{}/{}\r\nConnection: close\r\n\r\n",
+                rest.len(),
+                server_payload.len() - 1,
+                server_payload.len()
+            );
+            sock2.write_all(hdr2.as_bytes()).await.unwrap();
+            sock2.write_all(rest).await.unwrap();
+            sock2.shutdown().await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let inspect = HFInspectResult {
+            repo_id: "org/test-resume".to_string(),
+            revision_sha: "abc123".to_string(),
+            last_modified: None,
+            pipeline_tag: None,
+            task_type: "tts".to_string(),
+            recommended_driver: "kokoro".to_string(),
+            supported_drivers: vec!["kokoro".to_string()],
+            capabilities: json!({}),
+            estimated_disk_bytes: full_payload.len() as u64,
+            estimated_ram_bytes: 0,
+            files_count: 1,
+            security: crate::hf::inspector::HFSecurityReport {
+                badge: "safe".to_string(),
+                requires_trust_remote_code: false,
+                has_pickle_weights: false,
+                python_files: vec![],
+                summary: String::new(),
+            },
+            compatibility: None,
+            gated_repo_id: None,
+            recommended_ungated_repo_id: None,
+            tags: vec![],
+            siblings: vec![HFSibling {
+                rfilename: "model_last.pt".to_string(),
+                size: full_payload.len() as u64,
+                blob_id: None,
+                lfs_sha256: None,
+            }],
+        };
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .read_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let downloads = DownloadRegistry::default();
+        let bus = EventBus::default();
+        let endpoint = format!("http://{addr}");
+        let (snap_dir, actual_size) = download_repo_snapshot(
+            &client,
+            &endpoint,
+            &inspect,
+            dir.path(),
+            None,
+            &[],
+            &downloads,
+            &bus,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        server.await.unwrap();
+        assert_eq!(actual_size, full_payload.len() as u64);
+        assert_eq!(fs::read(snap_dir.join("model_last.pt")).unwrap(), full_payload);
     }
 }

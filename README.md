@@ -48,7 +48,7 @@
   </p>
 </div>
 
-> **Unofficial fork:** This is a modified version of [nasa8x/voice-studio](https://github.com/nasa8x/voice-studio) by NASA NGUYEN, based on version 1.1.3. It is not affiliated with or endorsed by the original author. It adds a browser build, Docker images, a server mode, and streaming speech output. See [`NOTICE`](./NOTICE).
+> **Unofficial fork:** This is a modified version of [nasa8x/voice-studio](https://github.com/nasa8x/voice-studio) by NASA NGUYEN, based on version 1.1.4. It is not affiliated with or endorsed by the original author. It adds a browser build, Docker images, a server mode, and streaming speech output. See [`NOTICE`](./NOTICE).
 
 ---
 

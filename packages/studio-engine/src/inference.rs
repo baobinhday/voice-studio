@@ -534,7 +534,10 @@ pub async fn acquire_driver_worker_opts(
         }
         if runtime_err.is_none()
             && needs.espeak
-            && resolve_espeak_ng_dylib(&cfg).0.is_none()
+            && {
+                let (lib, data) = resolve_espeak_ng_dylib(&cfg);
+                lib.is_none() || (cfg!(windows) && data.is_none())
+            }
             && let Err(err) = state
                 .runtime_provisioner
                 .ensure_espeak_ng_runtime(&state.http_client, &cfg, Some(&state.event_bus))

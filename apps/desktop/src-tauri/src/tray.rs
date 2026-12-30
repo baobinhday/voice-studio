@@ -161,7 +161,7 @@ pub fn toggle_tray_popover(app_handle: &AppHandle, click_rect: Option<Rect>) {
     }
 
     let _ = lifecycle.bump_gen();
-    let built = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app_handle,
         TRAY_POPOVER_LABEL,
         WebviewUrl::App("index.html?window=tray".into()),
@@ -170,10 +170,13 @@ pub fn toggle_tray_popover(app_handle: &AppHandle, click_rect: Option<Rect>) {
     .inner_size(POPOVER_WIDTH, POPOVER_HEIGHT)
     .resizable(false)
     .decorations(false)
+    .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
-    .visible(false)
-    .build();
+    .visible(false);
+    #[cfg(target_os = "windows")]
+    let builder = builder.shadow(false).no_redirection_bitmap(true);
+    let built = builder.build();
 
     if let Ok(win) = built {
         position_popover_window(app_handle, &win, click_rect);
