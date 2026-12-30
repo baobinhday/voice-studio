@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { useEffect, useMemo, useState } from "react";
 import { Button, Chip, Modal, Tabs, toast } from "@heroui/react";
 import {
@@ -28,6 +29,7 @@ import {
   VND_DONATE_TIERS,
 } from "../lib/donateConfig";
 import { buildVietQrPayload } from "../lib/vietqr";
+import { copyText } from "../lib/webCompat";
 
 type DonateTab = "vnd" | "crypto";
 
@@ -135,9 +137,8 @@ export function DonateModal() {
   );
 
   const handleCopy = async (field: string, value: string) => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       setCopiedField(field);
       toast.success(t("donateCopiedToast"), { timeout: 2200 });
       window.setTimeout(() => {

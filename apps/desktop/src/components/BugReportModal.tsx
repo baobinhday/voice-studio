@@ -1,3 +1,4 @@
+// Modified in 2026 by the baobinhday/voice-studio fork. See NOTICE.
 import { useEffect, useState } from "react";
 import { Button, Modal, Spinner, toast } from "@heroui/react";
 import { Bug, Check, Copy, ExternalLink } from "lucide-react";
@@ -9,6 +10,7 @@ import {
   TELEGRAM_SUPPORT_URL,
   useBugReportModalStore,
 } from "../lib/bugReport";
+import { copyText } from "../lib/webCompat";
 
 function TelegramIcon({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -38,11 +40,8 @@ export function BugReportModal() {
   }, [payload]);
 
   const copyReportText = async (text: string): Promise<boolean> => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      return false;
-    }
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       return true;
     } catch {
       return false;
