@@ -1179,7 +1179,7 @@ export const zhDict: LocaleDict = {
   donateTierCafe: "请杯咖啡",
   donateTierPho: "请碗河粉",
   donateTierNoodles: "一箱泡面",
-  donateTierBuffet: "一顿自助餐",
+  donateTierMilk: "给孩子买一箱牛奶",
   donateTierHotpot: "请全家吃火锅",
   donateTierCustom: "自定义金额",
   donateCustomAmountLabel: "自定义金额（VND）",

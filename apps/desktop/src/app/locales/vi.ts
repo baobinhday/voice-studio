@@ -1211,7 +1211,7 @@ export const viDict: LocaleDict = {
   donateTierCafe: "Tặng ly cafe",
   donateTierPho: "Tặng bát Phở",
   donateTierNoodles: "Tặng thùng mì tôm",
-  donateTierBuffet: "Tặng bữa ăn Buffet",
+  donateTierMilk: "Tặng thùng sữa cho con",
   donateTierHotpot: "Tặng gia đình bạn bữa lẩu",
   donateTierCustom: "Tuỳ chọn",
   donateCustomAmountLabel: "Số tiền tuỳ chọn (VND)",

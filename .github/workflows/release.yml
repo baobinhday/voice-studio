@@ -62,7 +62,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Voice Studio Pro Max v__VERSION__"
           releaseBody: |
-            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-vieneu`):
+            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-tinyasr`, `vs-worker-vieneu`):
 
             - **macOS (Apple Silicon M1–M4)**: `.dmg` (`aarch64`)
             - **macOS (Intel x64)**: `.dmg` (`x86_64`, CPU/ONNX/GGUF + PyTorch 2.2.2 fallback)
@@ -98,7 +98,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Voice Studio Pro Max v__VERSION__"
           releaseBody: |
-            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-vieneu`):
+            Self-contained cross-platform installers for **Voice Studio Pro Max v__VERSION__** (includes Rust `voice-studio-engine` with Python fallback, `uv`, `ffmpeg`/`ffprobe`, `voice-studio-mcp`, and native Rust workers `vs-worker-onnx`, `vs-worker-whisper`, `vs-worker-gguf`, `vs-worker-tinyasr`, `vs-worker-vieneu`):
 
             - **macOS (Apple Silicon M1–M4)**: `.dmg` (`aarch64`)
             - **macOS (Intel x64)**: `.dmg` (`x86_64`, CPU/ONNX/GGUF + PyTorch 2.2.2 fallback)

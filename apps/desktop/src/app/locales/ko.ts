@@ -1181,7 +1181,7 @@ export const koDict: LocaleDict = {
   donateTierCafe: "커피 한 잔",
   donateTierPho: "쌀국수 한 그릇",
   donateTierNoodles: "라면 한 박스",
-  donateTierBuffet: "뷔페 한 끼",
+  donateTierMilk: "아이들 우유 한 박스",
   donateTierHotpot: "가족 훠궈 저녁",
   donateTierCustom: "직접 입력",
   donateCustomAmountLabel: "직접 입력 금액 (VND)",

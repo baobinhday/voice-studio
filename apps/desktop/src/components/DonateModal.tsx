@@ -8,12 +8,12 @@ import {
   ExternalLink,
   Flame,
   Heart,
+  Milk,
   Package,
   Pencil,
   QrCode,
   ShieldAlert,
   Soup,
-  UtensilsCrossed,
   Wallet,
 } from "lucide-react";
 import QRCode from "qrcode";
@@ -41,8 +41,8 @@ function TierIcon({ id, className = "h-4 w-4" }: { id: DonateTierId; className?:
       return <Soup className={className} />;
     case "noodles":
       return <Package className={className} />;
-    case "buffet":
-      return <UtensilsCrossed className={className} />;
+    case "milk":
+      return <Milk className={className} />;
     case "hotpot":
       return <Flame className={className} />;
     case "custom":

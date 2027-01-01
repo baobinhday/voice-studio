@@ -143,7 +143,7 @@ export interface CatalogModelItem {
   estimated_ram_bytes: number;
   featured: boolean;
   native_supported?: boolean;
-  native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  native_runtime?: "onnx" | "gguf" | "whisper" | "tinyasr" | null;
   requires_hf_token?: boolean;
   gated_repo_id?: string | null;
   recommended_ungated_repo_id?: string | null;
@@ -273,7 +273,7 @@ export interface InstalledModel {
   loaded: boolean;
   runtime?: "native" | "python" | null;
   native_supported?: boolean;
-  native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  native_runtime?: "onnx" | "gguf" | "whisper" | "tinyasr" | null;
   estimated_ram_bytes?: number;
   capabilities?: string[];
   requires_reference_audio?: boolean;
@@ -456,7 +456,7 @@ export interface HFSearchItem {
   installed_model_id?: string | null;
   loaded?: boolean;
   native_supported?: boolean;
-  native_runtime?: "onnx" | "gguf" | "whisper" | null;
+  native_runtime?: "onnx" | "gguf" | "whisper" | "tinyasr" | null;
   supports_emotions?: boolean;
 }
 

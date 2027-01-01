@@ -1194,7 +1194,7 @@ export const esDict: LocaleDict = {
   donateTierCafe: "Un café",
   donateTierPho: "Un tazón de Pho",
   donateTierNoodles: "Caja de fideos",
-  donateTierBuffet: "Una comida buffet",
+  donateTierMilk: "Caja de leche para tus hijos",
   donateTierHotpot: "Cena de hotpot familiar",
   donateTierCustom: "Monto personalizado",
   donateCustomAmountLabel: "Monto personalizado (VND)",

@@ -13,6 +13,7 @@
  *   - apps/desktop/src-tauri/binaries/vs-worker-onnx-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/vs-worker-whisper-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/vs-worker-gguf-<triple>[.exe]
+ *   - apps/desktop/src-tauri/binaries/vs-worker-tinyasr-<triple>[.exe]
  *   - apps/desktop/src-tauri/binaries/vs-worker-vieneu-<triple>[.exe]
  */
 
@@ -30,7 +31,12 @@ const BINARIES_DIR = path.join(TAURI_DIR, "binaries");
 const RESOURCES_DIR = path.join(TAURI_DIR, "resources");
 const CACHE_ROOT = path.join(REPO_ROOT, ".cache/bundle-bins");
 const NATIVE_WORKERS = {
-  "native-worker": ["vs-worker-onnx", "vs-worker-whisper", "vs-worker-gguf"],
+  "native-worker": [
+    "vs-worker-onnx",
+    "vs-worker-whisper",
+    "vs-worker-gguf",
+    "vs-worker-tinyasr",
+  ],
   "vieneu-worker": ["vs-worker-vieneu"],
 };
 const NATIVE_WORKER_BINS = Object.values(NATIVE_WORKERS).flat();

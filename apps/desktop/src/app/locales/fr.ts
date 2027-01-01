@@ -1194,7 +1194,7 @@ export const frDict: LocaleDict = {
   donateTierCafe: "Offrir un café",
   donateTierPho: "Offrir un bol de Pho",
   donateTierNoodles: "Carton de nouilles",
-  donateTierBuffet: "Un repas buffet",
+  donateTierMilk: "Pack de lait pour vos enfants",
   donateTierHotpot: "Dîner fondue en famille",
   donateTierCustom: "Montant libre",
   donateCustomAmountLabel: "Montant libre (VND)",

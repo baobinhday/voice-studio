@@ -1196,7 +1196,7 @@ export const enDict = {
   donateTierCafe: "Buy a coffee",
   donateTierPho: "Treat a bowl of Pho",
   donateTierNoodles: "Box of instant noodles",
-  donateTierBuffet: "A Buffet meal",
+  donateTierMilk: "A case of milk for your kids",
   donateTierHotpot: "Family hotpot dinner",
   donateTierCustom: "Custom amount",
   donateCustomAmountLabel: "Custom amount (VND)",
