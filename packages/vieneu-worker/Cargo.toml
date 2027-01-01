@@ -3,7 +3,7 @@
 
 [package]
 name = "vs-worker-vieneu"
-version = "1.1.9"
+version = "1.1.10"
 edition = "2024"
 license = "MIT"
 
