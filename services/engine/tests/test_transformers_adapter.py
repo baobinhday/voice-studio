@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from collections import UserDict
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -47,7 +48,7 @@ def _install_fake_torch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
 
-class _FakeBatchFeature(dict[str, Any]):
+class _FakeBatchFeature(UserDict[str, Any]):  # like transformers.BatchFeature, not a dict
     def __init__(self, data: dict[str, Any]) -> None:
         super().__init__(data)
         self.moved_to: tuple[str, Any] | None = None
@@ -239,6 +240,12 @@ def test_cohere_load_transcribe_verbatim_clean_and_fallback(
         )
     )
     assert proc_calls[-1]["transcript_mode"] == "clean"
+
+    # Nothing detects the language, so "auto" is not reported as one
+    res_auto = adapter.transcribe(
+        TranscriptionRequest(audio_path="vi.wav", language="auto", task="transcribe")
+    )
+    assert res_auto.language is None
 
     # Graceful fallback when alignment raises
     align_should_raise["value"] = True

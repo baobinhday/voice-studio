@@ -50,10 +50,11 @@ jobs:
 
       - name: Download macOS DMGs and compute SHA-256 checksums
         id: sha
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           ARM_DMG="Voice.Studio.Pro.Max_${VERSION}_aarch64.dmg"
           INTEL_DMG="Voice.Studio.Pro.Max_${VERSION}_x64.dmg"

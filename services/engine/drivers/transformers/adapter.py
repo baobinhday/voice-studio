@@ -624,7 +624,7 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
                     )
                     if cohere_lang is not None and ("language" in align_params or has_var_kw):
                         align_kwargs["language"] = cohere_lang
-                    chunk_idx = inputs.get("audio_chunk_index") if isinstance(inputs, dict) else None
+                    chunk_idx = inputs.get("audio_chunk_index")
                     if chunk_idx is not None and ("audio_chunk_index" in align_params or has_var_kw):
                         align_kwargs["audio_chunk_index"] = chunk_idx
                     attn_mask = inputs["attention_mask"]
@@ -640,7 +640,7 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
 
             return TranscriptionResult(
                 text=full_text,
-                language=cohere_lang or req.language,
+                language=cohere_lang,
                 segments=segments,
             )
         finally:

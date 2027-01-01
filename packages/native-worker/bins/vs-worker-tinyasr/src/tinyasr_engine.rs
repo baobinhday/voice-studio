@@ -20,6 +20,10 @@ const MAX_SCAN_DEPTH: usize = 3;
 const MAX_CACHED_PACKS: usize = 2;
 const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize; // 1 second per push
 
+const MIN_SAMPLE_RATE: u32 = 1_000;
+/// Far above the published packs, which unpack to tens of megabytes.
+const MAX_UNPACKED_BYTES: u64 = 1 << 30;
+
 /// Read a file, transparently decompressing gzipped payloads (`.gz` suffix or magic bytes).
 pub fn read_maybe_gzip(path: &Path) -> Result<Vec<u8>, WorkerError> {
     let raw = fs::read(path)
@@ -32,11 +36,14 @@ pub fn read_maybe_gzip(path: &Path) -> Result<Vec<u8>, WorkerError> {
     if !is_gzip {
         return Ok(raw);
     }
-    let mut decoder = GzDecoder::new(raw.as_slice());
+    let mut decoder = GzDecoder::new(raw.as_slice()).take(MAX_UNPACKED_BYTES + 1);
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).map_err(|e| {
         WorkerError::Runtime(format!("failed to decompress {}: {e}", path.display()))
     })?;
+    if out.len() as u64 > MAX_UNPACKED_BYTES {
+        return Err(WorkerError::Runtime(format!("{} is too large once unpacked", path.display())));
+    }
     Ok(out)
 }
 
@@ -392,6 +399,12 @@ impl TinyAsrEngine {
             });
         }
 
+        // A tiny rate in a crafted header would make resampling allocate without bound.
+        if sample_rate < MIN_SAMPLE_RATE {
+            return Err(WorkerError::InvalidParams(format!(
+                "unsupported sample rate: {sample_rate} Hz"
+            )));
+        }
         let audio_16k = resample_to_16k(&samples, sample_rate);
         let total_secs = (audio_16k.len() as f64 / f64::from(SAMPLE_RATE)).max(0.01);
 
@@ -451,7 +464,6 @@ impl TinyAsrEngine {
             if let Some(ref para) = self.para_bytes {
                 let _ = models.set_para(Some(para));
             }
-            models.set_threads(n_threads);
             if cache.len() >= MAX_CACHED_PACKS {
                 cache.pop_front();
             }
@@ -462,7 +474,9 @@ impl TinyAsrEngine {
             cache.len() - 1
         };
 
-        let models = &cache[entry_idx].models;
+        let models = &mut cache[entry_idx].models;
+        models.set_threads(n_threads);
+        let models = &*models;
         let model_lang = resolve_model_lang_code(models, &target_lang)?;
         let mut tx = Transcription::new(models, &model_lang, beam)
             .map_err(|e| WorkerError::Runtime(format!("tinyasr init failed: {e}")))?;
