@@ -8,6 +8,7 @@ import inspect
 import json
 import re
 import wave
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +225,129 @@ def _parse_json_stt_segments(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
     return "\n".join(seg["text"] for seg in segments), segments
 
 
-def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
+_COHERE_ASR_MODEL_TYPES = {"cohere_asr_v2", "cohere_asr"}
+_SENTENCE_END_CHARS = (".", "?", "!", "。", "？", "！")
+_NO_LEADING_SPACE_PUNCT = set(".,!?;:)]}%。，、！？；：）］｝」』")
+
+
+def _is_cohere_asr_model(model: Any, model_dir: str, gen_params: Mapping[str, Any]) -> bool:
+    model_cfg = getattr(model, "config", None)
+    model_type = str(
+        getattr(model, "model_type", "") or getattr(model_cfg, "model_type", "") or ""
+    ).strip().lower()
+    if model_type in _COHERE_ASR_MODEL_TYPES:
+        return True
+    dir_low = model_dir.lower()
+    if "cohere-transcribe" in dir_low or "cohere_asr" in dir_low:
+        return True
+    return "transcript_mode" in gen_params
+
+
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3040 <= code <= 0x30FF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+    )
+
+
+def _join_word_tokens(tokens: list[str]) -> str:
+    parts: list[str] = []
+    for raw in tokens:
+        tok = raw.strip()
+        if not tok:
+            continue
+        if not parts:
+            parts.append(tok)
+            continue
+        prev = parts[-1]
+        if tok[0] in _NO_LEADING_SPACE_PUNCT or _is_cjk_char(prev[-1]) and _is_cjk_char(tok[0]):
+            parts.append(tok)
+        else:
+            parts.append(" " + tok)
+    return "".join(parts).strip()
+
+
+def _extract_word_entry(item: Any) -> tuple[str, float, float] | None:
+    if isinstance(item, dict):
+        text = str(item.get("text") if item.get("text") is not None else item.get("word") or "").strip()
+        ts = item.get("timestamp")
+        if isinstance(ts, (list, tuple)) and len(ts) >= 2:
+            raw_start, raw_end = ts[0], ts[1]
+        else:
+            raw_start = item.get("start", 0.0)
+            raw_end = item.get("end", raw_start)
+    else:
+        text = str(getattr(item, "text", None) or getattr(item, "word", None) or "").strip()
+        ts = getattr(item, "timestamp", None)
+        if isinstance(ts, (list, tuple)) and len(ts) >= 2:
+            raw_start, raw_end = ts[0], ts[1]
+        else:
+            raw_start = getattr(item, "start", 0.0)
+            raw_end = getattr(item, "end", raw_start)
+    if not text:
+        return None
+    start = float(raw_start if raw_start is not None else 0.0)
+    end = float(raw_end if raw_end is not None else start)
+    end = max(end, start)
+    return text, start, end
+
+
+def _group_word_timestamps_into_segments(raw_words: Any) -> list[dict[str, Any]]:
+    """Group word-level timestamps into subtitle-friendly cues."""
+    if not raw_words:
+        return []
+    words: list[tuple[str, float, float]] = []
+    for item in raw_words:
+        entry = _extract_word_entry(item)
+        if entry is not None:
+            words.append(entry)
+    if not words:
+        return []
+
+    segments: list[dict[str, Any]] = []
+    buf_tokens: list[str] = []
+    seg_start = 0.0
+    seg_end = 0.0
+
+    def _flush() -> None:
+        if not buf_tokens:
+            return
+        text = _join_word_tokens(buf_tokens)
+        if text:
+            segments.append(
+                {
+                    "start": seg_start,
+                    "end": max(seg_end, seg_start),
+                    "text": text,
+                }
+            )
+        buf_tokens.clear()
+
+    for tok, start, end in words:
+        if buf_tokens and (start - seg_end) >= 0.7:
+            _flush()
+        if not buf_tokens:
+            seg_start = start
+        buf_tokens.append(tok)
+        seg_end = max(seg_end, end)
+        if (
+            tok.endswith(_SENTENCE_END_CHARS)
+            or len(buf_tokens) >= 14
+            or (seg_end - seg_start) >= 7.0
+        ):
+            _flush()
+    _flush()
+    return segments
+
+
+def _normalize_stt_segments(
+    raw_segments: Any,
+    *,
+    expand_long_word_segments: bool = False,
+) -> list[dict[str, Any]]:
     """Normalize dict or attribute-based STT segments into standard dicts."""
     if not raw_segments:
         return []
@@ -246,6 +369,7 @@ def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
             end = item.get("end")
             if end is None:
                 end = item.get("End", start)
+            seg_words = item.get("words")
         else:
             seg_text = str(
                 getattr(item, "text", None) or getattr(item, "content", None) or ""
@@ -253,14 +377,26 @@ def _normalize_stt_segments(raw_segments: Any) -> list[dict[str, Any]]:
             speaker = getattr(item, "speaker", None)
             start = getattr(item, "start", 0.0)
             end = getattr(item, "end", start)
+            seg_words = getattr(item, "words", None)
         if not seg_text:
             continue
+        start_f = float(start if start is not None else 0.0)
+        end_f = float(end if end is not None else 0.0)
+        if (
+            expand_long_word_segments
+            and seg_words
+            and ((end_f - start_f) > 8.0 or len(seg_words) > 15)
+        ):
+            expanded = _group_word_timestamps_into_segments(seg_words)
+            if expanded:
+                normalized.extend(expanded)
+                continue
         if speaker is not None and not seg_text.startswith(f"[Speaker {speaker}]"):
             seg_text = f"[Speaker {speaker}] {seg_text}"
         normalized.append(
             {
-                "start": float(start if start is not None else 0.0),
-                "end": float(end if end is not None else 0.0),
+                "start": start_f,
+                "end": end_f,
                 "text": seg_text,
             }
         )
@@ -551,20 +687,40 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter):
         except (ValueError, TypeError):
             params = {}
 
+        is_cohere = _is_cohere_asr_model(self._model, self._model_dir, params)
+        if is_cohere and req.task == "translate":
+            raise ValueError(
+                "Cohere Transcribe 2.0 only supports speech transcription (not translation). "
+                "Use a Whisper model for speech-to-English translation."
+            )
+
         gen_kwargs: dict[str, Any] = {}
         has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        if lang is not None and ("language" in params or has_var_kw or not params):
-            gen_kwargs["language"] = lang
+        if is_cohere:
+            if lang is not None:
+                lang = lang.lower().split("-", 1)[0].split("_", 1)[0]
+            if "language" in params or has_var_kw or not params:
+                gen_kwargs["language"] = lang or "auto"
+            if "transcript_mode" in params:
+                raw_mode = str((req.extra_params or {}).get("transcript_mode") or "").strip().lower()
+                gen_kwargs["transcript_mode"] = "clean" if raw_mode == "clean" else "verbatim"
+            if "word_timestamps" in params:
+                gen_kwargs["word_timestamps"] = True
+        else:
+            if lang is not None and ("language" in params or has_var_kw or not params):
+                gen_kwargs["language"] = lang
 
-        if req.task and "task" in params:
-            task_param = params["task"]
-            if task_param.default == "transcribe" or req.task == "translate":
-                gen_kwargs["task"] = req.task
+            if req.task and "task" in params:
+                task_param = params["task"]
+                if task_param.default == "transcribe" or req.task == "translate":
+                    gen_kwargs["task"] = req.task
 
         res = self._model.generate(req.audio_path, **gen_kwargs)
         text = str(getattr(res, "text", res)).strip()
         raw_segments = getattr(res, "segments", None) or getattr(res, "sentences", None) or []
-        segments = _normalize_stt_segments(raw_segments)
+        segments = _normalize_stt_segments(raw_segments, expand_long_word_segments=is_cohere)
+        if not segments and is_cohere and getattr(res, "words", None):
+            segments = _group_word_timestamps_into_segments(res.words)
         if not segments and text.startswith("["):
             parsed_text, parsed_segments = _parse_json_stt_segments(text)
             if parsed_segments:

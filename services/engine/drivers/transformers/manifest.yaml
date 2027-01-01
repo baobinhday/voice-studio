@@ -1,6 +1,6 @@
 id: transformers
 name: Hugging Face Transformers (Universal TTS & STT)
-version: "1.0.1"
+version: "1.0.2"
 task: both
 python: "3.12"
 capabilities:
@@ -15,7 +15,7 @@ hardware:
   linux: ["cuda", "rocm", "cpu"]
 dependencies:
   common:
-    - "transformers"
+    - "transformers>=5.27.0"
     - "accelerate"
     - "safetensors"
     - "soundfile"

@@ -1,0 +1,23 @@
+id: tinyasr
+name: TinyASR (Native Rust Zipformer/Zapformer STT)
+version: "1.0.0"
+task: stt
+runtime: native
+native_binary: vs-worker-tinyasr
+python: "3.12"
+capabilities:
+  voice_cloning: false
+  voice_design: false
+  streaming: false
+  emotions: []
+hardware:
+  darwin_arm64: ["cpu"]
+  darwin_x86_64: ["cpu"]
+  win32: ["cpu"]
+  linux: ["cpu"]
+dependencies:
+  common: []
+hf_match:
+  repo_patterns:
+    - "TelegramMessenger/TinyASR*"
+    - "*tinyasr*"

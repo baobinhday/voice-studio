@@ -10,6 +10,7 @@
       "binaries/vs-worker-onnx",
       "binaries/vs-worker-whisper",
       "binaries/vs-worker-gguf",
+      "binaries/vs-worker-tinyasr",
       "binaries/vs-worker-vieneu"
     ],
     "resources": {

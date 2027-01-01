@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
+import json
 import os
 import shutil
 import subprocess
@@ -104,6 +106,216 @@ _NON_TTS_CAUSAL_MODEL_TYPES = {
     "gpt_neox",
 }
 
+_COHERE_ASR_MODEL_TYPES = {"cohere_asr_v2", "cohere_asr"}
+_COHERE_SUPPORTED_LANGUAGES = {
+    "ar",
+    "de",
+    "el",
+    "en",
+    "es",
+    "fr",
+    "it",
+    "ja",
+    "ko",
+    "nl",
+    "pl",
+    "pt",
+    "vi",
+    "zh",
+}
+_SENTENCE_END_CHARS = (".", "?", "!", "。", "？", "！")
+_NO_LEADING_SPACE_PUNCT = set(".,!?;:)]}%。，、！？；：）］｝」』")
+
+
+def _detect_local_model_type(model_dir: str) -> str:
+    cfg_path = Path(model_dir) / "config.json"
+    if not cfg_path.is_file():
+        return ""
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("model_type") or "").strip().lower()
+
+
+def _normalize_cohere_language(language: str | None) -> str | None:
+    if not language:
+        return None
+    cleaned = language.strip().lower()
+    if not cleaned or cleaned == "auto":
+        return None
+    short = cleaned.split("-", 1)[0].split("_", 1)[0]
+    return short if short in _COHERE_SUPPORTED_LANGUAGES else None
+
+
+def _resolve_transcript_mode(extra_params: dict[str, Any] | None) -> str:
+    raw = str((extra_params or {}).get("transcript_mode") or "").strip().lower()
+    return "clean" if raw == "clean" else "verbatim"
+
+
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3040 <= code <= 0x30FF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+    )
+
+
+def _join_word_tokens(tokens: list[str]) -> str:
+    parts: list[str] = []
+    for raw in tokens:
+        tok = raw.strip()
+        if not tok:
+            continue
+        if not parts:
+            parts.append(tok)
+            continue
+        prev = parts[-1]
+        if tok[0] in _NO_LEADING_SPACE_PUNCT or _is_cjk_char(prev[-1]) and _is_cjk_char(tok[0]):
+            parts.append(tok)
+        else:
+            parts.append(" " + tok)
+    return "".join(parts).strip()
+
+
+def _resample_linear_16k(arr: Any, orig_sr: int) -> Any:
+    import numpy as np
+
+    audio = np.asarray(arr, dtype=np.float32)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=-1)
+    if orig_sr == 16000 or orig_sr <= 0 or audio.size == 0:
+        return np.ascontiguousarray(audio, dtype=np.float32)
+    target_len = max(1, round(audio.size * 16000.0 / float(orig_sr)))
+    old_idx = np.linspace(0.0, float(audio.size - 1), num=audio.size, dtype=np.float64)
+    new_idx = np.linspace(0.0, float(audio.size - 1), num=target_len, dtype=np.float64)
+    return np.ascontiguousarray(np.interp(new_idx, old_idx, audio).astype(np.float32))
+
+
+def _load_audio_16k_array(audio_path: str) -> Any:
+    loaded = _load_audio_16k_mono(audio_path)
+    if isinstance(loaded, dict) and "array" in loaded:
+        return _resample_linear_16k(loaded["array"], int(loaded.get("sampling_rate") or 16000))
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    data, sr = sf.read(str(loaded), dtype="float32", always_2d=False)
+    return _resample_linear_16k(data, int(sr))
+
+
+def _extract_word_entry(item: Any) -> tuple[str, float, float] | None:
+    if isinstance(item, dict):
+        text = str(item.get("text") if item.get("text") is not None else item.get("word") or "").strip()
+        ts = item.get("timestamp")
+        if isinstance(ts, (list, tuple)) and len(ts) >= 2:
+            raw_start, raw_end = ts[0], ts[1]
+        else:
+            raw_start = item.get("start", 0.0)
+            raw_end = item.get("end", raw_start)
+    else:
+        text = str(getattr(item, "text", None) or getattr(item, "word", None) or "").strip()
+        ts = getattr(item, "timestamp", None)
+        if isinstance(ts, (list, tuple)) and len(ts) >= 2:
+            raw_start, raw_end = ts[0], ts[1]
+        else:
+            raw_start = getattr(item, "start", 0.0)
+            raw_end = getattr(item, "end", raw_start)
+    if not text:
+        return None
+    start = float(raw_start if raw_start is not None else 0.0)
+    end = float(raw_end if raw_end is not None else start)
+    end = max(end, start)
+    return text, start, end
+
+
+def _group_word_timestamps_into_segments(raw_items: Any) -> list[dict[str, Any]]:
+    """Group word-level timestamps into subtitle-friendly cues."""
+    if not raw_items:
+        return []
+    items = list(raw_items)
+    if items and isinstance(items[0], list):
+        flattened: list[Any] = []
+        for sub in items:
+            if isinstance(sub, (list, tuple)):
+                flattened.extend(sub)
+        items = flattened
+
+    words: list[tuple[str, float, float]] = []
+    for item in items:
+        entry = _extract_word_entry(item)
+        if entry is not None:
+            words.append(entry)
+    if not words:
+        return []
+
+    segments: list[dict[str, Any]] = []
+    buf_tokens: list[str] = []
+    seg_start = 0.0
+    seg_end = 0.0
+
+    def _flush() -> None:
+        if not buf_tokens:
+            return
+        text = _join_word_tokens(buf_tokens)
+        if text:
+            segments.append(
+                {
+                    "start": seg_start,
+                    "end": max(seg_end, seg_start),
+                    "text": text,
+                }
+            )
+        buf_tokens.clear()
+
+    for tok, start, end in words:
+        if buf_tokens and (start - seg_end) >= 0.7:
+            _flush()
+        if not buf_tokens:
+            seg_start = start
+        buf_tokens.append(tok)
+        seg_end = max(seg_end, end)
+        duration = seg_end - seg_start
+        if (
+            tok.endswith(_SENTENCE_END_CHARS)
+            or len(buf_tokens) >= 14
+            or duration >= 7.0
+        ):
+            _flush()
+    _flush()
+    return segments
+
+
+def _move_inputs_to_device(inputs: Any, device: str, dtype: Any) -> Any:
+    if hasattr(inputs, "to"):
+        try:
+            return inputs.to(device, dtype=dtype)
+        except TypeError:
+            pass
+    if isinstance(inputs, dict):
+        moved: dict[str, Any] = {}
+        for k, v in inputs.items():
+            if hasattr(v, "to"):
+                if hasattr(v, "is_floating_point") and v.is_floating_point():
+                    moved[k] = v.to(device=device, dtype=dtype)
+                else:
+                    moved[k] = v.to(device=device)
+            else:
+                moved[k] = v
+        return moved
+    return inputs
+
+
+def _clear_accelerator_cache(torch_mod: Any) -> None:
+    gc.collect()
+    with contextlib.suppress(RuntimeError):
+        if torch_mod.cuda.is_available():
+            torch_mod.cuda.empty_cache()
+        elif hasattr(torch_mod, "mps") and torch_mod.backends.mps.is_available():
+            torch_mod.mps.empty_cache()
+
 
 def _resolve_sampling_rate(out: Any, pipe: Any) -> int | None:
     """Resolve a positive integer sampling rate from pipeline output or loaded model metadata."""
@@ -137,12 +349,21 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         self._music_processor: Any = None
         self._music_model: Any = None
         self._music_device: str = "cpu"
+        self._cohere_processor: Any = None
+        self._cohere_model: Any = None
+        self._cohere_device: str = "cpu"
+        self._cohere_dtype: Any = None
         self._task: str = "tts"
         self._synth_calls: int = 0
 
     def load(self, model_dir: str, device: str, config: dict[str, Any]) -> None:
         import torch
         from transformers import AutoProcessor, MusicgenForConditionalGeneration, pipeline
+
+        self._cohere_processor = None
+        self._cohere_model = None
+        self._cohere_device = "cpu"
+        self._cohere_dtype = None
 
         task_type = config.get("task_type", "tts")
         self._task = task_type
@@ -176,12 +397,7 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
                 if target_dev in {"cuda", "mps"} and (
                     "out of memory" in msg or "mps backend out of memory" in msg or "cuda out of memory" in msg or "hip out of memory" in msg
                 ):
-                    gc.collect()
-                    with contextlib.suppress(RuntimeError):
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-                        elif hasattr(torch, "mps") and torch.backends.mps.is_available():
-                            torch.mps.empty_cache()
+                    _clear_accelerator_cache(torch)
                     self._music_model = MusicgenForConditionalGeneration.from_pretrained(
                         model_dir,
                         torch_dtype=torch.float32,
@@ -191,6 +407,72 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
                     self._music_device = "cpu"
                 else:
                     raise
+            self._pipe = None
+            return
+
+        if task_type == "stt" and _detect_local_model_type(model_dir) in _COHERE_ASR_MODEL_TYPES:
+            from transformers import AutoModelForSpeechSeq2Seq
+
+            target_dev = (
+                "cuda"
+                if device == "cuda" and torch.cuda.is_available()
+                else (
+                    "mps"
+                    if device in {"mps", "mlx"}
+                    and hasattr(torch.backends, "mps")
+                    and torch.backends.mps.is_available()
+                    else "cpu"
+                )
+            )
+            if target_dev == "cuda":
+                is_bf16 = getattr(torch.cuda, "is_bf16_supported", None)
+                cohere_dtype = torch.bfloat16 if (callable(is_bf16) and is_bf16()) else torch.float16
+            elif target_dev == "mps":
+                cohere_dtype = torch.float16
+            else:
+                cohere_dtype = torch.float32
+
+            self._cohere_processor = AutoProcessor.from_pretrained(
+                model_dir,
+                trust_remote_code=trust_remote,
+            )
+
+            def _load_cohere(dev: str, dt: Any) -> Any:
+                try:
+                    return AutoModelForSpeechSeq2Seq.from_pretrained(
+                        model_dir,
+                        dtype=dt,
+                        low_cpu_mem_usage=True,
+                        trust_remote_code=trust_remote,
+                    ).to(dev)
+                except TypeError:
+                    return AutoModelForSpeechSeq2Seq.from_pretrained(
+                        model_dir,
+                        torch_dtype=dt,
+                        low_cpu_mem_usage=True,
+                        trust_remote_code=trust_remote,
+                    ).to(dev)
+
+            try:
+                self._cohere_model = _load_cohere(target_dev, cohere_dtype)
+                self._cohere_device = target_dev
+                self._cohere_dtype = cohere_dtype
+            except Exception as exc:
+                msg = str(exc).lower()
+                if target_dev in {"cuda", "mps"} and (
+                    "out of memory" in msg
+                    or "mps backend out of memory" in msg
+                    or "cuda out of memory" in msg
+                    or "hip out of memory" in msg
+                ):
+                    _clear_accelerator_cache(torch)
+                    self._cohere_model = _load_cohere("cpu", torch.float32)
+                    self._cohere_device = "cpu"
+                    self._cohere_dtype = torch.float32
+                else:
+                    raise
+            if hasattr(self._cohere_model, "eval"):
+                self._cohere_model.eval()
             self._pipe = None
             return
 
@@ -251,6 +533,8 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         )
 
     def transcribe(self, req: TranscriptionRequest) -> TranscriptionResult:
+        if self._cohere_model is not None and self._cohere_processor is not None:
+            return self._transcribe_cohere(req)
         if self._pipe is None:
             raise RuntimeError("Transformers STT pipeline is not loaded")
         import torch
@@ -279,6 +563,88 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
             language=req.language,
             segments=segments,
         )
+
+    def _transcribe_cohere(self, req: TranscriptionRequest) -> TranscriptionResult:
+        if req.task == "translate":
+            raise ValueError(
+                "Cohere Transcribe 2.0 only supports speech transcription (not translation). "
+                "Use a Whisper model for speech-to-English translation."
+            )
+        import torch
+
+        cohere_lang = _normalize_cohere_language(req.language)
+        transcript_mode = _resolve_transcript_mode(req.extra_params)
+        audio_16k = _load_audio_16k_array(req.audio_path)
+        req_kwargs: dict[str, Any] = {"transcript_mode": transcript_mode}
+        if cohere_lang is not None:
+            req_kwargs["language"] = cohere_lang
+
+        try:
+            inputs = self._cohere_processor.apply_transcription_request(audio_16k, **req_kwargs)
+        except TypeError as exc:
+            if "transcript_mode" not in str(exc):
+                raise
+            req_kwargs.pop("transcript_mode", None)
+            inputs = self._cohere_processor.apply_transcription_request(audio_16k, **req_kwargs)
+
+        inputs = _move_inputs_to_device(inputs, self._cohere_device, self._cohere_dtype)
+        try:
+            with torch.inference_mode():
+                try:
+                    outputs = self._cohere_model.generate(**inputs, return_alignment_logits=True)
+                except TypeError:
+                    outputs = self._cohere_model.generate(**inputs)
+
+            sequences = getattr(outputs, "sequences", outputs)
+            try:
+                decoded = self._cohere_processor.decode(sequences, skip_special_tokens=True)
+            except TypeError:
+                decoded = self._cohere_processor.batch_decode(sequences, skip_special_tokens=True)
+
+            if isinstance(decoded, (list, tuple)):
+                transcripts_list = [str(item).strip() for item in decoded if str(item).strip()]
+                full_text = " ".join(transcripts_list).strip()
+            else:
+                single = str(decoded).strip()
+                transcripts_list = [single] if single else []
+                full_text = single
+
+            segments: list[dict[str, Any]] = []
+            alignment_logits = getattr(outputs, "alignment_logits", None)
+            align_fn = getattr(self._cohere_processor, "align_word_timestamps", None)
+            if alignment_logits is not None and callable(align_fn) and transcripts_list:
+                try:
+                    align_kwargs: dict[str, Any] = {}
+                    try:
+                        align_params = inspect.signature(align_fn).parameters
+                    except (ValueError, TypeError):
+                        align_params = {}
+                    has_var_kw = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in align_params.values()
+                    )
+                    if cohere_lang is not None and ("language" in align_params or has_var_kw):
+                        align_kwargs["language"] = cohere_lang
+                    chunk_idx = inputs.get("audio_chunk_index") if isinstance(inputs, dict) else None
+                    if chunk_idx is not None and ("audio_chunk_index" in align_params or has_var_kw):
+                        align_kwargs["audio_chunk_index"] = chunk_idx
+                    attn_mask = inputs["attention_mask"]
+                    raw_aligned = align_fn(
+                        transcripts_list,
+                        alignment_logits,
+                        attn_mask,
+                        **align_kwargs,
+                    )
+                    segments = _group_word_timestamps_into_segments(raw_aligned)
+                except Exception:  # noqa: BLE001
+                    segments = []
+
+            return TranscriptionResult(
+                text=full_text,
+                language=cohere_lang or req.language,
+                segments=segments,
+            )
+        finally:
+            _clear_accelerator_cache(torch)
 
     def generate_music(self, req: MusicGenerationRequest) -> MusicGenerationResult:
         if self._music_model is None or self._music_processor is None:
@@ -316,6 +682,10 @@ class Adapter(BaseTTSAdapter, BaseSTTAdapter, BaseMusicAdapter):
         self._pipe = None
         self._music_processor = None
         self._music_model = None
+        self._cohere_processor = None
+        self._cohere_model = None
+        self._cohere_device = "cpu"
+        self._cohere_dtype = None
         self._synth_calls = 0
         gc.collect()
         import contextlib

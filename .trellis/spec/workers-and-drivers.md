@@ -34,14 +34,14 @@ Driver là thư mục có `manifest.yaml` và `adapter.py`. Driver có sẵn ở
 
 ## Chọn native hay Python
 
-`resolve_native_binary_for_driver` chỉ chọn native khi định dạng trọng số khớp binary: ONNX → `vs-worker-onnx`, GGUF → `vs-worker-gguf`, GGML Whisper → `vs-worker-whisper`. Riêng `vieneu-tts` v3 ONNX đi sang `vs-worker-onnx` dù manifest ghi `vs-worker-gguf`, và bản q8 đi sang `vs-worker-vieneu`. Bản q8 không có đường Python.
+`resolve_native_binary_for_driver` chỉ chọn native khi định dạng trọng số khớp binary: ONNX → `vs-worker-onnx`, GGUF → `vs-worker-gguf`, GGML Whisper → `vs-worker-whisper`, TinyASR (`.tzf.gz`) → `vs-worker-tinyasr`. Riêng `vieneu-tts` v3 ONNX đi sang `vs-worker-onnx` dù manifest ghi `vs-worker-gguf`, và bản q8 đi sang `vs-worker-vieneu`. Bản q8 không có đường Python.
 
 `NativeRuntimeNeeds::resolve` (`workers/runtimes.rs`) là nơi duy nhất quyết định worker cần ORT, espeak-ng, sea-g2p hay codec MOSS.
 
 ### `vs-worker-vieneu`
 
 - Nằm ở `packages/vieneu-worker`, workspace Cargo riêng, để thư viện `vieneu-tts` không kéo theo phiên bản phụ thuộc của các worker khác. Thư viện được ghim theo commit; nâng phiên bản thì thử lại giọng mẫu, nhân bản, streaming và thẻ cảm xúc.
-- File q8 nằm chung repo Hugging Face với bản ONNX, mà bảng `models` khoá theo `hf_repo_id`. Vì vậy bản q8 có mã riêng `pnnbao-ump/VieNeu-TTS-v3-Turbo-q8-gguf`, **không tồn tại trên Hugging Face**. Mọi URL gọi Hugging Face phải đi qua `hf_source_repo` (`hf/catalog.rs`); giao diện có bảng tương ứng `HF_SOURCE_REPOS`.
+- File q8 nằm chung repo Hugging Face với bản ONNX, mà bảng `models` khoá theo `hf_repo_id`. Vì vậy bản q8 có mã riêng `pnnbao-ump/VieNeu-TTS-v3-Turbo-q8-gguf`, **không tồn tại trên Hugging Face**. Mọi URL gọi Hugging Face phải đi qua `hf_source_repo` (`hf/catalog.rs`), hàm này cũng bỏ hậu tố biến thể như `TelegramMessenger/TinyASR#full`; giao diện có bảng tương ứng `HF_SOURCE_REPOS`.
 
 Driver `hybrid` hiện có: `faster-whisper`, `kokoro`, `supertonic`, `vieneu-tts`, `zerotts`. Chỉ được rơi về Python khi `can_python_adapter_load_format` cho phép; ví dụ Kokoro ONNX không có đường Python.
 

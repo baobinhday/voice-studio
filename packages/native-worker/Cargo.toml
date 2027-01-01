@@ -7,6 +7,7 @@ members = [
     "bins/vs-worker-onnx",
     "bins/vs-worker-whisper",
     "bins/vs-worker-gguf",
+    "bins/vs-worker-tinyasr",
 ]
 
 [workspace.package]

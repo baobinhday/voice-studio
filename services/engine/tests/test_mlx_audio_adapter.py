@@ -236,3 +236,102 @@ def test_ensure_whisper_processor_fallback_and_noops(
     module._ensure_whisper_processor(non_whisper, str(tmp_path))
     assert calls == []
 
+
+def test_transcribe_cohere_mlx_defaults_verbatim_and_clean_override() -> None:
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    class FakeCohereModel:
+        model_type = "cohere_asr_v2"
+
+        def generate(
+            self,
+            audio: Any,
+            *,
+            language: str = "auto",
+            transcript_mode: str = "clean",
+            word_timestamps: bool = False,
+        ) -> SimpleNamespace:
+            calls.append(
+                (
+                    audio,
+                    {
+                        "language": language,
+                        "transcript_mode": transcript_mode,
+                        "word_timestamps": word_timestamps,
+                    },
+                )
+            )
+            return SimpleNamespace(
+                text="Um hello world. Second sentence here.",
+                language="en",
+                segments=[
+                    {
+                        "start": 0.0,
+                        "end": 12.0,
+                        "text": "Um hello world. Second sentence here.",
+                        "words": [
+                            {"word": "Um", "start": 0.0, "end": 0.3},
+                            {"word": "hello", "start": 0.35, "end": 0.7},
+                            {"word": "world.", "start": 0.75, "end": 1.1},
+                            {"word": "Second", "start": 2.0, "end": 2.4},
+                            {"word": "sentence", "start": 2.45, "end": 2.9},
+                            {"word": "here.", "start": 2.95, "end": 3.4},
+                        ],
+                    }
+                ],
+            )
+
+    adapter_cls = _load_mlx_adapter_class()
+    adapter = adapter_cls()
+    adapter._model = FakeCohereModel()
+    adapter._model_dir = "/models/mlx-community--cohere-transcribe-2.0-nano-8bit"
+
+    res_default = adapter.transcribe(
+        TranscriptionRequest(audio_path="clip.wav", language="auto", task="transcribe")
+    )
+    assert calls[-1] == (
+        "clip.wav",
+        {"language": "auto", "transcript_mode": "verbatim", "word_timestamps": True},
+    )
+    assert res_default.segments == [
+        {"start": 0.0, "end": 1.1, "text": "Um hello world."},
+        {"start": 2.0, "end": 3.4, "text": "Second sentence here."},
+    ]
+
+    adapter.transcribe(
+        TranscriptionRequest(
+            audio_path="clip.wav",
+            language="vi-VN",
+            task="transcribe",
+            extra_params={"transcript_mode": "clean"},
+        )
+    )
+    assert calls[-1] == (
+        "clip.wav",
+        {"language": "vi", "transcript_mode": "clean", "word_timestamps": True},
+    )
+
+
+def test_transcribe_cohere_mlx_rejects_translate() -> None:
+    class FakeCohereModel:
+        model_type = "cohere_asr_v2"
+
+        def generate(
+            self,
+            audio: Any,
+            *,
+            language: str = "auto",
+            transcript_mode: str = "verbatim",
+            word_timestamps: bool = False,
+        ) -> SimpleNamespace:
+            raise AssertionError("generate should not be called for translate")
+
+    adapter_cls = _load_mlx_adapter_class()
+    adapter = adapter_cls()
+    adapter._model = FakeCohereModel()
+
+    with pytest.raises(ValueError, match="Whisper"):
+        adapter.transcribe(
+            TranscriptionRequest(audio_path="clip.wav", language="vi", task="translate")
+        )
+

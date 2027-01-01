@@ -48,6 +48,7 @@ COPY --from=engine-build /src/target/release/voice-studio-engine /usr/local/bin/
 COPY --from=workers-build \
     /src/target/release/vs-worker-gguf \
     /src/target/release/vs-worker-onnx \
+    /src/target/release/vs-worker-tinyasr \
     /src/target/release/vs-worker-whisper \
     /opt/voice-studio/workers/
 COPY --from=vieneu-build /src/vieneu-worker/target/release/vs-worker-vieneu /opt/voice-studio/workers/

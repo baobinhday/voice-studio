@@ -65,7 +65,7 @@ fn coerce_bool_opt(value: Option<Value>, default: bool) -> bool {
 pub(crate) fn can_python_adapter_load_format(driver_id: &str, fmt: ModelFormat) -> bool {
     match fmt {
         ModelFormat::Gguf => matches!(driver_id, "vieneu-tts" | "orpheus-tts" | "onnx-gguf"),
-        ModelFormat::GgmlWhisper => false,
+        ModelFormat::GgmlWhisper | ModelFormat::TinyAsr => false,
         ModelFormat::Onnx => matches!(
             driver_id,
             "vieneu-tts" | "zerotts" | "supertonic" | "chatterbox-onnx" | "libra-tts" | "onnx-gguf"

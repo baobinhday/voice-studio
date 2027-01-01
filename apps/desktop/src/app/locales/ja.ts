@@ -1181,7 +1181,7 @@ export const jaDict: LocaleDict = {
   donateTierCafe: "コーヒー1杯",
   donateTierPho: "フォー1杯",
   donateTierNoodles: "即席麺1箱",
-  donateTierBuffet: "ビュッフェ1食",
+  donateTierMilk: "子どもへの牛乳1箱",
   donateTierHotpot: "家族で鍋ディナー",
   donateTierCustom: "任意の金額",
   donateCustomAmountLabel: "任意の金額（VND）",

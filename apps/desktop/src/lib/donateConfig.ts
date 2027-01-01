@@ -1,6 +1,6 @@
 import type { DictKey } from "../app/i18n";
 
-export type DonateTierId = "cafe" | "pho" | "noodles" | "buffet" | "hotpot" | "custom";
+export type DonateTierId = "cafe" | "pho" | "noodles" | "milk" | "hotpot" | "custom";
 
 export interface VndDonateTier {
   id: DonateTierId;
@@ -52,10 +52,10 @@ export const VND_DONATE_TIERS: readonly VndDonateTier[] = [
     labelKey: "donateTierNoodles",
   },
   {
-    id: "buffet",
+    id: "milk",
     amountVnd: 500_000,
-    note: "Tang bua an Buffet",
-    labelKey: "donateTierBuffet",
+    note: "Tang thung sua cho con",
+    labelKey: "donateTierMilk",
   },
   {
     id: "hotpot",
